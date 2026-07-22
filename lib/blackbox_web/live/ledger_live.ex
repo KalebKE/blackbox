@@ -116,7 +116,9 @@ defmodule BlackboxWeb.LedgerLive do
       end
 
     total_sp = sp_total_for_window(sp_daily_window)
-    merges_window = Enum.reduce(sp_daily_window || [], 0, fn d, acc -> acc + (Map.get(d, :merges, 0) || 0) end)
+
+    merges_window =
+      Enum.reduce(sp_daily_window || [], 0, fn d, acc -> acc + (Map.get(d, :merges, 0) || 0) end)
 
     kpis_window = days
 
@@ -681,11 +683,15 @@ defmodule BlackboxWeb.LedgerLive do
           />
         </div>
 
-        <p :if={match?({:diverge, _}, billable_crosscheck(@summary, @lookback_days))} class="muted small">
+        <p
+          :if={match?({:diverge, _}, billable_crosscheck(@summary, @lookback_days))}
+          class="muted small"
+        >
           <%= case billable_crosscheck(@summary, @lookback_days) do %>
             <% {:diverge, ts} -> %>
-              ⚠ source mismatch: ccusage sums to {format_count(claude_billable(@summary, @lookback_days))}
-              billable, but tokscale reports {format_count(ts)} for the window — numbers above use the
+              ⚠ source mismatch: ccusage sums to {format_count(
+                claude_billable(@summary, @lookback_days)
+              )} billable, but tokscale reports {format_count(ts)} for the window — numbers above use the
               ccusage daily spine.
             <% _ -> %>
           <% end %>
@@ -716,7 +722,8 @@ defmodule BlackboxWeb.LedgerLive do
           </span>
           <small>({cov.tracked_sessions}/{cov.started_sessions})</small>
         </span>
-        — a vendor below ~80% is <em>under-counted</em> (cost/tokens are a lower
+        — a vendor below ~80% is <em>under-counted</em>
+        (cost/tokens are a lower
         bound, not a true total); cross-vendor cost comparisons are unsafe there.
       </p>
       <p :if={@model_breakdown == []} class="muted">No cost-synced events in the selected window.</p>
@@ -762,7 +769,8 @@ defmodule BlackboxWeb.LedgerLive do
 
     <.card title="Model × complexity success rate">
       <div class="data-confidence">
-        ⚠️ <strong>Not yet tune-ready.</strong> Cells below n={Blackbox.Queries.matrix_min_reliable_n()} are greyed as
+        ⚠️ <strong>Not yet tune-ready.</strong>
+        Cells below n={Blackbox.Queries.matrix_min_reliable_n()} are greyed as
         low-sample noise. Codex is usable full-window; Claude only post-2026-05-09.
       </div>
       <p class="muted small">
@@ -801,7 +809,9 @@ defmodule BlackboxWeb.LedgerLive do
         merged WIs. Lower is more efficient — the cheapest-capable-model
         signal.
       </p>
-      <p :if={@tokens_per_sp_matrix.rows == []} class="muted">No merged WIs with story points in the window.</p>
+      <p :if={@tokens_per_sp_matrix.rows == []} class="muted">
+        No merged WIs with story points in the window.
+      </p>
       <table :if={@tokens_per_sp_matrix.rows != []} class="success-matrix shift">
         <thead>
           <tr>
@@ -831,7 +841,9 @@ defmodule BlackboxWeb.LedgerLive do
         The cost-efficiency twin of tokens/SP — folds in caching, RTK savings,
         and per-model pricing. Lower is better.
       </p>
-      <p :if={@cost_per_sp_matrix.rows == []} class="muted">No merged WIs with story points in the window.</p>
+      <p :if={@cost_per_sp_matrix.rows == []} class="muted">
+        No merged WIs with story points in the window.
+      </p>
       <table :if={@cost_per_sp_matrix.rows != []} class="success-matrix shift">
         <thead>
           <tr>
@@ -1042,7 +1054,8 @@ defmodule BlackboxWeb.LedgerLive do
   # Render helpers
   # ---------------------------------------------------------------
 
-  defp prompt_cache_savings_for_window(%{daily_spend: daily} = summary, days) when is_list(daily) do
+  defp prompt_cache_savings_for_window(%{daily_spend: daily} = summary, days)
+       when is_list(daily) do
     slice = daily |> Enum.take(-days)
 
     if slice == [] do
@@ -1159,17 +1172,22 @@ defmodule BlackboxWeb.LedgerLive do
   defp cost_per_merge_cell(v) when is_number(v), do: "$#{format_money(v)}"
   defp cost_per_merge_cell(_), do: "—"
 
-  defp tokens_per_sp_cell(%{n: 0}), do: Phoenix.HTML.raw("<span class=\"success-cell__empty\">—</span>")
+  defp tokens_per_sp_cell(%{n: 0}),
+    do: Phoenix.HTML.raw("<span class=\"success-cell__empty\">—</span>")
 
   defp tokens_per_sp_cell(%{tokens_per_sp: tps, n: n}) when is_number(tps) and tps > 0 do
     lown = if n < 5, do: " <small>· low&nbsp;n</small>", else: ""
     cls = if n < 5, do: "success-cell__lown", else: ""
-    Phoenix.HTML.raw("<span class=\"#{cls}\">#{format_count(tps)} <small>n=#{n}</small>#{lown}</span>")
+
+    Phoenix.HTML.raw(
+      "<span class=\"#{cls}\">#{format_count(tps)} <small>n=#{n}</small>#{lown}</span>"
+    )
   end
 
   defp tokens_per_sp_cell(_), do: Phoenix.HTML.raw("<span class=\"success-cell__empty\">—</span>")
 
-  defp cost_per_sp_cell(%{n: 0}), do: Phoenix.HTML.raw("<span class=\"success-cell__empty\">—</span>")
+  defp cost_per_sp_cell(%{n: 0}),
+    do: Phoenix.HTML.raw("<span class=\"success-cell__empty\">—</span>")
 
   defp cost_per_sp_cell(%{cost_per_sp: cps, n: n}) when is_number(cps) and cps > 0 do
     lown = if n < 5, do: " <small>· low&nbsp;n</small>", else: ""

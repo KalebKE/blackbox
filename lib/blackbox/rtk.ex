@@ -319,7 +319,11 @@ defmodule Blackbox.RTK do
           rows
           |> Enum.map(fn d ->
             cache_read = nz(d["cc_cache_read_tokens"])
-            cpt = if nz(d["weighted_input_cpt"]) > 0.0, do: nz(d["weighted_input_cpt"]), else: default_cpt
+
+            cpt =
+              if nz(d["weighted_input_cpt"]) > 0.0,
+                do: nz(d["weighted_input_cpt"]),
+                else: default_cpt
 
             %{
               date: to_string(d["label"] || ""),

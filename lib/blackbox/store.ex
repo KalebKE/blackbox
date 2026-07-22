@@ -23,7 +23,7 @@ defmodule Blackbox.Store do
 
   require Logger
 
-  @schema_version 1
+  @schema_version 2
 
   @ddl [
     """
@@ -87,6 +87,38 @@ defmodule Blackbox.Store do
     """
   ]
 
+  # Schema v2 (2026-07-21): user-controlled multi-tags replace the fixed lane
+  # enum. `usage_events` gains a `cwd` column (added via ALTER in `migrate_v2/1`)
+  # so tags are always re-derivable from the raw fact. Tags live in their own
+  # join tables; `session_tags` records operator/hook/API tag registrations.
+  @v2_ddl [
+    """
+    CREATE TABLE IF NOT EXISTS usage_event_tags (
+      event_id INTEGER,
+      tag TEXT,
+      PRIMARY KEY (event_id, tag)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_usage_event_tags_tag ON usage_event_tags(tag, event_id)",
+    """
+    CREATE TABLE IF NOT EXISTS session_tags (
+      source TEXT,
+      session_id TEXT,
+      tags_json TEXT,
+      registered_at TEXT,
+      PRIMARY KEY (source, session_id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS work_unit_tags (
+      work_unit_id INTEGER,
+      tag TEXT,
+      PRIMARY KEY (work_unit_id, tag)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_work_unit_tags_tag ON work_unit_tags(tag, work_unit_id)"
+  ]
+
   # -------------------------------------------------------------------
   # Path + connection
   # -------------------------------------------------------------------
@@ -117,12 +149,60 @@ defmodule Blackbox.Store do
     end
   end
 
-  @doc "Apply DDL + schema_version pragma (idempotent)."
+  @doc "Apply base DDL, run pending migrations, stamp schema_version (idempotent)."
   @spec ensure_schema(Sqlite.conn()) :: :ok
   def ensure_schema(conn) do
     Enum.each(@ddl, &Sqlite.exec!(conn, &1))
-    Sqlite.exec!(conn, "PRAGMA user_version = #{@schema_version}")
+    migrate(conn)
     :ok
+  end
+
+  # Version-gated migrations. A fresh db reports user_version 0; a v1 db (built
+  # by the previous schema) reports 1. Either way we bring it to @schema_version.
+  defp migrate(conn) do
+    v = schema_version(conn)
+    if v < 2, do: migrate_v2(conn)
+    if v < @schema_version, do: Sqlite.exec!(conn, "PRAGMA user_version = #{@schema_version}")
+    :ok
+  end
+
+  # v1 → v2: add the re-derivable `cwd` fact, the tag join tables, and backfill
+  # tags from the (now-dead) lane column so per-tag totals equal per-lane totals.
+  defp migrate_v2(conn) do
+    unless column_exists?(conn, "usage_events", "cwd") do
+      Sqlite.exec!(conn, "ALTER TABLE usage_events ADD COLUMN cwd TEXT")
+    end
+
+    Enum.each(@v2_ddl, &Sqlite.exec!(conn, &1))
+
+    # Backfill event tags from lane: pipeline→skeleton-crew, oversight→oversight,
+    # interactive→interactive (any other lane keeps its own value as the tag).
+    Sqlite.exec!(conn, """
+    INSERT OR IGNORE INTO usage_event_tags (event_id, tag)
+    SELECT id,
+      CASE lane
+        WHEN 'pipeline' THEN 'skeleton-crew'
+        WHEN 'oversight' THEN 'oversight'
+        WHEN 'interactive' THEN 'interactive'
+        ELSE lane
+      END
+    FROM usage_events
+    WHERE lane IS NOT NULL AND lane != ''
+    """)
+
+    # Existing work_units (all source='skeleton-crew') → tag = their source.
+    Sqlite.exec!(conn, """
+    INSERT OR IGNORE INTO work_unit_tags (work_unit_id, tag)
+    SELECT id, source FROM work_units WHERE source IS NOT NULL AND source != ''
+    """)
+
+    :ok
+  end
+
+  defp column_exists?(conn, table, col) do
+    conn
+    |> Sqlite.query!("PRAGMA table_info(#{table})")
+    |> Enum.any?(fn [_cid, name | _] -> name == col end)
   end
 
   @doc "Current schema version pragma value."
@@ -140,19 +220,21 @@ defmodule Blackbox.Store do
 
   @usage_cols ~w(ts source lane agent model session_id project input_tokens
     output_tokens cache_read_tokens cache_write_tokens reasoning_tokens
-    cost_usd_reported work_ref raw_ref dedup_key)a
+    cost_usd_reported work_ref raw_ref cwd dedup_key)a
 
   @doc """
   Insert usage events (list of maps). Idempotent on `dedup_key`
   (`INSERT OR IGNORE`). Returns the number of rows newly inserted.
+
+  A row may carry a `:tags` list; the tags are written to `usage_event_tags`
+  for the newly-inserted event id (skipped when the row was a dedup no-op, so a
+  re-scan never re-tags — retag is the deliberate re-derivation path).
   """
   @spec insert_usage_events(Sqlite.conn(), [map()]) :: non_neg_integer()
   def insert_usage_events(_conn, []), do: 0
 
   def insert_usage_events(conn, rows) when is_list(rows) do
-    before = count_usage_events(conn)
-
-    Enum.each(rows, fn row ->
+    Enum.reduce(rows, 0, fn row, acc ->
       vals = Enum.map(@usage_cols, fn c -> Map.get(row, c) end)
 
       Sqlite.exec!(
@@ -161,14 +243,35 @@ defmodule Blackbox.Store do
         INSERT OR IGNORE INTO usage_events
           (ts, source, lane, agent, model, session_id, project, input_tokens,
            output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
-           cost_usd_reported, work_ref, raw_ref, dedup_key)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+           cost_usd_reported, work_ref, raw_ref, cwd, dedup_key)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         """,
         vals
       )
-    end)
 
-    count_usage_events(conn) - before
+      if Sqlite.scalar!(conn, "SELECT changes()") == 1 do
+        id = Sqlite.scalar!(conn, "SELECT last_insert_rowid()")
+        insert_event_tags(conn, id, Map.get(row, :tags))
+        acc + 1
+      else
+        acc
+      end
+    end)
+  end
+
+  @doc "Insert tag rows for an event id (idempotent). `nil`/`[]` is a no-op."
+  @spec insert_event_tags(Sqlite.conn(), integer(), [String.t()] | nil) :: :ok
+  def insert_event_tags(_conn, _id, nil), do: :ok
+  def insert_event_tags(_conn, _id, []), do: :ok
+
+  def insert_event_tags(conn, id, tags) when is_list(tags) do
+    Enum.each(tags, fn tag ->
+      Sqlite.exec!(
+        conn,
+        "INSERT OR IGNORE INTO usage_event_tags (event_id, tag) VALUES (?,?)",
+        [id, tag]
+      )
+    end)
   end
 
   @doc "Total usage_events rows."
@@ -184,6 +287,11 @@ defmodule Blackbox.Store do
   @doc """
   Upsert a work unit keyed on `(source, ref)`. `INSERT OR REPLACE` so a rescan
   refreshes points/diff stats. Returns `:ok`.
+
+  A `:tags` list (defaults to none) is written to `work_unit_tags` for the
+  upserted row. Because `INSERT OR REPLACE` mints a fresh autoincrement id, any
+  prior tag rows for the old id become inert orphans (never re-matched, since
+  ids are monotonic); `mix blackbox.retag` rebuilds the table cleanly.
   """
   @spec upsert_work_unit(Sqlite.conn(), map()) :: :ok
   def upsert_work_unit(conn, u) when is_map(u) do
@@ -214,6 +322,27 @@ defmodule Blackbox.Store do
         diff
       ]
     )
+
+    case Map.get(u, :tags) do
+      tags when is_list(tags) and tags != [] ->
+        id =
+          Sqlite.scalar!(
+            conn,
+            "SELECT id FROM work_units WHERE source = ? AND ref = ?",
+            [Map.get(u, :source), Map.get(u, :ref)]
+          )
+
+        Enum.each(tags, fn tag ->
+          Sqlite.exec!(
+            conn,
+            "INSERT OR IGNORE INTO work_unit_tags (work_unit_id, tag) VALUES (?,?)",
+            [id, tag]
+          )
+        end)
+
+      _ ->
+        :ok
+    end
 
     :ok
   end
@@ -308,6 +437,61 @@ defmodule Blackbox.Store do
       [source]
     )
     |> Map.new(fn [k, v] -> {k, v} end)
+  end
+
+  # -------------------------------------------------------------------
+  # session_tags (operator/hook/API tag registrations)
+  # -------------------------------------------------------------------
+
+  @doc """
+  Upsert the tag set for a `(source, session_id)` pair. `INSERT OR REPLACE` so a
+  later registration for the same session wins.
+  """
+  @spec upsert_session_tags(Sqlite.conn(), String.t(), String.t(), [String.t()], String.t() | nil) ::
+          :ok
+  def upsert_session_tags(conn, source, session_id, tags, registered_at \\ nil)
+      when is_list(tags) do
+    Sqlite.exec!(
+      conn,
+      """
+      INSERT OR REPLACE INTO session_tags (source, session_id, tags_json, registered_at)
+      VALUES (?,?,?,?)
+      """,
+      [
+        source,
+        session_id,
+        Jason.encode!(tags),
+        registered_at || Blackbox.Ingest.Scanner.now_iso()
+      ]
+    )
+
+    :ok
+  end
+
+  @doc """
+  Return the registered tags for `(source, session_id)` as a list, or `nil` when
+  no row exists (the caller then falls through to rules/defaults).
+  """
+  @spec get_session_tags(Sqlite.conn(), String.t() | nil, String.t() | nil) ::
+          [String.t()] | nil
+  def get_session_tags(_conn, nil, _), do: nil
+  def get_session_tags(_conn, _, nil), do: nil
+
+  def get_session_tags(conn, source, session_id) do
+    case Sqlite.scalar!(
+           conn,
+           "SELECT tags_json FROM session_tags WHERE source = ? AND session_id = ?",
+           [source, session_id]
+         ) do
+      json when is_binary(json) ->
+        case Jason.decode(json) do
+          {:ok, tags} when is_list(tags) -> tags
+          _ -> nil
+        end
+
+      _ ->
+        nil
+    end
   end
 
   defp num(nil), do: 0.0

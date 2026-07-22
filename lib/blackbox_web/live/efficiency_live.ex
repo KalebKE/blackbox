@@ -34,6 +34,7 @@ defmodule BlackboxWeb.EfficiencyLive do
      |> assign(:window_options, @window_options)
      |> assign(:window, @default_window)
      |> assign(:window_label, window_label(@default_window))
+     |> assign(:tag, nil)
      |> load()}
   end
 
@@ -41,15 +42,22 @@ defmodule BlackboxWeb.EfficiencyLive do
   def handle_info(:requery, socket), do: {:noreply, load(socket)}
 
   @impl true
-  def handle_event("window_changed", %{"window" => raw}, socket) do
-    window = parse_window(raw)
+  def handle_event("window_changed", params, socket) do
+    window = parse_window(params["window"])
+    tag = parse_tag(params["tag"])
 
     {:noreply,
      socket
      |> assign(:window, window)
      |> assign(:window_label, window_label(window))
+     |> assign(:tag, tag)
      |> load()}
   end
+
+  defp parse_tag(nil), do: nil
+  defp parse_tag(""), do: nil
+  defp parse_tag("__all__"), do: nil
+  defp parse_tag(tag) when is_binary(tag), do: tag
 
   defp parse_window("all"), do: :all
 
@@ -72,12 +80,14 @@ defmodule BlackboxWeb.EfficiencyLive do
 
   defp load(socket) do
     window = socket.assigns.window
+    tag = socket.assigns.tag
 
     socket
-    |> assign(:summary, safe(fn -> Metrics.fleet_summary(window) end, empty_summary()))
-    |> assign(:by_lane, safe(fn -> Metrics.by_lane(window) end, []))
+    |> assign(:summary, safe(fn -> Metrics.fleet_summary(window, tag) end, empty_summary()))
+    |> assign(:by_tag, safe(fn -> Metrics.by_tag(window) end, []))
     |> assign(:by_model, safe(fn -> Metrics.by_model(window) end, []))
     |> assign(:by_source, safe(fn -> Metrics.by_source(window) end, []))
+    |> assign(:tag_options, safe(fn -> Metrics.distinct_tags() end, []))
     |> assign(:coverage, safe(fn -> Metrics.coverage() end, []))
     |> assign(:totals, safe(fn -> Metrics.totals() end, %{usage_events: 0, work_units: 0}))
   end
@@ -101,7 +111,8 @@ defmodule BlackboxWeb.EfficiencyLive do
       sp_per_day: 0.0,
       spend_per_day: 0.0,
       cache_hit_ratio: 0.0,
-      delivered_days: 0
+      delivered_days: 0,
+      tag: nil
     }
   end
 
@@ -120,12 +131,19 @@ defmodule BlackboxWeb.EfficiencyLive do
             {label}
           </option>
         </select>
+      </label>
+      <label class="ledger-lookback__label">
+        <span class="muted small">Tag:</span>
+        <select name="tag" class="ledger-lookback__select">
+          <option value="__all__" selected={is_nil(@tag)}>All tags</option>
+          <option :for={t <- @tag_options} value={t} selected={t == @tag}>{t}</option>
+        </select>
         <span class="ledger-lookback__spinner" aria-hidden="true">⟳</span>
         <span class="ledger-lookback__spinner-text muted small">loading…</span>
       </label>
     </form>
 
-    <.card title={"Fleet efficiency — tokens per story point (#{@window_label})"}>
+    <.card title={fleet_title(@window_label, @tag)}>
       <div class="hero-grid">
         <.hero_metric label="Tokens / SP" value={format_count(@summary.tokens_per_sp)} tone={:info} />
         <.hero_metric label="$ / SP" value={"$#{format_money(@summary.cost_per_sp)}"} tone={:info} />
@@ -145,14 +163,17 @@ defmodule BlackboxWeb.EfficiencyLive do
         />
       </div>
       <p class="muted small">
-        Waste-inclusive fleet lens: every lane's tokens in the window divided by
-        story points delivered. Cost uses reported spend when a source provides it,
+        {tag_note(@tag)} Cost uses reported spend when a source provides it,
         otherwise prices tokens via <code>model_rates</code> (pricing.yaml).
       </p>
     </.card>
 
-    <.card title={"Per lane (#{@window_label})"}>
-      <.breakdown_table rows={@by_lane} label="Lane" />
+    <.card title={"Per tag (#{@window_label})"}>
+      <.breakdown_table rows={@by_tag} label="Tag" />
+      <p class="muted small">
+        Tags are multi-valued: an event counts under EACH of its tags, so this
+        column's sum can exceed the fleet total above.
+      </p>
     </.card>
 
     <.card title={"Per source (#{@window_label})"}>
@@ -203,6 +224,22 @@ defmodule BlackboxWeb.EfficiencyLive do
     <p :if={@rows == []} class="muted small">No usage in this window.</p>
     """
   end
+
+  defp fleet_title(window_label, nil),
+    do: "Fleet efficiency — tokens per story point (#{window_label})"
+
+  defp fleet_title(window_label, tag),
+    do: "Efficiency for tag ‘#{tag}’ — tokens per story point (#{window_label})"
+
+  defp tag_note(nil),
+    do:
+      "Waste-inclusive fleet lens: every tag's tokens in the window divided by " <>
+        "story points delivered."
+
+  defp tag_note(tag),
+    do:
+      "Scoped to tag ‘#{tag}’: tokens from events carrying the tag over story " <>
+        "points from work units carrying it."
 
   defp coverage_tone(%{last_scan_at: nil}), do: "pill--muted"
   defp coverage_tone(%{items: 0}), do: "pill--warn"

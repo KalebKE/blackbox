@@ -21,7 +21,7 @@ defmodule Blackbox.StoreTest do
 
   test "ensure_schema creates tables and stamps schema_version", %{path: path} do
     Store.with_conn(path, fn conn ->
-      assert Store.schema_version(conn) == 1
+      assert Store.schema_version(conn) == 2
 
       tables =
         Blackbox.Sqlite.query!(

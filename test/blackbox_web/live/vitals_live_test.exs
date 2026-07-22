@@ -37,7 +37,11 @@ defmodule BlackboxWeb.VitalsLiveTest do
         "transcript" => %{
           "behavior" => %{"reasoningLoopsPer1k" => 2.0, "simplestPer1k" => 1.0},
           "ratios" => %{"readEdit" => 8.0, "editsWithoutReadPct" => 1.0},
-          "context" => %{"avgContextTokens" => 1000, "maxContextTokens" => 2000, "cacheHitRatio" => 0.8}
+          "context" => %{
+            "avgContextTokens" => 1000,
+            "maxContextTokens" => 2000,
+            "cacheHitRatio" => 0.8
+          }
         }
       }
     )

@@ -20,7 +20,10 @@ defmodule Blackbox.Ingest.Runner do
 
   @rescan_ms :timer.minutes(2)
 
+  # SessionTags runs FIRST so events ingested later in the same pass pick up
+  # tag registrations dropped since the previous scan.
   @default_scanners [
+    Blackbox.Ingest.SessionTags,
     Blackbox.Ingest.ClaudeTranscripts,
     Blackbox.Ingest.CodexSessions,
     Blackbox.Ingest.SkeletonCrew

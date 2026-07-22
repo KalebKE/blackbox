@@ -1137,7 +1137,9 @@ defmodule Blackbox.Queries do
                             impl_cost_usd
                           ] ->
           merge_rate = if impl_wis > 0, do: Float.round(impl_merges / impl_wis, 4), else: 0.0
-          cost_per_merge = if impl_merges > 0, do: Float.round(impl_cost_usd / impl_merges, 2), else: nil
+
+          cost_per_merge =
+            if impl_merges > 0, do: Float.round(impl_cost_usd / impl_merges, 2), else: nil
 
           %{
             model: model,

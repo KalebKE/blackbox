@@ -1,0 +1,89 @@
+#!/bin/sh
+# blackbox-tag — register tags for an agent session (file drop).
+#
+#   blackbox-tag --source claude --session "$CLAUDE_SESSION_ID" skeleton-crew billfold
+#
+# Appends one JSON line to $BLACKBOX_DIR/session-tags.jsonl (default ~/.blackbox),
+# which the blackbox session-tags scanner ingests into the session_tags table.
+# This is a pure file drop: it needs no running server and no dependencies beyond
+# a POSIX shell + printf (no jq). Tags override cwd/rule-derived tags at ingest.
+#
+# Tags are restricted to [a-zA-Z0-9._-]; any other character is rejected (exit 1).
+#
+# Exit codes: 0 ok · 1 usage/validation error.
+
+set -eu
+
+usage() {
+  echo "usage: blackbox-tag --source <source> --session <id> tag1 [tag2 ...]" >&2
+  exit 1
+}
+
+source=""
+session=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --source)
+      [ $# -ge 2 ] || usage
+      source="$2"
+      shift 2
+      ;;
+    --session)
+      [ $# -ge 2 ] || usage
+      session="$2"
+      shift 2
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      echo "blackbox-tag: unknown option: $1" >&2
+      usage
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+
+[ -n "$source" ] || usage
+[ -n "$session" ] || usage
+[ $# -ge 1 ] || usage
+
+# Validate source + session ids to the same safe charset as tags.
+for field in "$source" "$session"; do
+  case "$field" in
+    *[!a-zA-Z0-9._-]*)
+      echo "blackbox-tag: invalid characters in '$field' (allowed: a-zA-Z0-9._-)" >&2
+      exit 1
+      ;;
+  esac
+done
+
+# Build the JSON tags array, validating each tag.
+tags_json=""
+for tag in "$@"; do
+  case "$tag" in
+    *[!a-zA-Z0-9._-]*)
+      echo "blackbox-tag: invalid tag '$tag' (allowed: a-zA-Z0-9._-)" >&2
+      exit 1
+      ;;
+  esac
+
+  if [ -z "$tags_json" ]; then
+    tags_json="\"$tag\""
+  else
+    tags_json="$tags_json,\"$tag\""
+  fi
+done
+
+dir="${BLACKBOX_DIR:-$HOME/.blackbox}"
+mkdir -p "$dir"
+out="$dir/session-tags.jsonl"
+
+ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+
+printf '{"source":"%s","session_id":"%s","tags":[%s],"ts":"%s"}\n' \
+  "$source" "$session" "$tags_json" "$ts" >>"$out"

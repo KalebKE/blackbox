@@ -79,7 +79,12 @@ defmodule Blackbox.Ingest.ClaudeTranscripts do
     case read_from(path, offset, size - offset) do
       {:ok, chunk} ->
         {consumed, lines} = complete_lines(chunk)
-        rows = Enum.flat_map(lines, &parse_line/1)
+
+        rows =
+          lines
+          |> Enum.flat_map(&parse_line/1)
+          |> Enum.map(&Map.put(&1, :tags, tags_for(conn, &1)))
+
         inserted = Store.insert_usage_events(conn, rows)
         Store.put_offset(conn, @source, path, offset + consumed)
         {:ok, inserted}
@@ -170,12 +175,32 @@ defmodule Blackbox.Ingest.ClaudeTranscripts do
           cost_usd_reported: nil,
           work_ref: attr.work_ref,
           raw_ref: obj["cwd"],
+          cwd: obj["cwd"],
           dedup_key: @source <> ":" <> msg_id <> ":" <> request_id
         }
       ]
     else
       []
     end
+  end
+
+  # Resolve tags for a parsed row: explicit session tags (keyed on the event's
+  # stored source + session_id) win, else rules/defaults over the raw facts.
+  defp tags_for(conn, row) do
+    source = row[:source]
+    session_id = row[:session_id]
+    session_tags = Store.get_session_tags(conn, source, session_id)
+
+    Blackbox.Tags.resolve(
+      %{
+        source: source,
+        session_id: session_id,
+        cwd: row[:cwd],
+        model: row[:model],
+        project: row[:project]
+      },
+      session_tags
+    )
   end
 
   defp billable_model?(model) when is_binary(model), do: model != "" and model != "<synthetic>"

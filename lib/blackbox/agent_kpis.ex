@@ -69,6 +69,7 @@ defmodule Blackbox.AgentKPIs do
   @spec tokens_per_story_point(window(), keyword()) :: map() | [map()]
   def tokens_per_story_point(window \\ :h24, opts \\ []) do
     group_by = Keyword.get(opts, :group_by, nil)
+
     cached({:tokens_per_sp, window, group_by}, fn -> compute_per_sp(window, group_by, :tokens) end)
   end
 

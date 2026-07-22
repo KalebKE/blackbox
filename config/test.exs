@@ -20,6 +20,14 @@ config :blackbox, :store_db_path, Path.join(System.tmp_dir!(), "blackbox_store_t
 config :blackbox, ingest_enabled: false
 config :blackbox, start_rates: false
 
+# Tag vocabulary paths point at throwaway tmp locations so tests never read the
+# real ~/.blackbox rules/session-tags files; tag tests inject their own.
+config :blackbox, :rules_path, Path.join(System.tmp_dir!(), "blackbox_test_rules_absent.yaml")
+
+config :blackbox,
+       :session_tags_path,
+       Path.join(System.tmp_dir!(), "blackbox_test_session_tags_absent.jsonl")
+
 # Never shell out to `rtk` during tests — Blackbox.RTK degrades to a typed
 # empty result (fast, deterministic, no ~/.claude crawl).
 config :blackbox, :skip_cost_sync, true

@@ -19,6 +19,13 @@ config :blackbox, :events_db_path, Path.expand("~/.skeleton-crew/events.db")
 # Overridden per-test to a tmp path.
 config :blackbox, :store_db_path, Path.expand("~/.blackbox/blackbox.db")
 
+# User-controlled tag vocabulary. `rules_path` is an ordered YAML rule list
+# (missing = shipped defaults only). `session_tags_path` is the JSONL file drop
+# the `blackbox-tag` hook appends to. Both default under ~/.blackbox; tests
+# inject tmp paths.
+config :blackbox, :rules_path, Path.expand("~/.blackbox/rules.yaml")
+config :blackbox, :session_tags_path, Path.expand("~/.blackbox/session-tags.jsonl")
+
 # The ingest scan loop (claude/codex/skeleton-crew adapters) + pricing seeding
 # run in dev/prod. Both are disabled in test (see config/test.exs).
 config :blackbox, ingest_enabled: true

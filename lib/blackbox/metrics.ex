@@ -19,18 +19,21 @@ defmodule Blackbox.Metrics do
   @doc """
   Fleet summary for the window: total tokens, SP delivered, tokens/SP, cost,
   cost/SP, velocity (SP/day, spend/day), and cache-hit ratio.
+
+  With a non-nil `tag`, the whole summary is scoped to that tag: tokens/cost from
+  events carrying the tag (`usage_event_tags`), SP from work units carrying it
+  (`work_unit_tags`).
   """
-  @spec fleet_summary(window()) :: map()
-  def fleet_summary(window \\ :all) do
+  @spec fleet_summary(window(), String.t() | nil) :: map()
+  def fleet_summary(window \\ :all, tag \\ nil) do
     Store.with_conn(fn conn ->
       rates = Store.all_model_rates(conn)
-      {clause, binds} = window_clause("ts", window)
 
-      agg = aggregate(conn, rates, clause, binds, "'all'")
+      agg = total_aggregate(conn, rates, window, tag)
       total = Enum.at(agg, 0, zero_group())
 
-      {sp, delivered_days} = sp_delivered(conn, window)
-      days = effective_days(conn, window)
+      {sp, delivered_days} = sp_delivered(conn, window, tag)
+      days = effective_days(conn, window, tag)
 
       tokens_per_sp = safe_div(total.tokens, sp)
       cost_per_sp = safe_div(total.cost, sp)
@@ -45,7 +48,8 @@ defmodule Blackbox.Metrics do
         sp_per_day: Float.round(safe_div(sp, days), 2),
         spend_per_day: Float.round(safe_div(total.cost, days), 2),
         cache_hit_ratio: Float.round(cache_ratio(total), 4),
-        delivered_days: delivered_days
+        delivered_days: delivered_days,
+        tag: tag
       }
     end)
   end
@@ -54,13 +58,44 @@ defmodule Blackbox.Metrics do
   @spec by_model(window()) :: [map()]
   def by_model(window \\ :all), do: breakdown(window, "model")
 
-  @doc "Attributed tokens + cost grouped by lane."
-  @spec by_lane(window()) :: [map()]
-  def by_lane(window \\ :all), do: breakdown(window, "lane")
-
   @doc "Attributed tokens + cost grouped by source (fleet)."
   @spec by_source(window()) :: [map()]
   def by_source(window \\ :all), do: breakdown(window, "source")
+
+  @doc """
+  Attributed tokens + cost grouped by tag (joins `usage_event_tags`). A
+  multi-tagged event counts under EACH of its tags, so the column sum can exceed
+  the fleet total — the dashboard states this.
+  """
+  @spec by_tag(window()) :: [map()]
+  def by_tag(window \\ :all) do
+    Store.with_conn(fn conn ->
+      rates = Store.all_model_rates(conn)
+      {clause, binds} = window_clause("e.ts", window)
+
+      conn
+      |> aggregate_by_tag(rates, clause, binds)
+      |> Enum.map(fn g ->
+        %{
+          key: g.key,
+          tokens: g.tokens,
+          cost_usd: Float.round(g.cost, 2),
+          cache_hit_ratio: Float.round(cache_ratio(g), 4)
+        }
+      end)
+      |> Enum.sort_by(& &1.cost_usd, :desc)
+    end)
+  end
+
+  @doc "Distinct tags present in `usage_event_tags`, sorted (for the tag filter)."
+  @spec distinct_tags() :: [String.t()]
+  def distinct_tags do
+    Store.with_conn(fn conn ->
+      conn
+      |> Sqlite.query!("SELECT DISTINCT tag FROM usage_event_tags ORDER BY tag")
+      |> List.flatten()
+    end)
+  end
 
   @doc """
   Per-adapter coverage: last-scan time (from `ingest_offsets`) and an item count
@@ -124,26 +159,72 @@ defmodule Blackbox.Metrics do
     end)
   end
 
+  # Column expression (parameterized by table alias) shared by every aggregate.
+  defp sum_cols(a) do
+    """
+    SUM(CASE WHEN #{a}cost_usd_reported IS NULL THEN #{a}input_tokens ELSE 0 END),
+    SUM(CASE WHEN #{a}cost_usd_reported IS NULL THEN #{a}output_tokens ELSE 0 END),
+    SUM(CASE WHEN #{a}cost_usd_reported IS NULL THEN #{a}cache_read_tokens ELSE 0 END),
+    SUM(CASE WHEN #{a}cost_usd_reported IS NULL THEN #{a}cache_write_tokens ELSE 0 END),
+    SUM(CASE WHEN #{a}cost_usd_reported IS NULL THEN #{a}reasoning_tokens ELSE 0 END),
+    COALESCE(SUM(#{a}cost_usd_reported), 0),
+    SUM(#{a}input_tokens + #{a}output_tokens + #{a}cache_read_tokens + #{a}cache_write_tokens + #{a}reasoning_tokens),
+    SUM(#{a}input_tokens),
+    SUM(#{a}cache_read_tokens)
+    """
+  end
+
+  # Single-group total, optionally scoped to a tag (join usage_event_tags).
+  defp total_aggregate(conn, rates, window, nil) do
+    {clause, binds} = window_clause("ts", window)
+    aggregate(conn, rates, clause, binds, "'all'")
+  end
+
+  defp total_aggregate(conn, rates, window, tag) do
+    {clause, binds} = window_clause("e.ts", window)
+    where = join_where(clause, "t.tag = ?")
+
+    sql = """
+    SELECT 'all' AS grp, e.model, #{sum_cols("e.")}
+    FROM usage_events e JOIN usage_event_tags t ON t.event_id = e.id
+    #{where}
+    GROUP BY grp, e.model
+    """
+
+    fold_rows(conn, sql, [tag | binds], rates)
+  end
+
+  # by_tag: group by tag (multi-tag → an event counts under each of its tags).
+  defp aggregate_by_tag(conn, rates, clause, binds) do
+    sql = """
+    SELECT t.tag AS grp, e.model, #{sum_cols("e.")}
+    FROM usage_events e JOIN usage_event_tags t ON t.event_id = e.id
+    #{clause}
+    GROUP BY grp, e.model
+    """
+
+    fold_rows(conn, sql, binds, rates)
+  end
+
   # Aggregate usage_events by `group_col` (+ model, so we can price null-reported
   # rows per model), honoring cost_usd_reported precedence. Returns a list of
   # per-group maps folded across models.
   defp aggregate(conn, rates, clause, binds, group_col) do
     sql = """
-    SELECT #{group_col} AS grp, model,
-      SUM(CASE WHEN cost_usd_reported IS NULL THEN input_tokens ELSE 0 END),
-      SUM(CASE WHEN cost_usd_reported IS NULL THEN output_tokens ELSE 0 END),
-      SUM(CASE WHEN cost_usd_reported IS NULL THEN cache_read_tokens ELSE 0 END),
-      SUM(CASE WHEN cost_usd_reported IS NULL THEN cache_write_tokens ELSE 0 END),
-      SUM(CASE WHEN cost_usd_reported IS NULL THEN reasoning_tokens ELSE 0 END),
-      COALESCE(SUM(cost_usd_reported), 0),
-      SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens + reasoning_tokens),
-      SUM(input_tokens),
-      SUM(cache_read_tokens)
+    SELECT #{group_col} AS grp, model, #{sum_cols("")}
     FROM usage_events
     #{clause}
     GROUP BY grp, model
     """
 
+    fold_rows(conn, sql, binds, rates)
+  end
+
+  # Combine an existing window clause (WHERE ... / "") with an extra predicate.
+  defp join_where("", pred), do: "WHERE #{pred}"
+  defp join_where("WHERE " <> rest, pred), do: "WHERE #{pred} AND #{rest}"
+
+  defp fold_rows(conn, sql, binds, rates) do
     conn
     |> Sqlite.query!(sql, binds)
     |> Enum.reduce(%{}, fn [grp, model, i, o, cr, cw, r, reported, tokens_all, in_all, cr_all],
@@ -184,7 +265,7 @@ defmodule Blackbox.Metrics do
     |> Map.values()
   end
 
-  defp sp_delivered(conn, window) do
+  defp sp_delivered(conn, window, nil) do
     {clause, binds} = window_clause("delivered_at", window)
 
     [[sp, days]] =
@@ -197,7 +278,25 @@ defmodule Blackbox.Metrics do
     {sp * 1.0, days || 0}
   end
 
-  defp effective_days(conn, :all) do
+  defp sp_delivered(conn, window, tag) do
+    {clause, binds} = window_clause("w.delivered_at", window)
+    where = join_where(clause, "wt.tag = ?")
+
+    [[sp, days]] =
+      Sqlite.query!(
+        conn,
+        """
+        SELECT COALESCE(SUM(w.points), 0), COUNT(DISTINCT substr(w.delivered_at, 1, 10))
+        FROM work_units w JOIN work_unit_tags wt ON wt.work_unit_id = w.id
+        #{where}
+        """,
+        [tag | binds]
+      )
+
+    {sp * 1.0, days || 0}
+  end
+
+  defp effective_days(conn, :all, nil) do
     case Sqlite.query!(conn, "SELECT MIN(delivered_at), MAX(delivered_at) FROM work_units", []) do
       [[min_at, max_at]] when is_binary(min_at) and is_binary(max_at) ->
         with {:ok, d1, _} <- DateTime.from_iso8601(min_at),
@@ -212,7 +311,31 @@ defmodule Blackbox.Metrics do
     end
   end
 
-  defp effective_days(_conn, days) when is_integer(days), do: max(days, 1)
+  # Tag-scoped :all → span of that tag's delivered work units.
+  defp effective_days(conn, :all, tag) do
+    case Sqlite.query!(
+           conn,
+           """
+           SELECT MIN(w.delivered_at), MAX(w.delivered_at)
+           FROM work_units w JOIN work_unit_tags wt ON wt.work_unit_id = w.id
+           WHERE wt.tag = ?
+           """,
+           [tag]
+         ) do
+      [[min_at, max_at]] when is_binary(min_at) and is_binary(max_at) ->
+        with {:ok, d1, _} <- DateTime.from_iso8601(min_at),
+             {:ok, d2, _} <- DateTime.from_iso8601(max_at) do
+          max(DateTime.diff(d2, d1, :day) + 1, 1)
+        else
+          _ -> 1
+        end
+
+      _ ->
+        1
+    end
+  end
+
+  defp effective_days(_conn, days, _tag) when is_integer(days), do: max(days, 1)
 
   # ts / delivered_at are ISO8601 UTC (Z) strings — lexicographically sortable,
   # so a string `>=` cutoff is a valid time filter.

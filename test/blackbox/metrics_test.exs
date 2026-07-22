@@ -103,14 +103,6 @@ defmodule Blackbox.MetricsTest do
     assert s.tokens_per_sp == 700_000
   end
 
-  test "by_lane splits pipeline vs interactive" do
-    lanes = Metrics.by_lane(:all) |> Map.new(&{&1.key, &1})
-    assert lanes["pipeline"].tokens == 3_000_000
-    assert_in_delta lanes["pipeline"].cost_usd, 30.5, 0.001
-    assert lanes["interactive"].tokens == 500_000
-    assert_in_delta lanes["interactive"].cost_usd, 2.0, 0.001
-  end
-
   test "cache_hit_ratio computed from input + cache_read" do
     s = Metrics.fleet_summary(:all)
     # total input = 1.5M, cache_read = 1M ⇒ 1M / 2.5M = 0.4
@@ -129,5 +121,66 @@ defmodule Blackbox.MetricsTest do
     # (2026-07 fixtures are in the past) excludes the fixtures.
     assert Metrics.fleet_summary(3650).tokens_total >= 3_500_000
     assert Metrics.fleet_summary(1).tokens_total == 0
+  end
+
+  # Tag support requires tagged fixtures; seed a couple of tag rows.
+  defp tag_fixtures(path) do
+    Store.with_conn(path, fn conn ->
+      # event u1 (skeleton-crew source) → tags skeleton-crew + billfold (multi-tag)
+      [[u1]] = Blackbox.Sqlite.query!(conn, "SELECT id FROM usage_events WHERE dedup_key='u1'")
+      [[u2]] = Blackbox.Sqlite.query!(conn, "SELECT id FROM usage_events WHERE dedup_key='u2'")
+      Store.insert_event_tags(conn, u1, ["skeleton-crew", "billfold"])
+      Store.insert_event_tags(conn, u2, ["interactive"])
+
+      [[w1]] = Blackbox.Sqlite.query!(conn, "SELECT id FROM work_units WHERE ref='bf1-auto'")
+
+      Blackbox.Sqlite.exec!(
+        conn,
+        "INSERT OR IGNORE INTO work_unit_tags (work_unit_id, tag) VALUES (?,?)",
+        [w1, "skeleton-crew"]
+      )
+
+      Blackbox.Sqlite.exec!(
+        conn,
+        "INSERT OR IGNORE INTO work_unit_tags (work_unit_id, tag) VALUES (?,?)",
+        [w1, "billfold"]
+      )
+    end)
+  end
+
+  test "by_tag: multi-tagged events count under each tag", %{path: path} do
+    tag_fixtures(path)
+    tags = Metrics.by_tag(:all) |> Map.new(&{&1.key, &1})
+
+    # u1 (3M tokens) is tagged both skeleton-crew and billfold
+    assert tags["skeleton-crew"].tokens == 3_000_000
+    assert tags["billfold"].tokens == 3_000_000
+    assert tags["interactive"].tokens == 500_000
+
+    # column sum (6.5M) exceeds fleet total (3.5M) — the multi-tag property
+    total = tags |> Map.values() |> Enum.map(& &1.tokens) |> Enum.sum()
+    assert total == 6_500_000
+    assert total > Metrics.fleet_summary(:all).tokens_total
+  end
+
+  test "distinct_tags lists the vocabulary", %{path: path} do
+    tag_fixtures(path)
+    assert Metrics.distinct_tags() == ["billfold", "interactive", "skeleton-crew"]
+  end
+
+  test "tag-scoped fleet_summary scopes tokens and SP", %{path: path} do
+    tag_fixtures(path)
+
+    s = Metrics.fleet_summary(:all, "skeleton-crew")
+    # only u1's 3M tokens carry the skeleton-crew tag
+    assert s.tokens_total == 3_000_000
+    # w1 (5 SP) carries the skeleton-crew tag
+    assert s.sp_delivered == 5.0
+    assert s.tokens_per_sp == 600_000
+
+    interactive = Metrics.fleet_summary(:all, "interactive")
+    assert interactive.tokens_total == 500_000
+    # no work unit tagged interactive → 0 SP
+    assert interactive.sp_delivered == 0.0
   end
 end

@@ -77,7 +77,9 @@ defmodule Blackbox.Ingest.CodexSessions do
           put_cumulative(conn, session_id, cumulative)
           :skip
         else
-          n = Store.insert_usage_events(conn, [row(parsed, session_id, delta, cumulative)])
+          base = row(parsed, session_id, delta, cumulative)
+          tagged = Map.put(base, :tags, tags_for(conn, base))
+          n = Store.insert_usage_events(conn, [tagged])
           put_cumulative(conn, session_id, cumulative)
           {:ok, n}
         end
@@ -107,8 +109,27 @@ defmodule Blackbox.Ingest.CodexSessions do
       cost_usd_reported: nil,
       work_ref: attr.work_ref,
       raw_ref: parsed.cwd,
+      cwd: parsed.cwd,
       dedup_key: @source <> ":" <> session_id <> ":" <> Integer.to_string(total)
     }
+  end
+
+  # Resolve tags for a parsed row: explicit session tags win, else rules/defaults.
+  defp tags_for(conn, row) do
+    source = row[:source]
+    session_id = row[:session_id]
+    session_tags = Store.get_session_tags(conn, source, session_id)
+
+    Blackbox.Tags.resolve(
+      %{
+        source: source,
+        session_id: session_id,
+        cwd: row[:cwd],
+        model: row[:model],
+        project: row[:project]
+      },
+      session_tags
+    )
   end
 
   # --- cumulative cursor tracking ---

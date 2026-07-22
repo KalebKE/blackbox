@@ -149,7 +149,8 @@ defmodule Blackbox.Ingest.SkeletonCrew do
                 points: points * 1.0,
                 points_method: Atom.to_string(method),
                 delivered_at: u.delivered_at,
-                diff_stats_json: u.diff && Jason.encode!(u.diff)
+                diff_stats_json: u.diff && Jason.encode!(u.diff),
+                tags: [@source]
               })
 
               Map.update!(acc, method, &(&1 + 1))

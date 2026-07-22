@@ -148,4 +148,51 @@ defmodule Blackbox.Ingest.ClaudeTranscriptsTest do
 
     assert ClaudeTranscripts.scan(store_path: store, root: root, full: true).count == 0
   end
+
+  test "events are tagged at ingest (default lane→tag + cwd stored)", %{store: store, root: root} do
+    cwd = Path.expand("~/.skeleton-crew/worktrees/billfold/bf1v2-auto-implementing")
+
+    write_jsonl(root, "p/t.jsonl", [
+      assistant_msg(cwd, "m1", "r1", "claude-opus-4-8", %{
+        "input_tokens" => 10,
+        "output_tokens" => 5
+      })
+    ])
+
+    ClaudeTranscripts.scan(store_path: store, root: root, full: true)
+
+    Store.with_conn(store, fn conn ->
+      [[stored_cwd]] = Sqlite.query!(conn, "SELECT cwd FROM usage_events")
+      assert stored_cwd == cwd
+
+      tags = Sqlite.query!(conn, "SELECT tag FROM usage_event_tags") |> List.flatten()
+      assert tags == ["skeleton-crew"]
+    end)
+  end
+
+  test "registered session tags override cwd-derived defaults", %{store: store, root: root} do
+    cwd = Path.expand("~/.skeleton-crew/worktrees/billfold/bf1v2-auto-implementing")
+
+    # For a pipeline event the stored source is "skeleton-crew"; register session
+    # tags under that (source, session) so they win over the worktree default.
+    Store.with_conn(store, fn conn ->
+      Store.upsert_session_tags(conn, "skeleton-crew", "sess-1", ["hotfix", "billfold"], "t")
+    end)
+
+    write_jsonl(root, "p/t.jsonl", [
+      assistant_msg(cwd, "m1", "r1", "claude-opus-4-8", %{
+        "input_tokens" => 10,
+        "output_tokens" => 5
+      })
+    ])
+
+    ClaudeTranscripts.scan(store_path: store, root: root, full: true)
+
+    Store.with_conn(store, fn conn ->
+      tags =
+        Sqlite.query!(conn, "SELECT tag FROM usage_event_tags ORDER BY tag") |> List.flatten()
+
+      assert tags == ["billfold", "hotfix"]
+    end)
+  end
 end

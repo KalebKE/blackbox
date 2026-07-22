@@ -48,7 +48,8 @@ defmodule BlackboxWeb.EfficiencyLiveTest do
           cost_usd_reported: nil,
           work_ref: "bf1-auto",
           raw_ref: "/x",
-          dedup_key: "u1"
+          dedup_key: "u1",
+          tags: ["skeleton-crew"]
         }
       ])
 
@@ -59,7 +60,8 @@ defmodule BlackboxWeb.EfficiencyLiveTest do
         title: "t",
         points: 5.0,
         points_method: "label",
-        delivered_at: "2026-07-01T02:00:00Z"
+        delivered_at: "2026-07-01T02:00:00Z",
+        tags: ["skeleton-crew"]
       })
     end)
 
@@ -74,8 +76,24 @@ defmodule BlackboxWeb.EfficiencyLiveTest do
     assert html =~ "Source coverage"
     # 1,000,000 tokens over 5 SP (all-time window default is 30d; fixtures are
     # recent-ish — use the All time window to be robust).
-    view |> element("form") |> render_change(%{"window" => "all"})
+    view |> element("form") |> render_change(%{"window" => "all", "tag" => "__all__"})
     assert render(view) =~ "200.0k"
+  end
+
+  test "shows the per-tag panel and a tag filter", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    html = view |> element("form") |> render_change(%{"window" => "all", "tag" => "__all__"})
+    assert html =~ "Per tag"
+    # tag filter option present
+    assert html =~ "skeleton-crew"
+
+    # Scoping to the skeleton-crew tag keeps the 200.0k tokens/SP headline.
+    scoped =
+      view |> element("form") |> render_change(%{"window" => "all", "tag" => "skeleton-crew"})
+
+    assert scoped =~ "Efficiency for tag"
+    assert scoped =~ "200.0k"
   end
 
   test "efficiency is the first nav link and ledger still reachable", %{conn: conn} do

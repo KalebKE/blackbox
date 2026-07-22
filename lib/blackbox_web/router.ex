@@ -10,6 +10,10 @@ defmodule BlackboxWeb.Router do
     plug :put_secure_browser_headers
   end
 
+  pipeline :api do
+    plug :accepts, ["json"]
+  end
+
   scope "/", BlackboxWeb do
     pipe_through :browser
 
@@ -18,5 +22,15 @@ defmodule BlackboxWeb.Router do
     live "/", EfficiencyLive, :index
     live "/ledger", LedgerLive, :index
     live "/vitals", VitalsLive, :index
+  end
+
+  # Localhost push API — the universal integration path (lmstudio/gastown/etc).
+  # The endpoint binds localhost by default; no additional auth in this round.
+  scope "/api/v1", BlackboxWeb do
+    pipe_through :api
+
+    post "/usage", PushController, :usage
+    post "/work", PushController, :work
+    post "/tags", PushController, :tags
   end
 end

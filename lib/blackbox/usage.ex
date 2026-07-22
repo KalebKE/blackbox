@@ -55,7 +55,9 @@ defmodule Blackbox.Usage do
   @spec codex_alltime() :: map()
   def codex_alltime do
     totals = vendor_totals("1970-01-01")
-    c = Map.get(totals, "codex", %{billable: 0, cost: 0.0, first_day: nil, last_day: nil, days: 0})
+
+    c =
+      Map.get(totals, "codex", %{billable: 0, cost: 0.0, first_day: nil, last_day: nil, days: 0})
 
     %{
       total_cost_usd_alltime: c.cost,
@@ -97,7 +99,13 @@ defmodule Blackbox.Usage do
     case query(sql, [since_day]) do
       {:ok, rows} ->
         Map.new(rows, fn [lane, billable, work, cache_read, cost] ->
-          {lane, %{billable: billable || 0, work: work || 0, cache_read: cache_read || 0, cost: cost || 0.0}}
+          {lane,
+           %{
+             billable: billable || 0,
+             work: work || 0,
+             cache_read: cache_read || 0,
+             cost: cost || 0.0
+           }}
         end)
 
       _ ->
@@ -119,7 +127,14 @@ defmodule Blackbox.Usage do
     case query(sql, [since_day]) do
       {:ok, rows} ->
         Enum.map(rows, fn [day, vendor, billable, work, cache_read, cost] ->
-          %{day: day, vendor: vendor, billable: billable || 0, work: work || 0, cache_read: cache_read || 0, cost: cost || 0.0}
+          %{
+            day: day,
+            vendor: vendor,
+            billable: billable || 0,
+            work: work || 0,
+            cache_read: cache_read || 0,
+            cost: cost || 0.0
+          }
         end)
 
       _ ->
