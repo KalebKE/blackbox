@@ -25,8 +25,9 @@ erl_crash.dump
 # Ignore package tarball (built via "mix hex.build").
 blackbox-*.tar
 
-# Ignore assets that are produced by build tools.
-/priv/static/assets/
+# NOTE: priv/static/assets is NOT ignored here (the phx.new default ignores
+# it as build output) — blackbox has no asset pipeline; the hand-written
+# CSS and vendored JS under priv/static/assets ARE source and are tracked.
 
 # Ignore digested assets cache.
 /priv/static/cache_manifest.json
