@@ -42,6 +42,9 @@ defmodule Blackbox.Ingest.ClaudeTranscripts do
           files,
           %{source: @source, files: length(files), scanned_files: 0, count: 0},
           fn path, acc ->
+            # Independent size-guarded pass; cheap no-op on unchanged files.
+            Blackbox.Ingest.Behavior.run(conn, :claude, path)
+
             case scan_file(conn, path, full?) do
               {:skip, _} -> acc
               {:ok, n} -> %{acc | scanned_files: acc.scanned_files + 1, count: acc.count + n}
@@ -157,6 +160,7 @@ defmodule Blackbox.Ingest.ClaudeTranscripts do
       output = num(usage["output_tokens"])
 
       attr = Attribution.classify(obj["cwd"], @source)
+      {thinking_chars, thinking_turns} = thinking_stats(msg["content"])
 
       [
         %{
@@ -172,6 +176,8 @@ defmodule Blackbox.Ingest.ClaudeTranscripts do
           cache_read_tokens: cache_read,
           cache_write_tokens: cache_write,
           reasoning_tokens: 0,
+          thinking_chars: thinking_chars,
+          thinking_turns: thinking_turns,
           cost_usd_reported: nil,
           work_ref: attr.work_ref,
           raw_ref: obj["cwd"],
@@ -183,6 +189,25 @@ defmodule Blackbox.Ingest.ClaudeTranscripts do
       []
     end
   end
+
+  # Thinking blocks are transcript ground truth for Claude (the API folds
+  # thinking into output_tokens, so chars-per-turn is the depth signal).
+  # Returns {total thinking chars, 1 if the message thought at all else 0}.
+  defp thinking_stats(content) when is_list(content) do
+    chars =
+      content
+      |> Enum.filter(&(is_map(&1) and &1["type"] == "thinking"))
+      |> Enum.reduce(0, fn block, acc ->
+        case block["thinking"] do
+          t when is_binary(t) -> acc + String.length(t)
+          _ -> acc
+        end
+      end)
+
+    {chars, if(chars > 0, do: 1, else: 0)}
+  end
+
+  defp thinking_stats(_), do: {0, 0}
 
   # Resolve tags for a parsed row: explicit session tags (keyed on the event's
   # stored source + session_id) win, else rules/defaults over the raw facts.

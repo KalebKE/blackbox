@@ -75,7 +75,7 @@ defmodule Blackbox.StoreMigrationTest do
     seed_v1(path, [], [])
 
     Store.with_conn(path, fn conn ->
-      assert Store.schema_version(conn) == 2
+      assert Store.schema_version(conn) == 3
 
       tables =
         Sqlite.query!(conn, "SELECT name FROM sqlite_master WHERE type='table'")
@@ -126,11 +126,11 @@ defmodule Blackbox.StoreMigrationTest do
   test "migration is idempotent (reopen is a no-op)", %{path: path} do
     seed_v1(path, [%{lane: "pipeline", input: 1, output: 1, dedup_key: "x"}], [])
 
-    Store.with_conn(path, fn conn -> assert Store.schema_version(conn) == 2 end)
+    Store.with_conn(path, fn conn -> assert Store.schema_version(conn) == 3 end)
 
     # Second open must not duplicate tag rows or bump version further.
     Store.with_conn(path, fn conn ->
-      assert Store.schema_version(conn) == 2
+      assert Store.schema_version(conn) == 3
       count = Sqlite.scalar!(conn, "SELECT COUNT(*) FROM usage_event_tags")
       assert count == 1
     end)
@@ -138,7 +138,7 @@ defmodule Blackbox.StoreMigrationTest do
 
   test "a fresh store opens directly at v2 with tag tables", %{path: path} do
     Store.with_conn(path, fn conn ->
-      assert Store.schema_version(conn) == 2
+      assert Store.schema_version(conn) == 3
 
       cols =
         Sqlite.query!(conn, "PRAGMA table_info(usage_events)")

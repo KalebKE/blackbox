@@ -23,7 +23,7 @@ defmodule Blackbox.Store do
 
   require Logger
 
-  @schema_version 2
+  @schema_version 3
 
   @ddl [
     """
@@ -119,6 +119,29 @@ defmodule Blackbox.Store do
     "CREATE INDEX IF NOT EXISTS idx_work_unit_tags_tag ON work_unit_tags(tag, work_unit_id)"
   ]
 
+  # Schema v3 (2026-07-22): per-model discipline telemetry. `usage_events`
+  # gains three nullable fact columns — `thinking_chars`/`thinking_turns`
+  # (Claude thinking blocks) and `requested_effort` (codex turn_context) —
+  # restamped on rescan via the ON CONFLICT upsert path. `session_behavior`
+  # holds session-level tool-sequence signals (edits-without-prior-read) that
+  # don't fit per-event rows.
+  @v3_ddl [
+    """
+    CREATE TABLE IF NOT EXISTS session_behavior (
+      source TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      model TEXT NOT NULL,
+      last_ts TEXT,
+      turns INTEGER DEFAULT 0,
+      tool_calls INTEGER DEFAULT 0,
+      edits_total INTEGER DEFAULT 0,
+      edits_wo_read INTEGER DEFAULT 0,
+      file TEXT,
+      PRIMARY KEY (source, session_id, model)
+    )
+    """
+  ]
+
   # -------------------------------------------------------------------
   # Path + connection
   # -------------------------------------------------------------------
@@ -162,6 +185,7 @@ defmodule Blackbox.Store do
   defp migrate(conn) do
     v = schema_version(conn)
     if v < 2, do: migrate_v2(conn)
+    if v < 3, do: migrate_v3(conn)
     if v < @schema_version, do: Sqlite.exec!(conn, "PRAGMA user_version = #{@schema_version}")
     :ok
   end
@@ -199,6 +223,20 @@ defmodule Blackbox.Store do
     :ok
   end
 
+  # v2 → v3: discipline telemetry columns + the session_behavior table.
+  defp migrate_v3(conn) do
+    for col <- ["thinking_chars INTEGER", "thinking_turns INTEGER", "requested_effort TEXT"] do
+      [name, _type] = String.split(col, " ")
+
+      unless column_exists?(conn, "usage_events", name) do
+        Sqlite.exec!(conn, "ALTER TABLE usage_events ADD COLUMN #{col}")
+      end
+    end
+
+    Enum.each(@v3_ddl, &Sqlite.exec!(conn, &1))
+    :ok
+  end
+
   defp column_exists?(conn, table, col) do
     conn
     |> Sqlite.query!("PRAGMA table_info(#{table})")
@@ -220,15 +258,22 @@ defmodule Blackbox.Store do
 
   @usage_cols ~w(ts source lane agent model session_id project input_tokens
     output_tokens cache_read_tokens cache_write_tokens reasoning_tokens
-    cost_usd_reported work_ref raw_ref cwd dedup_key)a
+    cost_usd_reported work_ref raw_ref cwd thinking_chars thinking_turns
+    requested_effort dedup_key)a
 
   @doc """
-  Insert usage events (list of maps). Idempotent on `dedup_key`
-  (`INSERT OR IGNORE`). Returns the number of rows newly inserted.
+  Insert usage events (list of maps). Idempotent on `dedup_key`: a duplicate is
+  never inserted again, but its v3 telemetry columns (`thinking_chars`,
+  `thinking_turns`, `requested_effort`) ARE restamped via
+  `ON CONFLICT DO UPDATE ... COALESCE(excluded.x, x)` — so a `--full` rescan
+  backfills history's new columns without duplicating rows, and a rescan
+  lacking a value never clobbers one already stored. Returns the number of
+  rows NEWLY inserted (conflict-updates don't count).
 
   A row may carry a `:tags` list; the tags are written to `usage_event_tags`
-  for the newly-inserted event id (skipped when the row was a dedup no-op, so a
-  re-scan never re-tags — retag is the deliberate re-derivation path).
+  for the newly-inserted event id (skipped when the row was a dedup
+  conflict-update, so a re-scan never re-tags — retag is the deliberate
+  re-derivation path).
   """
   @spec insert_usage_events(Sqlite.conn(), [map()]) :: non_neg_integer()
   def insert_usage_events(_conn, []), do: 0
@@ -237,19 +282,34 @@ defmodule Blackbox.Store do
     Enum.reduce(rows, 0, fn row, acc ->
       vals = Enum.map(@usage_cols, fn c -> Map.get(row, c) end)
 
+      # New-row detection: `changes()` reports 1 for both a fresh INSERT and
+      # the DO UPDATE branch, and `last_insert_rowid()` is global across ALL
+      # tables (an offsets/behavior insert can coincide with the next event
+      # id), so neither distinguishes reliably. An explicit dedup_key existence
+      # check does — it's an indexed unique lookup, cheap per row.
+      existing =
+        Sqlite.scalar!(conn, "SELECT id FROM usage_events WHERE dedup_key = ?", [
+          Map.get(row, :dedup_key)
+        ])
+
       Sqlite.exec!(
         conn,
         """
-        INSERT OR IGNORE INTO usage_events
+        INSERT INTO usage_events
           (ts, source, lane, agent, model, session_id, project, input_tokens,
            output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
-           cost_usd_reported, work_ref, raw_ref, cwd, dedup_key)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+           cost_usd_reported, work_ref, raw_ref, cwd, thinking_chars,
+           thinking_turns, requested_effort, dedup_key)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(dedup_key) DO UPDATE SET
+          thinking_chars = COALESCE(excluded.thinking_chars, thinking_chars),
+          thinking_turns = COALESCE(excluded.thinking_turns, thinking_turns),
+          requested_effort = COALESCE(excluded.requested_effort, requested_effort)
         """,
         vals
       )
 
-      if Sqlite.scalar!(conn, "SELECT changes()") == 1 do
+      if is_nil(existing) do
         id = Sqlite.scalar!(conn, "SELECT last_insert_rowid()")
         insert_event_tags(conn, id, Map.get(row, :tags))
         acc + 1
@@ -257,6 +317,44 @@ defmodule Blackbox.Store do
         acc
       end
     end)
+  end
+
+  @doc """
+  Upsert session-level behavioral signals keyed on `(source, session_id,
+  model)`. Counts are full replacements (the behavior pass re-parses the whole
+  session file, so each upsert carries the complete tally).
+  """
+  @spec upsert_session_behavior(Sqlite.conn(), map()) :: :ok
+  def upsert_session_behavior(conn, b) when is_map(b) do
+    Sqlite.exec!(
+      conn,
+      """
+      INSERT INTO session_behavior
+        (source, session_id, model, last_ts, turns, tool_calls, edits_total,
+         edits_wo_read, file)
+      VALUES (?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(source, session_id, model) DO UPDATE SET
+        last_ts = excluded.last_ts,
+        turns = excluded.turns,
+        tool_calls = excluded.tool_calls,
+        edits_total = excluded.edits_total,
+        edits_wo_read = excluded.edits_wo_read,
+        file = excluded.file
+      """,
+      [
+        Map.get(b, :source),
+        Map.get(b, :session_id),
+        Map.get(b, :model),
+        Map.get(b, :last_ts),
+        Map.get(b, :turns, 0),
+        Map.get(b, :tool_calls, 0),
+        Map.get(b, :edits_total, 0),
+        Map.get(b, :edits_wo_read, 0),
+        Map.get(b, :file)
+      ]
+    )
+
+    :ok
   end
 
   @doc "Insert tag rows for an event id (idempotent). `nil`/`[]` is a no-op."

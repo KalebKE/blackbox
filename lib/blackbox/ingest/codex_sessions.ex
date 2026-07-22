@@ -49,6 +49,9 @@ defmodule Blackbox.Ingest.CodexSessions do
           files,
           %{source: @source, files: length(files), scanned_files: 0, count: 0},
           fn path, acc ->
+            # Independent size-guarded pass; cheap no-op on unchanged files.
+            Blackbox.Ingest.Behavior.run(conn, :codex, path)
+
             case scan_file(conn, path, full?) do
               :skip -> acc
               {:ok, n} -> %{acc | scanned_files: acc.scanned_files + 1, count: acc.count + n}
@@ -69,7 +72,12 @@ defmodule Blackbox.Ingest.CodexSessions do
       {:ok, parsed} ->
         session_id = parsed.id || path
         cumulative = normalized_cumulative(parsed)
-        last = if full?, do: zero_cumulative(), else: saved_cumulative(conn, session_id)
+        saved = saved_cumulative(conn, session_id)
+        last = if full?, do: zero_cumulative(), else: saved
+        # Whole-file parse usually yields the effort directly; the cursor copy
+        # covers any future partial-read path and keeps the value inspectable.
+        effort = parsed.effort || saved.effort
+        cumulative = Map.put(cumulative, :effort, effort)
         delta = delta(cumulative, last)
 
         if empty_delta?(delta) do
@@ -77,7 +85,7 @@ defmodule Blackbox.Ingest.CodexSessions do
           put_cumulative(conn, session_id, cumulative)
           :skip
         else
-          base = row(parsed, session_id, delta, cumulative)
+          base = row(parsed, session_id, delta, cumulative, effort)
           tagged = Map.put(base, :tags, tags_for(conn, base))
           n = Store.insert_usage_events(conn, [tagged])
           put_cumulative(conn, session_id, cumulative)
@@ -89,7 +97,7 @@ defmodule Blackbox.Ingest.CodexSessions do
     end
   end
 
-  defp row(parsed, session_id, delta, cumulative) do
+  defp row(parsed, session_id, delta, cumulative, effort) do
     attr = Attribution.classify(parsed.cwd, @source)
     total = cumulative.uncached + cumulative.cached + cumulative.output + cumulative.reasoning
 
@@ -106,6 +114,7 @@ defmodule Blackbox.Ingest.CodexSessions do
       cache_read_tokens: delta.cached,
       cache_write_tokens: 0,
       reasoning_tokens: delta.reasoning,
+      requested_effort: effort,
       cost_usd_reported: nil,
       work_ref: attr.work_ref,
       raw_ref: parsed.cwd,
@@ -145,7 +154,7 @@ defmodule Blackbox.Ingest.CodexSessions do
     }
   end
 
-  defp zero_cumulative, do: %{uncached: 0, cached: 0, output: 0, reasoning: 0}
+  defp zero_cumulative, do: %{uncached: 0, cached: 0, output: 0, reasoning: 0, effort: nil}
 
   defp delta(cur, last) do
     %{
@@ -165,9 +174,20 @@ defmodule Blackbox.Ingest.CodexSessions do
         zero_cumulative()
 
       v ->
+        # 5th field (requested effort) is optional for backward compatibility
+        # with pre-v3 4-field cursors.
         case String.split(v, ",") do
           [u, c, o, r] ->
-            %{uncached: to_i(u), cached: to_i(c), output: to_i(o), reasoning: to_i(r)}
+            %{uncached: to_i(u), cached: to_i(c), output: to_i(o), reasoning: to_i(r), effort: nil}
+
+          [u, c, o, r, eff] ->
+            %{
+              uncached: to_i(u),
+              cached: to_i(c),
+              output: to_i(o),
+              reasoning: to_i(r),
+              effort: if(eff == "", do: nil, else: eff)
+            }
 
           _ ->
             zero_cumulative()
@@ -176,12 +196,9 @@ defmodule Blackbox.Ingest.CodexSessions do
   end
 
   defp put_cumulative(conn, session_id, c) do
-    Store.put_offset(
-      conn,
-      @source,
-      session_id,
-      "#{c.uncached},#{c.cached},#{c.output},#{c.reasoning}"
-    )
+    base = "#{c.uncached},#{c.cached},#{c.output},#{c.reasoning}"
+    cursor = if c[:effort], do: base <> "," <> c.effort, else: base
+    Store.put_offset(conn, @source, session_id, cursor)
   end
 
   defp to_i(s) do
@@ -218,6 +235,7 @@ defmodule Blackbox.Ingest.CodexSessions do
            id: extract_session_id(records),
            cwd: cwd,
            model: extract_model(records),
+           effort: extract_effort(records),
            input_tokens: final.input_tokens,
            cached_input_tokens: final.cached_input_tokens,
            output_tokens: final.output_tokens,
@@ -274,6 +292,15 @@ defmodule Blackbox.Ingest.CodexSessions do
       end)
 
     from_turn || from_meta
+  end
+
+  # Requested reasoning effort: the LAST turn_context wins (the operator can
+  # change effort mid-session; the latest setting governs the newest tokens).
+  defp extract_effort(records) do
+    Enum.reduce(records, nil, fn
+      %{"type" => "turn_context", "payload" => %{"effort" => e}}, _acc when is_binary(e) -> e
+      _, acc -> acc
+    end)
   end
 
   defp extract_final_token_count(records) do

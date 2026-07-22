@@ -1,0 +1,737 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+  html, body { margin: 0; padding: 0; }
+  body { background: #0a0a0b; color: #d7d7db; font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 13px; -webkit-font-smoothing: antialiased; }
+  * { box-sizing: border-box; }
+  a { color: #8b5cf6; text-decoration: none; }
+  a:hover { color: #a78bfa; }
+  svg text { font-family: "JetBrains Mono", ui-monospace, monospace; }
+</style>
+</helmet>
+<div style="min-height:100vh; background:#0a0a0b;">
+
+  <!-- NAV -->
+  <div style="display:flex; align-items:center; justify-content:space-between; padding:11px 20px; border-bottom:1px solid #1b1b1f;">
+    <div style="display:flex; align-items:baseline; gap:8px;">
+      <span style="font-weight:700; color:#f2f2f4; letter-spacing:.02em;">blackbox</span>
+      <span style="color:#5c5c64; font-size:11px; letter-spacing:.04em;">flight recorder</span>
+    </div>
+    <div style="display:flex; align-items:center; gap:22px; font-size:12px;">
+      <span style="color:#ededf0; border-bottom:1px solid #8b5cf6; padding-bottom:2px;">Efficiency</span>
+    </div>
+  </div>
+
+  <!-- FILTER BAR -->
+  <div style="display:flex; align-items:center; justify-content:flex-end; gap:18px; padding:9px 20px; border-bottom:1px solid #141417; background:#0c0c0e;">
+    <div style="display:flex; align-items:center; gap:8px;">
+      <span style="color:#5c5c64; font-size:11px;">Window:</span>
+      <span style="border:1px solid #26262b; background:#111114; color:#d7d7db; padding:4px 10px; font-size:12px; border-radius:3px;">30 days &#9662;</span>
+    </div>
+    <div style="display:flex; align-items:center; gap:8px;">
+      <span style="color:#5c5c64; font-size:11px;">Tag:</span>
+      <span style="border:1px solid #26262b; background:#111114; color:#d7d7db; padding:4px 10px; font-size:12px; border-radius:3px;">All tags &#9662;</span>
+    </div>
+  </div>
+
+  <!-- FLEET EFFICIENCY -->
+  <section style="padding:22px 26px; border-bottom:1px solid #141417;">
+    <div style="font-size:11px; letter-spacing:.14em; color:#6e6e76; text-transform:uppercase; margin-bottom:18px;">Fleet Efficiency &mdash; Tokens Per Story Point (30 Days)</div>
+    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:12px;">
+      <div style="border:1px solid #26262b; background:#0e0e10; padding:14px 16px;">
+        <div style="font-size:10px; letter-spacing:.1em; color:#66666e; text-transform:uppercase;">Tokens / SP</div>
+        <div style="font-size:22px; font-weight:700; color:#ededf0; margin-top:8px;">19.0M</div>
+      </div>
+      <div style="border:1px solid #26262b; border-left:2px solid #3b82f6; background:#0e0e10; padding:14px 16px;">
+        <div style="font-size:10px; letter-spacing:.1em; color:#66666e; text-transform:uppercase;">$ / SP</div>
+        <div style="font-size:22px; font-weight:700; color:#ededf0; margin-top:8px;">$10.30</div>
+      </div>
+      <div style="border:1px solid #26262b; background:#0e0e10; padding:14px 16px;">
+        <div style="font-size:10px; letter-spacing:.1em; color:#66666e; text-transform:uppercase;">SP / Day</div>
+        <div style="font-size:22px; font-weight:700; color:#ededf0; margin-top:8px;">22.90</div>
+      </div>
+      <div style="border:1px solid #26262b; border-left:2px solid #3b82f6; background:#0e0e10; padding:14px 16px;">
+        <div style="font-size:10px; letter-spacing:.1em; color:#66666e; text-transform:uppercase;">Spend / Day</div>
+        <div style="font-size:22px; font-weight:700; color:#ededf0; margin-top:8px;">$235.95</div>
+      </div>
+      <div style="border:1px solid #26262b; background:#0e0e10; padding:14px 16px;">
+        <div style="font-size:10px; letter-spacing:.1em; color:#66666e; text-transform:uppercase;">SP Delivered</div>
+        <div style="font-size:22px; font-weight:700; color:#ededf0; margin-top:8px;">687.00</div>
+      </div>
+      <div style="border:1px solid #26262b; border-left:2px solid #3b82f6; background:#0e0e10; padding:14px 16px;">
+        <div style="font-size:10px; letter-spacing:.1em; color:#66666e; text-transform:uppercase;">Fleet Tokens</div>
+        <div style="font-size:22px; font-weight:700; color:#ededf0; margin-top:8px;">13055.82M</div>
+      </div>
+      <div style="border:1px solid #26262b; border-left:2px solid #3b82f6; background:#0e0e10; padding:14px 16px;">
+        <div style="font-size:10px; letter-spacing:.1em; color:#66666e; text-transform:uppercase;">Fleet Spend</div>
+        <div style="font-size:22px; font-weight:700; color:#ededf0; margin-top:8px;">$7078.41</div>
+      </div>
+      <div style="border:1px solid #26262b; background:#0e0e10; padding:14px 16px;">
+        <div style="font-size:10px; letter-spacing:.1em; color:#66666e; text-transform:uppercase;">Cache Hit Ratio</div>
+        <div style="font-size:22px; font-weight:700; color:#ededf0; margin-top:8px;">99%</div>
+      </div>
+    </div>
+    <div style="font-size:11px; color:#5c5c64; margin-top:14px; line-height:1.5;">Waste-inclusive fleet lens: every tag's tokens in the window divided by story points delivered. Cost uses reported spend when a source provides it, otherwise prices tokens via model_rates (pricing.yaml).</div>
+
+    <!-- HERO TREND CHART -->
+    <div style="margin-top:22px; border:1px solid #1e1e22; background:#0c0c0e; padding:16px 18px 10px;">
+      <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px;">
+        <span style="font-size:10px; letter-spacing:.1em; color:#66666e; text-transform:uppercase;">Efficiency Trend &mdash; Tokens/SP &amp; $/SP (30 Days)</span>
+        <div style="display:flex; gap:16px; font-size:11px; color:#8a8a92;">
+          <span style="display:flex; align-items:center; gap:6px;"><span style="width:10px; height:10px; background:#8b5cf6; display:inline-block;"></span>Tokens / SP</span>
+          <span style="display:flex; align-items:center; gap:6px;"><span style="width:10px; height:2px; background:#3b82f6; display:inline-block;"></span>$ / SP</span>
+        </div>
+      </div>
+      {{ heroChart }}
+    </div>
+  </section>
+
+  <!-- PER TAG -->
+  <section style="padding:22px 26px; border-bottom:1px solid #141417;">
+    <div style="font-size:11px; letter-spacing:.14em; color:#6e6e76; text-transform:uppercase; margin-bottom:6px;">Per Tag (30 Days)</div>
+    <table style="width:100%; border-collapse:collapse;">
+      <thead>
+        <tr>
+          <th style="text-align:left; font-size:10px; letter-spacing:.1em; color:#5c5c64; text-transform:uppercase; font-weight:400; padding:12px 4px; border-bottom:1px solid #1b1b1f;">Tag</th>
+          <th style="text-align:right; font-size:10px; letter-spacing:.1em; color:#5c5c64; text-transform:uppercase; font-weight:400; padding:12px 4px; border-bottom:1px solid #1b1b1f;">Tokens</th>
+          <th style="text-align:right; font-size:10px; letter-spacing:.1em; color:#5c5c64; text-transform:uppercase; font-weight:400; padding:12px 4px; border-bottom:1px solid #1b1b1f;">Cost</th>
+          <th style="text-align:right; font-size:10px; letter-spacing:.1em; color:#5c5c64; text-transform:uppercase; font-weight:400; padding:12px 4px; border-bottom:1px solid #1b1b1f;">SP</th>
+          <th style="text-align:right; font-size:10px; letter-spacing:.1em; color:#5c5c64; text-transform:uppercase; font-weight:400; padding:12px 4px; border-bottom:1px solid #1b1b1f;">Cache Hit</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td style="padding:11px 4px; border-bottom:1px solid #131316; color:#ededf0;">interactive</td><td style="padding:11px 4px; border-bottom:1px solid #131316; text-align:right;">8739.7M</td><td style="padding:11px 4px; border-bottom:1px solid #131316; text-align:right;">$4495.13</td><td style="padding:11px 4px; border-bottom:1px solid #131316; text-align:right; color:#c9c9d0;">402</td><td style="padding:11px 4px; border-bottom:1px solid #131316; text-align:right; color:#34d399;">99%</td></tr>
+        <tr><td style="padding:11px 4px; border-bottom:1px solid #131316; color:#ededf0;">skeleton-crew</td><td style="padding:11px 4px; border-bottom:1px solid #131316; text-align:right;">1866.94M</td><td style="padding:11px 4px; border-bottom:1px solid #131316; text-align:right;">$1297.29</td><td style="padding:11px 4px; border-bottom:1px solid #131316; text-align:right; color:#c9c9d0;">118</td><td style="padding:11px 4px; border-bottom:1px solid #131316; text-align:right; color:#34d399;">96%</td></tr>
+        <tr><td style="padding:11px 4px; border-bottom:1px solid #131316; color:#ededf0;">oversight</td><td style="padding:11px 4px; border-bottom:1px solid #131316; text-align:right;">2449.19M</td><td style="padding:11px 4px; border-bottom:1px solid #131316; text-align:right;">$1285.98</td><td style="padding:11px 4px; border-bottom:1px solid #131316; text-align:right; color:#c9c9d0;">205</td><td style="padding:11px 4px; border-bottom:1px solid #131316; text-align:right; color:#34d399;">100%</td></tr>
+        <tr><td style="padding:11px 4px; color:#ededf0;">litellm</td><td style="padding:11px 4px; text-align:right;">7</td><td style="padding:11px 4px; text-align:right;">$0.00</td><td style="padding:11px 4px; text-align:right; color:#66666e;">0</td><td style="padding:11px 4px; text-align:right; color:#66666e;">0%</td></tr>
+      </tbody>
+    </table>
+    <div style="font-size:11px; color:#5c5c64; margin-top:12px;">Tags are multi-valued: an event counts under EACH of its tags, so this column's sum can exceed the fleet total above.</div>
+    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(420px, 1fr)); gap:16px; margin-top:18px;">
+      <div style="border:1px solid #1e1e22; background:#0c0c0e; padding:16px 18px 12px;">
+        <div style="font-size:10px; letter-spacing:.1em; color:#66666e; text-transform:uppercase; margin-bottom:12px;">Cost By Tag</div>
+        {{ tagCostChart }}
+      </div>
+      <div style="border:1px solid #1e1e22; background:#0c0c0e; padding:16px 18px 12px;">
+        <div style="font-size:10px; letter-spacing:.1em; color:#66666e; text-transform:uppercase; margin-bottom:12px;">Story Points Delivered By Tag</div>
+        {{ spTagChart }}
+      </div>
+    </div>
+  </section>
+
+  <!-- PER SOURCE -->
+  <section style="padding:22px 26px; border-bottom:1px solid #141417;">
+    <div style="font-size:11px; letter-spacing:.14em; color:#6e6e76; text-transform:uppercase; margin-bottom:6px;">Per Source (30 Days)</div>
+    <table style="width:100%; border-collapse:collapse;">
+      <thead>
+        <tr>
+          <th style="text-align:left; font-size:10px; letter-spacing:.1em; color:#5c5c64; text-transform:uppercase; font-weight:400; padding:12px 4px; border-bottom:1px solid #1b1b1f;">Source</th>
+          <th style="text-align:right; font-size:10px; letter-spacing:.1em; color:#5c5c64; text-transform:uppercase; font-weight:400; padding:12px 4px; border-bottom:1px solid #1b1b1f;">Tokens</th>
+          <th style="text-align:right; font-size:10px; letter-spacing:.1em; color:#5c5c64; text-transform:uppercase; font-weight:400; padding:12px 4px; border-bottom:1px solid #1b1b1f;">Cost</th>
+          <th style="text-align:right; font-size:10px; letter-spacing:.1em; color:#5c5c64; text-transform:uppercase; font-weight:400; padding:12px 4px; border-bottom:1px solid #1b1b1f;">SP</th>
+          <th style="text-align:right; font-size:10px; letter-spacing:.1em; color:#5c5c64; text-transform:uppercase; font-weight:400; padding:12px 4px; border-bottom:1px solid #1b1b1f;">Cache Hit</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td style="padding:11px 4px; border-bottom:1px solid #131316; color:#ededf0;">claude</td><td style="padding:11px 4px; border-bottom:1px solid #131316; text-align:right;">8273.48M</td><td style="padding:11px 4px; border-bottom:1px solid #131316; text-align:right;">$4282.71</td><td style="padding:11px 4px; border-bottom:1px solid #131316; text-align:right; color:#c9c9d0;">402</td><td style="padding:11px 4px; border-bottom:1px solid #131316; text-align:right; color:#34d399;">100%</td></tr>
+        <tr><td style="padding:11px 4px; border-bottom:1px solid #131316; color:#ededf0;">codex</td><td style="padding:11px 4px; border-bottom:1px solid #131316; text-align:right;">2915.4M</td><td style="padding:11px 4px; border-bottom:1px solid #131316; text-align:right;">$1498.40</td><td style="padding:11px 4px; border-bottom:1px solid #131316; text-align:right; color:#c9c9d0;">167</td><td style="padding:11px 4px; border-bottom:1px solid #131316; text-align:right; color:#34d399;">97%</td></tr>
+        <tr><td style="padding:11px 4px; border-bottom:1px solid #131316; color:#ededf0;">skeleton-crew</td><td style="padding:11px 4px; border-bottom:1px solid #131316; text-align:right;">1866.94M</td><td style="padding:11px 4px; border-bottom:1px solid #131316; text-align:right;">$1297.29</td><td style="padding:11px 4px; border-bottom:1px solid #131316; text-align:right; color:#c9c9d0;">118</td><td style="padding:11px 4px; border-bottom:1px solid #131316; text-align:right; color:#34d399;">96%</td></tr>
+        <tr><td style="padding:11px 4px; color:#ededf0;">litellm</td><td style="padding:11px 4px; text-align:right;">7</td><td style="padding:11px 4px; text-align:right;">$0.00</td><td style="padding:11px 4px; text-align:right; color:#66666e;">0</td><td style="padding:11px 4px; text-align:right; color:#66666e;">0%</td></tr>
+      </tbody>
+    </table>
+    <div style="margin-top:18px; border:1px solid #1e1e22; background:#0c0c0e; padding:16px 18px 12px;">
+      <div style="font-size:10px; letter-spacing:.1em; color:#66666e; text-transform:uppercase; margin-bottom:12px;">Cache Hit Ratio By Source</div>
+      {{ cacheChart }}
+    </div>
+  </section>
+
+  <!-- PER MODEL -->
+  <section style="padding:22px 26px; border-bottom:1px solid #141417;">
+    <div style="font-size:11px; letter-spacing:.14em; color:#6e6e76; text-transform:uppercase; margin-bottom:6px;">Per Model (30 Days)</div>
+    <table style="width:100%; border-collapse:collapse;">
+      <thead>
+        <tr>
+          <th style="text-align:left; font-size:10px; letter-spacing:.1em; color:#5c5c64; text-transform:uppercase; font-weight:400; padding:12px 4px; border-bottom:1px solid #1b1b1f;">Model</th>
+          <th style="text-align:right; font-size:10px; letter-spacing:.1em; color:#5c5c64; text-transform:uppercase; font-weight:400; padding:12px 4px; border-bottom:1px solid #1b1b1f;">Tokens</th>
+          <th style="text-align:right; font-size:10px; letter-spacing:.1em; color:#5c5c64; text-transform:uppercase; font-weight:400; padding:12px 4px; border-bottom:1px solid #1b1b1f;">Cost</th>
+          <th style="text-align:right; font-size:10px; letter-spacing:.1em; color:#5c5c64; text-transform:uppercase; font-weight:400; padding:12px 4px; border-bottom:1px solid #1b1b1f;">SP</th>
+          <th style="text-align:right; font-size:10px; letter-spacing:.1em; color:#5c5c64; text-transform:uppercase; font-weight:400; padding:12px 4px; border-bottom:1px solid #1b1b1f;">Cache Hit</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td style="padding:10px 4px; border-bottom:1px solid #131316; color:#ededf0;">claude-opus-4-8</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right;">3651.96M</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right;">$2702.67</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right; color:#c9c9d0;">158</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right; color:#34d399;">100%</td></tr>
+        <tr><td style="padding:10px 4px; border-bottom:1px solid #131316; color:#ededf0;">gpt-5.5</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right;">2280.5M</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right;">$1963.50</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right; color:#c9c9d0;">121</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right; color:#34d399;">95%</td></tr>
+        <tr><td style="padding:10px 4px; border-bottom:1px solid #131316; color:#ededf0;">claude-sonnet-4-6</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right;">2797.89M</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right;">$1443.61</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right; color:#c9c9d0;">176</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right; color:#34d399;">100%</td></tr>
+        <tr><td style="padding:10px 4px; border-bottom:1px solid #131316; color:#ededf0;">claude-fable-5</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right;">2117.43M</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right;">$340.89</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right; color:#c9c9d0;">94</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right; color:#34d399;">100%</td></tr>
+        <tr><td style="padding:10px 4px; border-bottom:1px solid #131316; color:#ededf0;">claude-opus-4-6</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right;">320.65M</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right;">$260.40</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right; color:#c9c9d0;">22</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right; color:#34d399;">100%</td></tr>
+        <tr><td style="padding:10px 4px; border-bottom:1px solid #131316; color:#ededf0;">gpt-5.6-sol</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right;">1157.93M</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right;">$203.58</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right; color:#c9c9d0;">61</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right; color:#34d399;">98%</td></tr>
+        <tr><td style="padding:10px 4px; border-bottom:1px solid #131316; color:#ededf0;">gpt-5.4-mini</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right;">365.54M</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right;">$59.49</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right; color:#c9c9d0;">28</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right; color:#34d399;">96%</td></tr>
+        <tr><td style="padding:10px 4px; border-bottom:1px solid #131316; color:#ededf0;">claude-sonnet-5</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right;">80.98M</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right;">$49.88</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right; color:#c9c9d0;">15</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right; color:#34d399;">100%</td></tr>
+        <tr><td style="padding:10px 4px; border-bottom:1px solid #131316; color:#ededf0;">claude-haiku-4-5-20251001</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right;">240.91M</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right;">$44.38</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right; color:#c9c9d0;">19</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right; color:#34d399;">100%</td></tr>
+        <tr><td style="padding:10px 4px; border-bottom:1px solid #131316; color:#ededf0;">gpt-5.6-terra</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right;">42.03M</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right;">$10.01</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right; color:#c9c9d0;">8</td><td style="padding:10px 4px; border-bottom:1px solid #131316; text-align:right; color:#34d399;">94%</td></tr>
+        <tr><td style="padding:10px 4px; color:#ededf0;">gemini-2.5-flash</td><td style="padding:10px 4px; text-align:right;">7</td><td style="padding:10px 4px; text-align:right;">$0.00</td><td style="padding:10px 4px; text-align:right; color:#66666e;">0</td><td style="padding:10px 4px; text-align:right; color:#66666e;">0%</td></tr>
+      </tbody>
+    </table>
+    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(420px, 1fr)); gap:16px; margin-top:18px;">
+      <div style="border:1px solid #1e1e22; background:#0c0c0e; padding:16px 18px 12px;">
+        <div style="font-size:10px; letter-spacing:.1em; color:#66666e; text-transform:uppercase; margin-bottom:12px;">Cost By Model</div>
+        {{ modelCostChart }}
+      </div>
+      <div style="border:1px solid #1e1e22; background:#0c0c0e; padding:16px 18px 12px;">
+        <div style="font-size:10px; letter-spacing:.1em; color:#66666e; text-transform:uppercase; margin-bottom:6px;">$ Per Story Point By Model</div>
+        <div style="font-size:11px; color:#5c5c64; margin-bottom:12px; line-height:1.5;">Effective spend per delivered story point &mdash; cheaper-per-SP models pull the fleet average down.</div>
+        {{ dollarSpChart }}
+      </div>
+    </div>
+  </section>
+
+  <!-- TOKEN VOLUME STACKED -->
+  <section style="padding:22px 26px; border-bottom:1px solid #141417;">
+    <div style="font-size:11px; letter-spacing:.14em; color:#6e6e76; text-transform:uppercase; margin-bottom:16px;">Token Volume &mdash; Billable Vs Cached (14 Days)</div>
+    <div style="border:1px solid #1e1e22; background:#0c0c0e; padding:16px 18px 10px;">
+      <div style="display:flex; gap:18px; font-size:11px; color:#8a8a92; margin-bottom:8px;">
+        <span style="display:flex; align-items:center; gap:6px;"><span style="width:10px; height:10px; background:#8b5cf6; display:inline-block;"></span>Billable</span>
+        <span style="display:flex; align-items:center; gap:6px;"><span style="width:10px; height:10px; background:#34d399; display:inline-block;"></span>Cached</span>
+      </div>
+      {{ stackedChart }}
+      <div style="font-size:11px; color:#5c5c64; margin-top:6px;">Green = prompt-cache reads (served from cache at ~0.1&times; price), not RTK savings. Peak 2360.2M tok/day.</div>
+    </div>
+  </section>
+
+  <!-- MODEL x COMPLEXITY SUCCESS RATE -->
+  <section style="padding:22px 26px; border-bottom:1px solid #141417;">
+    <div style="font-size:11px; letter-spacing:.14em; color:#6e6e76; text-transform:uppercase; margin-bottom:14px;">Model &times; Complexity Success Rate</div>
+    <div style="border:1px solid #3a3618; background:#161507; color:#d9c98a; padding:9px 12px; font-size:11px; margin-bottom:14px;">&#9888; Not yet tune-ready. Cells below n=5 are greyed as low-sample noise. Codex is usable full-window; Claude only post-2026-05-09.</div>
+    <div style="font-size:11px; color:#5c5c64; line-height:1.6; margin-bottom:16px;">Rows: every model &times; effort that ran <span style="color:#8a8a92;">implementing</span> in the window. Cols: complexity bucketed by story points (trivial = XS, small = S, medium = M, large = L/XL). Cell = success rate with sample size n; success = outcome merged. Answers questions like &ldquo;how often is <span style="color:#c9c9d0;">sonnet high effort</span> successful on a 4-story-point issue?&rdquo; (row sonnet &middot; high, column M).</div>
+    <div style="border:1px solid #1e1e22; background:#0c0c0e; padding:16px 18px 14px;">
+      <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:12px; flex-wrap:wrap; gap:10px;">
+        <span style="font-size:10px; letter-spacing:.1em; color:#66666e; text-transform:uppercase;">Post-fix &middot; since 2026-07-08 20:15 UTC</span>
+        <div style="display:flex; align-items:center; gap:14px; font-size:11px; color:#8a8a92;">
+          <span style="display:flex; align-items:center; gap:6px;"><span style="width:11px; height:11px; background:rgba(52,211,153,0.55); display:inline-block;"></span>&ge;75%</span>
+          <span style="display:flex; align-items:center; gap:6px;"><span style="width:11px; height:11px; background:rgba(245,158,11,0.4); display:inline-block;"></span>55&ndash;74%</span>
+          <span style="display:flex; align-items:center; gap:6px;"><span style="width:11px; height:11px; background:rgba(248,113,113,0.4); display:inline-block;"></span>&lt;55%</span>
+          <span style="display:flex; align-items:center; gap:6px;"><span style="width:11px; height:11px; background:#111114; border:1px solid #1c1c20; display:inline-block;"></span>n&lt;5</span>
+        </div>
+      </div>
+      {{ complexityMatrix }}
+    </div>
+  </section>
+
+  <!-- MODEL HEALTH SIGNALS -->
+  <section style="padding:22px 26px; border-bottom:1px solid #141417;">
+    <div style="font-size:11px; letter-spacing:.14em; color:#6e6e76; text-transform:uppercase; margin-bottom:14px;">Model Health Signals</div>
+    <div style="font-size:12px; color:#8a8a92; line-height:1.65; margin-bottom:8px; max-width:1100px;">Hard telemetry only &mdash; each signal is a fact about the session contract, not a vocabulary guess. Three rules keep them honest: read every model against <span style="color:#c9c9d0;">its own trailing baseline</span> (drift alarms, not fixed cross-model bars), <span style="color:#c9c9d0;">condition on requested effort</span> (low reasoning at <span style="font-family:inherit;">xhigh</span> is a refusal; low reasoning at <span style="font-family:inherit;">low</span> is nothing), and state <span style="color:#c9c9d0;">which signal each rating rests on</span> per source &mdash; coverage differs by harness.</div>
+    <div style="font-size:11px; color:#5c5c64; line-height:1.6; margin-bottom:18px;">Outcome anchors (bottom right) are ground truth: a process metric earns its place on this page only if it correlates with review/CI pass rate in your data. Both sides are now stored, so the correlation is checkable rather than assumed.</div>
+
+    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(560px, 1fr)); gap:16px;">
+
+      <!-- Signal 1: reasoning share -->
+      <div style="border:1px solid #1e1e22; background:#0c0c0e; padding:16px 18px 14px;">
+        <div style="display:flex; align-items:baseline; justify-content:space-between; gap:12px; margin-bottom:4px;">
+          <span style="font-size:10px; letter-spacing:.1em; color:#66666e; text-transform:uppercase;">1 &middot; Reasoning Token Share &times; Effort</span>
+          <span style="font-size:10px; color:#34d399; text-transform:uppercase; letter-spacing:.06em;">Codex &middot; unfakeable</span>
+        </div>
+        <div style="font-size:11px; color:#5c5c64; line-height:1.55; margin-bottom:14px;">delivered &divide; (delivered + output), bucketed by requested effort. Healthy models climb left&rarr;right. <span style="color:#f4bcbc;">terra stays flat near zero</span> &mdash; asked for more effort, delivers the same share. That's a refusal. Claude can't appear here (thinking folds into output tokens).</div>
+        {{ reasoningMatrix }}
+      </div>
+
+      <!-- Signal 2: thinking depth -->
+      <div style="border:1px solid #1e1e22; background:#0c0c0e; padding:16px 18px 14px;">
+        <div style="display:flex; align-items:baseline; justify-content:space-between; gap:12px; margin-bottom:4px;">
+          <span style="font-size:10px; letter-spacing:.1em; color:#66666e; text-transform:uppercase;">2 &middot; Thinking Depth Vs Turn Ratio</span>
+          <span style="font-size:10px; color:#8b5cf6; text-transform:uppercase; letter-spacing:.06em;">Claude &middot; ground truth</span>
+        </div>
+        <div style="font-size:11px; color:#5c5c64; line-height:1.55; margin-bottom:8px;">Thinking blocks are transcript truth, not a proxy. Ratio alone flatters: <span style="color:#f6ddb0;">fable-5 thinks 96% of turns but at depth 538</span> &mdash; every turn, shallowly. Depth is the signal; thresholds calibrated at r=0.971.</div>
+        {{ thinkingScatter }}
+      </div>
+
+      <!-- Signal 3: edits without read -->
+      <div style="border:1px solid #1e1e22; background:#0c0c0e; padding:16px 18px 14px;">
+        <div style="display:flex; align-items:baseline; justify-content:space-between; gap:12px; margin-bottom:4px;">
+          <span style="font-size:10px; letter-spacing:.1em; color:#66666e; text-transform:uppercase;">3 &middot; Edits Without Prior Read</span>
+          <span style="font-size:10px; color:#8a8a92; text-transform:uppercase; letter-spacing:.06em;">Both harnesses</span>
+        </div>
+        <div style="font-size:11px; color:#5c5c64; line-height:1.55; margin-bottom:14px;">Sequence fact, computable identically for Claude (tool_use) and codex (function_call). The documented 6%&rarr;34% swing makes it a strong &ldquo;guessing from memory&rdquo; detector. fable-5 sits mid-band at 12.3%.</div>
+        {{ editsChart }}
+      </div>
+
+      <!-- Signal 4: outcome anchors -->
+      <div style="border:1px solid #1e1e22; background:#0c0c0e; padding:16px 18px 14px;">
+        <div style="display:flex; align-items:baseline; justify-content:space-between; gap:12px; margin-bottom:4px;">
+          <span style="font-size:10px; letter-spacing:.1em; color:#66666e; text-transform:uppercase;">4 &middot; Outcome Anchors</span>
+          <span style="font-size:10px; color:#34d399; text-transform:uppercase; letter-spacing:.06em;">Calibration target</span>
+        </div>
+        <div style="font-size:11px; color:#5c5c64; line-height:1.55; margin-bottom:14px;">Review pass, CI pass, rework attempts per model (from quality_by_model). Everything above must correlate with these to stay on the page.</div>
+        {{ outcomeChart }}
+      </div>
+
+    </div>
+
+    <!-- coverage -->
+    <div style="margin-top:16px; border:1px solid #1e1e22; background:#0c0c0e; padding:16px 18px 14px;">
+      <div style="font-size:10px; letter-spacing:.1em; color:#66666e; text-transform:uppercase; margin-bottom:4px;">Signal Coverage By Source</div>
+      <div style="font-size:11px; color:#5c5c64; line-height:1.55; margin-bottom:14px;">A rating that doesn't say which signal it rests on will mislead. Codex reports token share + effort compliance but encrypts thinking text; Claude exposes thinking depth but hides the token split; litellm gives neither.</div>
+      {{ coverageMatrix }}
+    </div>
+  </section>
+
+  <!-- SOURCE COVERAGE -->
+  <section style="padding:22px 26px;">
+    <div style="font-size:11px; letter-spacing:.14em; color:#6e6e76; text-transform:uppercase; margin-bottom:16px;">Source Coverage</div>
+    <div style="display:flex; flex-wrap:wrap; gap:10px;">
+      <span style="border:1px solid #1f5f36; color:#34d399; background:#071108; padding:5px 9px; font-size:11px; border-radius:3px;">claude &middot; 3156 &middot; 2026-07-22 19:45 UTC</span>
+      <span style="border:1px solid #1f5f36; color:#34d399; background:#071108; padding:5px 9px; font-size:11px; border-radius:3px;">codex &middot; 9977 &middot; 2026-07-22 19:46 UTC</span>
+      <span style="border:1px solid #1f5f36; color:#34d399; background:#071108; padding:5px 9px; font-size:11px; border-radius:3px;">skeleton-crew &middot; 342 &middot; 2026-07-22 19:46 UTC</span>
+    </div>
+    <div style="font-size:11px; color:#5c5c64; margin-top:14px;">84744 usage events &middot; 342 work units in the canonical store. Chips show each adapter's tracked items and last scan time.</div>
+  </section>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props="{
+  &quot;$preview&quot;: { &quot;width&quot;: 1280, &quot;height&quot;: 900 },
+  &quot;accent&quot;: { &quot;editor&quot;: &quot;color&quot;, &quot;default&quot;: &quot;#8b5cf6&quot;, &quot;tsType&quot;: &quot;string&quot;, &quot;section&quot;: &quot;Chart colors&quot; },
+  &quot;cachedColor&quot;: { &quot;editor&quot;: &quot;color&quot;, &quot;default&quot;: &quot;#34d399&quot;, &quot;tsType&quot;: &quot;string&quot;, &quot;section&quot;: &quot;Chart colors&quot; },
+  &quot;dollarColor&quot;: { &quot;editor&quot;: &quot;color&quot;, &quot;default&quot;: &quot;#f59e0b&quot;, &quot;tsType&quot;: &quot;string&quot;, &quot;section&quot;: &quot;Chart colors&quot; },
+  &quot;showAreaFill&quot;: { &quot;editor&quot;: &quot;boolean&quot;, &quot;default&quot;: true, &quot;tsType&quot;: &quot;boolean&quot;, &quot;section&quot;: &quot;Chart style&quot; }
+}">
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    // ---- 30-day efficiency series ----
+    this.tokSP = [];
+    this.dolSP = [];
+    for (let i = 0; i < 30; i++) {
+      this.tokSP.push(20 + 2.6 * Math.sin(i / 3.3) - i * 0.055 + (((i * 37) % 5) - 2) * 0.35);
+      this.dolSP.push(10.9 + 1.4 * Math.sin(i / 2.6 + 1) - i * 0.018 + (((i * 29) % 5) - 2) * 0.18);
+    }
+    this.xLabels30 = this.buildDates(30, new Date(2026, 6, 22));
+    // ---- 14-day stacked billable/cached ----
+    this.billable = [430, 520, 540, 470, 610, 700, 560, 600, 590, 610, 470, 430, 560, 540];
+    this.cached   = [220, 300, 760, 300, 900, 1660, 620, 780, 560, 660, 340, 300, 700, 470];
+    this.xLabels14 = this.buildDates(14, new Date(2026, 6, 22));
+    // ---- per-tag cost ----
+    this.tagCost = [
+      { label: 'interactive', value: 4495.13 },
+      { label: 'skeleton-crew', value: 1297.29 },
+      { label: 'oversight', value: 1285.98 },
+      { label: 'litellm', value: 0 },
+    ];
+    // ---- story points by tag ----
+    this.spTag = [
+      { label: 'interactive', value: 402 },
+      { label: 'oversight', value: 205 },
+      { label: 'skeleton-crew', value: 118 },
+      { label: 'litellm', value: 0 },
+    ];
+    // ---- per-model cost ----
+    this.modelCost = [
+      { label: 'claude-opus-4-8', value: 2702.67 },
+      { label: 'gpt-5.5', value: 1963.50 },
+      { label: 'claude-sonnet-4-6', value: 1443.61 },
+      { label: 'claude-fable-5', value: 340.89 },
+      { label: 'claude-opus-4-6', value: 260.40 },
+      { label: 'gpt-5.6-sol', value: 203.58 },
+      { label: 'gpt-5.4-mini', value: 59.49 },
+      { label: 'claude-sonnet-5', value: 49.88 },
+      { label: 'claude-haiku-4-5', value: 44.38 },
+      { label: 'gpt-5.6-terra', value: 10.01 },
+    ];
+    // ---- $/SP by model ----
+    this.dollarSp = [
+      { label: 'claude-opus-4-8', value: 14.2 },
+      { label: 'gpt-5.5', value: 11.6 },
+      { label: 'claude-sonnet-4-6', value: 8.1 },
+      { label: 'claude-opus-4-6', value: 6.7 },
+      { label: 'gpt-5.6-sol', value: 4.2 },
+      { label: 'claude-fable-5', value: 3.9 },
+      { label: 'claude-sonnet-5', value: 3.3 },
+      { label: 'gpt-5.4-mini', value: 2.1 },
+      { label: 'claude-haiku-4-5', value: 1.4 },
+      { label: 'gpt-5.6-terra', value: 1.1 },
+    ];
+    // ---- model x complexity success matrix ----
+    // columns are complexity buckets (units of story points)
+    this.cxCols = [
+      { key: 'XS', sp: '1' },
+      { key: 'S', sp: '2' },
+      { key: 'M', sp: '3\u20134' },
+      { key: 'L', sp: '5\u20138' },
+      { key: 'XL', sp: '13+' },
+    ];
+    // each cell: [successRate %, sampleSize n]
+    this.cxRows = [
+      { label: 'claude-opus-4-8 \u00b7 high',    cells: [[98,42],[96,38],[94,51],[89,33],[82,12]] },
+      { label: 'claude-opus-4-8 \u00b7 med',     cells: [[97,28],[93,31],[88,24],[79,14],[61,6]] },
+      { label: 'claude-sonnet-4-6 \u00b7 high',  cells: [[99,61],[95,58],[90,47],[82,22],[70,9]] },
+      { label: 'claude-sonnet-4-6 \u00b7 med',   cells: [[96,44],[91,40],[84,29],[71,12],[55,4]] },
+      { label: 'claude-fable-5 \u00b7 high',     cells: [[95,33],[88,27],[78,19],[64,8],[48,3]] },
+      { label: 'gpt-5.5 \u00b7 high',            cells: [[97,36],[94,33],[89,28],[80,17],[68,7]] },
+      { label: 'gpt-5.6-sol \u00b7 med',         cells: [[93,22],[86,18],[74,11],[58,5],[40,2]] },
+      { label: 'gpt-5.4-mini \u00b7 low',        cells: [[88,19],[74,14],[55,8],[38,4],[null,1]] },
+    ];
+    // ---- cache hit by source ----
+    this.cacheHit = [
+      { label: 'claude', value: 100 },
+      { label: 'codex', value: 97 },
+      { label: 'skeleton-crew', value: 96 },
+      { label: 'litellm', value: 0 },
+    ];
+    // ---- health signal 1: reasoning token share by requested effort (Codex) ----
+    this.reasoningCols = [{ key: 'low' }, { key: 'med' }, { key: 'high' }, { key: 'xhigh' }];
+    this.reasoningRows = [
+      { label: 'gpt-5.5', cells: [22, 41, 58, 66] },
+      { label: 'gpt-5.6-sol', cells: [18, 35, 52, 61] },
+      { label: 'gpt-5.4-mini', cells: [14, 26, 39, 47] },
+      { label: 'gpt-5.6-terra', cells: [9, 8, 7, 6] },
+    ];
+    // ---- health signal 2: thinking depth vs turn ratio (Claude) ----
+    this.thinkingPoints = [
+      { label: 'opus-4-8', ratio: 99.1, depth: 2840 },
+      { label: 'sonnet-4-6', ratio: 97.5, depth: 2110 },
+      { label: 'opus-4-6', ratio: 95.2, depth: 1760 },
+      { label: 'fable-5', ratio: 96.4, depth: 538 },
+      { label: 'sonnet-5', ratio: 88.0, depth: 1240 },
+      { label: 'haiku-4-5', ratio: 72.0, depth: 410 },
+    ];
+    // ---- health signal 3: edits without prior read ----
+    this.editsRows = [
+      { label: 'claude-opus-4-8', v: 5.2 },
+      { label: 'claude-sonnet-4-6', v: 8.7 },
+      { label: 'claude-fable-5', v: 12.3 },
+      { label: 'gpt-5.5', v: 16.4 },
+      { label: 'gpt-5.6-sol', v: 22.1 },
+      { label: 'gpt-5.4-mini', v: 31.5 },
+    ];
+    // ---- health signal 4: outcome anchors ----
+    this.outcomeRows = [
+      { label: 'claude-opus-4-8', review: 96, ci: 94, rework: 0.4 },
+      { label: 'claude-sonnet-4-6', review: 92, ci: 90, rework: 0.6 },
+      { label: 'gpt-5.5', review: 88, ci: 85, rework: 0.9 },
+      { label: 'gpt-5.6-sol', review: 81, ci: 78, rework: 1.2 },
+      { label: 'claude-fable-5', review: 79, ci: 74, rework: 1.5 },
+    ];
+  }
+
+  buildDates(n, end) {
+    const out = [];
+    for (let i = n - 1; i >= 0; i--) {
+      const d = new Date(end.getTime() - i * 86400000);
+      out.push((d.getMonth() + 1) + '/' + d.getDate());
+    }
+    return out;
+  }
+
+  get accent() { return this.props.accent || '#8b5cf6'; }
+  get cachedColor() { return this.props.cachedColor || '#34d399'; }
+  get dollarColor() { return this.props.dollarColor || '#f59e0b'; }
+  get showAreaFill() { return this.props.showAreaFill !== false; }
+
+  hexAlpha(hex, a) {
+    const h = hex.replace('#', '');
+    const r = parseInt(h.slice(0, 2), 16), g = parseInt(h.slice(2, 4), 16), b = parseInt(h.slice(4, 6), 16);
+    return 'rgba(' + r + ',' + g + ',' + b + ',' + a + ')';
+  }
+
+  heroChart() {
+    const el = React.createElement;
+    const w = 1240, h = 300, padL = 60, padR = 60, padT = 20, padB = 34;
+    const tok = this.tokSP, dol = this.dolSP, n = tok.length;
+    const pw = w - padL - padR, ph = h - padT - padB;
+    const tLo = Math.floor(Math.min(...tok) - 1), tHi = Math.ceil(Math.max(...tok) + 1);
+    const dLo = Math.floor(Math.min(...dol) - 0.5), dHi = Math.ceil(Math.max(...dol) + 0.5);
+    const sx = i => padL + pw * i / (n - 1);
+    const syT = v => padT + ph * (1 - (v - tLo) / (tHi - tLo));
+    const syD = v => padT + ph * (1 - (v - dLo) / (dHi - dLo));
+    const parts = [];
+    const steps = 4;
+    for (let g = 0; g <= steps; g++) {
+      const y = padT + ph * g / steps;
+      const tv = tHi - (tHi - tLo) * g / steps;
+      const dv = dHi - (dHi - dLo) * g / steps;
+      parts.push(el('line', { key: 'g' + g, x1: padL, x2: w - padR, y1: y, y2: y, stroke: '#17171b', strokeWidth: 1 }));
+      parts.push(el('text', { key: 'lt' + g, x: padL - 10, y: y + 4, textAnchor: 'end', fontSize: 12, fill: '#5c5c64' }, tv.toFixed(0) + 'M'));
+      parts.push(el('text', { key: 'rt' + g, x: w - padR + 10, y: y + 4, textAnchor: 'start', fontSize: 12, fill: '#5c5c64' }, '$' + dv.toFixed(1)));
+    }
+    const areaPath = 'M' + padL + ',' + (padT + ph) + ' L' + tok.map((v, i) => sx(i) + ',' + syT(v)).join(' L') + ' L' + (w - padR) + ',' + (padT + ph) + ' Z';
+    const tokLine = tok.map((v, i) => sx(i) + ',' + syT(v)).join(' ');
+    const dolLine = dol.map((v, i) => sx(i) + ',' + syD(v)).join(' ');
+    const every = Math.ceil(n / 6);
+    for (let i = 0; i < n; i += every) {
+      parts.push(el('text', { key: 'x' + i, x: sx(i), y: h - 10, textAnchor: 'middle', fontSize: 12, fill: '#5c5c64' }, this.xLabels30[i]));
+    }
+    const layers = [...parts];
+    if (this.showAreaFill) layers.push(el('path', { key: 'area', d: areaPath, fill: this.hexAlpha(this.accent, 0.13) }));
+    layers.push(el('polyline', { key: 'tl', points: tokLine, fill: 'none', stroke: this.accent, strokeWidth: 2 }));
+    layers.push(el('polyline', { key: 'dl', points: dolLine, fill: 'none', stroke: '#3b82f6', strokeWidth: 2 }));
+    layers.push(el('circle', { key: 'td', cx: sx(n - 1), cy: syT(tok[n - 1]), r: 3.5, fill: this.accent }));
+    layers.push(el('circle', { key: 'dd', cx: sx(n - 1), cy: syD(dol[n - 1]), r: 3.5, fill: '#3b82f6' }));
+    return el('svg', { viewBox: '0 0 ' + w + ' ' + h, style: { width: '100%', height: 'auto', display: 'block' } }, layers);
+  }
+
+  stackedChart() {
+    const el = React.createElement;
+    const w = 1240, h = 300, padL = 62, padR = 14, padT = 16, padB = 28;
+    const bill = this.billable, cach = this.cached, n = bill.length;
+    const pw = w - padL - padR, ph = h - padT - padB;
+    const totals = bill.map((b, i) => b + cach[i]);
+    const maxT = Math.ceil(Math.max(...totals) / 200) * 200;
+    const sy = v => padT + ph * (1 - v / maxT);
+    const band = pw / n;
+    const bw = band * 0.62;
+    const parts = [];
+    const steps = 4;
+    for (let g = 0; g <= steps; g++) {
+      const y = padT + ph * g / steps;
+      const gv = maxT - maxT * g / steps;
+      parts.push(el('line', { key: 'g' + g, x1: padL, x2: w - padR, y1: y, y2: y, stroke: '#17171b', strokeWidth: 1 }));
+      parts.push(el('text', { key: 't' + g, x: padL - 10, y: y + 4, textAnchor: 'end', fontSize: 12, fill: '#5c5c64' }, Math.round(gv) + 'M'));
+    }
+    for (let i = 0; i < n; i++) {
+      const cx = padL + band * i + (band - bw) / 2;
+      const bh = ph * bill[i] / maxT;
+      const ch = ph * cach[i] / maxT;
+      const byTop = padT + ph - bh;
+      const cyTop = byTop - ch;
+      parts.push(el('rect', { key: 'b' + i, x: cx, y: byTop, width: bw, height: bh, fill: this.accent }));
+      parts.push(el('rect', { key: 'c' + i, x: cx, y: cyTop, width: bw, height: ch, fill: this.cachedColor }));
+      parts.push(el('text', { key: 'x' + i, x: cx + bw / 2, y: h - 8, textAnchor: 'middle', fontSize: 11, fill: '#5c5c64' }, this.xLabels14[i]));
+    }
+    return el('svg', { viewBox: '0 0 ' + w + ' ' + h, style: { width: '100%', height: 'auto', display: 'block' } }, parts);
+  }
+
+  hbars(items, color, fmt, max, unitDivider) {
+    const el = React.createElement;
+    const w = 1240, rowH = 40, padT = 4, labelW = 230, valW = 130;
+    const h = padT * 2 + items.length * rowH;
+    const x0 = labelW, x1 = w - valW;
+    const bw = x1 - x0;
+    const mx = max || Math.max(...items.map(d => d.value));
+    const parts = [];
+    items.forEach((d, i) => {
+      const y = padT + i * rowH;
+      const cy = y + rowH / 2;
+      const bl = bw * (d.value / mx);
+      parts.push(el('text', { key: 'l' + i, x: 0, y: cy + 4, fontSize: 13, fill: '#c9c9d0' }, d.label));
+      parts.push(el('rect', { key: 'tr' + i, x: x0, y: cy - 9, width: bw, height: 18, fill: '#131317' }));
+      parts.push(el('rect', { key: 'br' + i, x: x0, y: cy - 9, width: Math.max(bl, 1.5), height: 18, fill: d.value ? color : '#2a2a30' }));
+      parts.push(el('text', { key: 'v' + i, x: w, y: cy + 4, textAnchor: 'end', fontSize: 13, fill: '#ededf0' }, fmt(d.value)));
+    });
+    return el('svg', { viewBox: '0 0 ' + w + ' ' + h, style: { width: '100%', height: 'auto', display: 'block' } }, parts);
+  }
+
+  cellStyle(rate, n) {
+    if (n < 5 || rate === null) return { bg: '#111114', fg: '#4a4a52', low: true };
+    if (rate >= 75) { const t = (rate - 75) / 25; return { bg: 'rgba(52,211,153,' + (0.16 + 0.52 * t) + ')', fg: '#daf7ea' }; }
+    if (rate >= 55) { const t = (rate - 55) / 20; return { bg: 'rgba(245,158,11,' + (0.14 + 0.34 * t) + ')', fg: '#f6ddb0' }; }
+    const t = (55 - rate) / 55; return { bg: 'rgba(248,113,113,' + (0.14 + 0.34 * t) + ')', fg: '#f4bcbc' };
+  }
+
+  complexityMatrix() {
+    const el = React.createElement;
+    const cols = this.cxCols, rows = this.cxRows;
+    const w = 1240, labelW = 236, headerH = 46, rowH = 54;
+    const gap = 5;
+    const colW = (w - labelW) / cols.length;
+    const h = headerH + rows.length * rowH;
+    const parts = [];
+    // column headers
+    cols.forEach((c, ci) => {
+      const cx = labelW + ci * colW + colW / 2;
+      parts.push(el('text', { key: 'ch' + ci, x: cx, y: 22, textAnchor: 'middle', fontSize: 14, fontWeight: 700, fill: '#c9c9d0' }, c.key));
+      parts.push(el('text', { key: 'cs' + ci, x: cx, y: 38, textAnchor: 'middle', fontSize: 11, fill: '#5c5c64' }, c.sp + ' SP'));
+    });
+    rows.forEach((r, ri) => {
+      const y = headerH + ri * rowH;
+      const cy = y + rowH / 2;
+      parts.push(el('text', { key: 'rl' + ri, x: 0, y: cy + 4, fontSize: 12.5, fill: '#c9c9d0' }, r.label));
+      r.cells.forEach((cell, ci) => {
+        const [rate, n] = cell;
+        const st = this.cellStyle(rate, n);
+        const x = labelW + ci * colW + gap / 2;
+        parts.push(el('rect', { key: 'r' + ri + '-' + ci, x: x, y: y + gap / 2, width: colW - gap, height: rowH - gap, fill: st.bg, stroke: st.low ? '#1c1c20' : 'none', strokeWidth: 1, rx: 2 }));
+        const label = rate === null ? '\u2014' : rate + '%';
+        parts.push(el('text', { key: 't' + ri + '-' + ci, x: x + (colW - gap) / 2, y: cy - 2, textAnchor: 'middle', fontSize: 15, fontWeight: 700, fill: st.fg }, label));
+        parts.push(el('text', { key: 'n' + ri + '-' + ci, x: x + (colW - gap) / 2, y: cy + 15, textAnchor: 'middle', fontSize: 10.5, fill: st.low ? '#4a4a52' : 'rgba(255,255,255,0.45)' }, 'n=' + n));
+      });
+    });
+    return el('svg', { viewBox: '0 0 ' + w + ' ' + h, style: { width: '100%', height: 'auto', display: 'block' } }, parts);
+  }
+
+  reasoningColor(v) {
+    if (v >= 45) { const t = Math.min((v - 45) / 45, 1); return { bg: 'rgba(52,211,153,' + (0.16 + 0.5 * t) + ')', fg: '#daf7ea' }; }
+    if (v >= 25) { const t = (v - 25) / 20; return { bg: 'rgba(245,158,11,' + (0.14 + 0.3 * t) + ')', fg: '#f6ddb0' }; }
+    const t = (25 - v) / 25; return { bg: 'rgba(248,113,113,' + (0.16 + 0.34 * t) + ')', fg: '#f4bcbc' };
+  }
+
+  heatNumeric(cols, rows, colorFn, fmt) {
+    const el = React.createElement;
+    const w = 1240, labelW = 210, headerH = 34, rowH = 44, gap = 5;
+    const colW = (w - labelW) / cols.length;
+    const h = headerH + rows.length * rowH;
+    const parts = [];
+    cols.forEach((c, ci) => {
+      const cx = labelW + ci * colW + colW / 2;
+      parts.push(el('text', { key: 'h' + ci, x: cx, y: 22, textAnchor: 'middle', fontSize: 12.5, fontWeight: 700, fill: '#c9c9d0' }, c.key));
+    });
+    rows.forEach((r, ri) => {
+      const y = headerH + ri * rowH, cy = y + rowH / 2;
+      parts.push(el('text', { key: 'l' + ri, x: 0, y: cy + 4, fontSize: 12.5, fill: '#c9c9d0' }, r.label));
+      r.cells.forEach((v, ci) => {
+        const st = colorFn(v), x = labelW + ci * colW + gap / 2;
+        parts.push(el('rect', { key: 'r' + ri + '-' + ci, x: x, y: y + gap / 2, width: colW - gap, height: rowH - gap, fill: st.bg, rx: 2 }));
+        parts.push(el('text', { key: 't' + ri + '-' + ci, x: x + (colW - gap) / 2, y: cy + 5, textAnchor: 'middle', fontSize: 14, fontWeight: 700, fill: st.fg }, fmt(v)));
+      });
+    });
+    return el('svg', { viewBox: '0 0 ' + w + ' ' + h, style: { width: '100%', height: 'auto', display: 'block' } }, parts);
+  }
+
+  thinkingScatter() {
+    const el = React.createElement;
+    const pts = this.thinkingPoints;
+    const w = 1240, h = 420, padL = 74, padR = 24, padT = 18, padB = 46;
+    const pw = w - padL - padR, ph = h - padT - padB;
+    const xMin = 60, xMax = 100, yMin = 0, yMax = 3200;
+    const sx = v => padL + pw * (v - xMin) / (xMax - xMin);
+    const sy = v => padT + ph * (1 - (v - yMin) / (yMax - yMin));
+    const parts = [];
+    parts.push(el('rect', { key: 'zc', x: padL, y: sy(600), width: pw, height: padT + ph - sy(600), fill: 'rgba(248,113,113,0.06)' }));
+    parts.push(el('rect', { key: 'zh', x: padL, y: padT, width: pw, height: sy(2000) - padT, fill: 'rgba(52,211,153,0.06)' }));
+    [0, 600, 1000, 2000, 3000].forEach((gy, i) => {
+      const y = sy(gy);
+      parts.push(el('line', { key: 'gy' + i, x1: padL, x2: w - padR, y1: y, y2: y, stroke: '#17171b' }));
+      parts.push(el('text', { key: 'gyl' + i, x: padL - 10, y: y + 4, textAnchor: 'end', fontSize: 11, fill: '#5c5c64' }, String(gy)));
+    });
+    parts.push(el('line', { key: 'l2000', x1: padL, x2: w - padR, y1: sy(2000), y2: sy(2000), stroke: '#34d399', strokeDasharray: '3 3', opacity: 0.5 }));
+    parts.push(el('line', { key: 'l600', x1: padL, x2: w - padR, y1: sy(600), y2: sy(600), stroke: '#f87171', strokeDasharray: '3 3', opacity: 0.5 }));
+    parts.push(el('text', { key: 'th1', x: padL + 6, y: sy(2000) - 6, textAnchor: 'start', fontSize: 10.5, fill: '#34d399' }, 'healthy \u2265 2000'));
+    parts.push(el('text', { key: 'th2', x: padL + 6, y: sy(600) + 14, textAnchor: 'start', fontSize: 10.5, fill: '#f4bcbc' }, 'critical < 600'));
+    [60, 70, 80, 90, 100].forEach((gx, i) => {
+      const x = sx(gx);
+      parts.push(el('text', { key: 'gx' + i, x: x, y: h - 16, textAnchor: 'middle', fontSize: 11, fill: '#5c5c64' }, gx + '%'));
+    });
+    parts.push(el('text', { key: 'xax', x: padL + pw / 2, y: h - 2, textAnchor: 'middle', fontSize: 10.5, fill: '#66666e' }, 'THINKING-TURN RATIO'));
+    parts.push(el('text', { key: 'yax', x: 18, y: padT + ph / 2, textAnchor: 'middle', fontSize: 10.5, fill: '#66666e', transform: 'rotate(-90 18 ' + (padT + ph / 2) + ')' }, 'CHARS / THINKING TURN'));
+    pts.forEach((p, i) => {
+      const x = sx(p.ratio), y = sy(Math.min(p.depth, yMax));
+      const col = p.depth >= 2000 ? '#34d399' : p.depth < 600 ? '#f87171' : '#f59e0b';
+      parts.push(el('circle', { key: 'p' + i, cx: x, cy: y, r: 5, fill: col, stroke: '#0c0c0e', strokeWidth: 1.5 }));
+      const flip = p.ratio > xMax - (xMax - xMin) * 0.15;
+      parts.push(el('text', { key: 'pl' + i, x: x + (flip ? -9 : 9), y: y + 4, textAnchor: flip ? 'end' : 'start', fontSize: 11, fill: '#c9c9d0' }, p.label));
+    });
+    return el('svg', { viewBox: '0 0 ' + w + ' ' + h, style: { width: '100%', height: 'auto', display: 'block' } }, parts);
+  }
+
+  editsChart() {
+    const el = React.createElement;
+    const rows = this.editsRows;
+    const w = 1240, labelW = 210, valW = 90, padT = 8, rowH = 42;
+    const x0 = labelW, x1 = w - valW, bw = x1 - x0, mx = 40;
+    const h = padT * 2 + rows.length * rowH + 22;
+    const sxv = v => x0 + bw * (v / mx);
+    const parts = [];
+    [{ v: 6, c: '#34d399', t: '6% healthy' }, { v: 34, c: '#f87171', t: '34% guessing' }].forEach((b, i) => {
+      const x = sxv(b.v);
+      parts.push(el('line', { key: 'b' + i, x1: x, x2: x, y1: padT, y2: padT + rows.length * rowH, stroke: b.c, strokeDasharray: '3 3', strokeWidth: 1, opacity: 0.6 }));
+      parts.push(el('text', { key: 'bt' + i, x: x, y: padT + rows.length * rowH + 15, textAnchor: 'middle', fontSize: 10.5, fill: b.c }, b.t));
+    });
+    rows.forEach((r, i) => {
+      const y = padT + i * rowH, cy = y + rowH / 2, v = r.v;
+      const col = v < 10 ? '#34d399' : v <= 25 ? '#f59e0b' : '#f87171';
+      const hl = Math.abs(v - 12.3) < 0.01;
+      parts.push(el('text', { key: 'l' + i, x: 0, y: cy + 4, fontSize: 12.5, fill: '#c9c9d0' }, r.label));
+      parts.push(el('rect', { key: 'tr' + i, x: x0, y: cy - 9, width: bw, height: 18, fill: '#131317' }));
+      parts.push(el('rect', { key: 'br' + i, x: x0, y: cy - 9, width: Math.max(sxv(v) - x0, 1.5), height: 18, fill: col }));
+      parts.push(el('text', { key: 'v' + i, x: w, y: cy + 4, textAnchor: 'end', fontSize: 13, fontWeight: hl ? 700 : 400, fill: hl ? '#ededf0' : '#c9c9d0' }, v.toFixed(1) + '%'));
+    });
+    return el('svg', { viewBox: '0 0 ' + w + ' ' + h, style: { width: '100%', height: 'auto', display: 'block' } }, parts);
+  }
+
+  outcomeChart() {
+    const el = React.createElement;
+    const rows = this.outcomeRows;
+    const w = 1240, labelW = 210, valW = 200, padT = 10, rowH = 56;
+    const x0 = labelW, x1 = w - valW, bw = x1 - x0;
+    const h = padT * 2 + rows.length * rowH;
+    const sxv = v => bw * (v / 100);
+    const parts = [];
+    rows.forEach((r, i) => {
+      const y = padT + i * rowH;
+      parts.push(el('text', { key: 'l' + i, x: 0, y: y + rowH / 2 + 4, fontSize: 12.5, fill: '#c9c9d0' }, r.label));
+      const y1 = y + 13;
+      parts.push(el('rect', { key: 'tr' + i, x: x0, y: y1 - 7, width: bw, height: 14, fill: '#131317' }));
+      parts.push(el('rect', { key: 'rv' + i, x: x0, y: y1 - 7, width: sxv(r.review), height: 14, fill: '#34d399' }));
+      parts.push(el('text', { key: 'rvt' + i, x: x1 + 10, y: y1 + 4, fontSize: 11.5, fill: '#8a8a92' }, 'review ' + r.review + '%'));
+      const y2 = y + 35;
+      parts.push(el('rect', { key: 'tc' + i, x: x0, y: y2 - 7, width: bw, height: 14, fill: '#131317' }));
+      parts.push(el('rect', { key: 'ci' + i, x: x0, y: y2 - 7, width: sxv(r.ci), height: 14, fill: '#3b82f6' }));
+      parts.push(el('text', { key: 'cit' + i, x: x1 + 10, y: y2 + 4, fontSize: 11.5, fill: '#8a8a92' }, 'CI ' + r.ci + '%  \u00b7  rework ' + r.rework));
+    });
+    return el('svg', { viewBox: '0 0 ' + w + ' ' + h, style: { width: '100%', height: 'auto', display: 'block' } }, parts);
+  }
+
+  coverageMatrix() {
+    const el = React.createElement;
+    const cols = ['Reasoning share', 'Thinking depth', 'Edits w/o read', 'Outcome anchors'];
+    const rows = [
+      { label: 'claude', cells: [{ s: 'no', r: 'folded into output' }, { s: 'yes' }, { s: 'yes' }, { s: 'yes' }] },
+      { label: 'codex', cells: [{ s: 'yes' }, { s: 'no', r: 'encrypted' }, { s: 'yes' }, { s: 'yes' }] },
+      { label: 'litellm', cells: [{ s: 'no', r: 'unavailable' }, { s: 'no', r: 'unavailable' }, { s: 'no', r: 'unavailable' }, { s: 'part', r: 'partial' }] },
+    ];
+    const w = 1240, labelW = 120, headerH = 40, rowH = 58, gap = 5;
+    const colW = (w - labelW) / cols.length;
+    const h = headerH + rows.length * rowH;
+    const parts = [];
+    cols.forEach((c, ci) => {
+      const cx = labelW + ci * colW + colW / 2;
+      parts.push(el('text', { key: 'h' + ci, x: cx, y: 24, textAnchor: 'middle', fontSize: 11.5, fontWeight: 700, fill: '#c9c9d0' }, c));
+    });
+    rows.forEach((r, ri) => {
+      const y = headerH + ri * rowH, cy = y + rowH / 2;
+      parts.push(el('text', { key: 'l' + ri, x: 0, y: cy + 4, fontSize: 13, fill: '#c9c9d0' }, r.label));
+      r.cells.forEach((cell, ci) => {
+        const x = labelW + ci * colW + gap / 2;
+        const yes = cell.s === 'yes', part = cell.s === 'part';
+        const bg = yes ? 'rgba(52,211,153,0.14)' : part ? 'rgba(245,158,11,0.12)' : '#111114';
+        const mark = yes ? '\u2713' : part ? '~' : '\u2717';
+        const mc = yes ? '#34d399' : part ? '#f59e0b' : '#5c5c64';
+        parts.push(el('rect', { key: 'r' + ri + '-' + ci, x: x, y: y + gap / 2, width: colW - gap, height: rowH - gap, fill: bg, stroke: yes || part ? 'none' : '#1c1c20', rx: 2 }));
+        parts.push(el('text', { key: 'm' + ri + '-' + ci, x: x + (colW - gap) / 2, y: cy - 3, textAnchor: 'middle', fontSize: 18, fontWeight: 700, fill: mc }, mark));
+        if (cell.r) parts.push(el('text', { key: 'rt' + ri + '-' + ci, x: x + (colW - gap) / 2, y: cy + 16, textAnchor: 'middle', fontSize: 10, fill: '#5c5c64' }, cell.r));
+      });
+    });
+    return el('svg', { viewBox: '0 0 ' + w + ' ' + h, style: { width: '100%', height: 'auto', display: 'block' } }, parts);
+  }
+
+  renderVals() {
+    return {
+      heroChart: this.heroChart(),
+      stackedChart: this.stackedChart(),
+      tagCostChart: this.hbars(this.tagCost, this.accent, v => '$' + v.toFixed(2)),
+      spTagChart: this.hbars(this.spTag, '#3b82f6', v => v.toFixed(0) + ' SP'),
+      modelCostChart: this.hbars(this.modelCost, this.accent, v => '$' + v.toFixed(2)),
+      dollarSpChart: this.hbars(this.dollarSp, this.dollarColor, v => '$' + v.toFixed(2) + ' / SP'),
+      cacheChart: this.hbars(this.cacheHit, this.cachedColor, v => v + '%', 100),
+      complexityMatrix: this.complexityMatrix(),
+      reasoningMatrix: this.heatNumeric(this.reasoningCols, this.reasoningRows, v => this.reasoningColor(v), v => v + '%'),
+      thinkingScatter: this.thinkingScatter(),
+      editsChart: this.editsChart(),
+      outcomeChart: this.outcomeChart(),
+      coverageMatrix: this.coverageMatrix(),
+    };
+  }
+}
+</script>
+</body>
+</html>

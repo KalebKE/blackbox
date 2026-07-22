@@ -117,6 +117,131 @@ defmodule Blackbox.Ingest.CodexSessionsTest do
     end)
   end
 
+  defp write_rollout_with_effort(root, name, cwd, model, id, effort, usage) do
+    lines = [
+      %{
+        "type" => "session_meta",
+        "timestamp" => "2026-07-01T09:00:00.000Z",
+        "payload" => %{"id" => id, "cwd" => cwd}
+      },
+      %{"type" => "turn_context", "payload" => %{"model" => model, "effort" => effort}},
+      %{
+        "type" => "event_msg",
+        "payload" => %{"type" => "token_count", "info" => %{"total_token_usage" => usage}}
+      }
+    ]
+
+    path = Path.join([root, "2026/07/01", name])
+    File.write!(path, Enum.map_join(lines, "\n", &Jason.encode!/1) <> "\n")
+    path
+  end
+
+  test "captures requested_effort from turn_context (last one wins)", %{
+    store: store,
+    root: root
+  } do
+    write_rollout_with_effort(
+      root,
+      "rollout-e.jsonl",
+      "/Users/kaleb/Projects/foo",
+      "gpt-5.6-terra",
+      "sess-e",
+      "xhigh",
+      %{
+        "input_tokens" => 100,
+        "cached_input_tokens" => 0,
+        "output_tokens" => 40,
+        "reasoning_output_tokens" => 2
+      }
+    )
+
+    assert CodexSessions.scan(store_path: store, root: root, full: true).count == 1
+
+    Store.with_conn(store, fn conn ->
+      [[effort]] = Sqlite.query!(conn, "SELECT requested_effort FROM usage_events")
+      assert effort == "xhigh"
+    end)
+  end
+
+  test "effort persists in the cursor across scans (delta without new turn_context)", %{
+    store: store,
+    root: root
+  } do
+    path =
+      write_rollout_with_effort(
+        root,
+        "rollout-f.jsonl",
+        "/Users/kaleb/Projects/foo",
+        "gpt-5.6-terra",
+        "sess-f",
+        "high",
+        %{
+          "input_tokens" => 100,
+          "cached_input_tokens" => 0,
+          "output_tokens" => 40,
+          "reasoning_output_tokens" => 5
+        }
+      )
+
+    assert CodexSessions.scan(store_path: store, root: root).count == 1
+
+    # Cursor carries the effort as a backward-compatible 5th field.
+    Store.with_conn(store, fn conn ->
+      assert Store.get_offset(conn, "codex", "sess-f") == "100,0,40,5,high"
+    end)
+
+    # Session grows with ONLY a new token_count (no fresh turn_context).
+    File.write!(
+      path,
+      Jason.encode!(%{
+        "type" => "event_msg",
+        "payload" => %{
+          "type" => "token_count",
+          "info" => %{
+            "total_token_usage" => %{
+              "input_tokens" => 300,
+              "cached_input_tokens" => 0,
+              "output_tokens" => 90,
+              "reasoning_output_tokens" => 9
+            }
+          }
+        }
+      }) <> "\n",
+      [:append]
+    )
+
+    assert CodexSessions.scan(store_path: store, root: root).count == 1
+
+    Store.with_conn(store, fn conn ->
+      efforts =
+        Sqlite.query!(conn, "SELECT DISTINCT requested_effort FROM usage_events")
+        |> List.flatten()
+
+      assert efforts == ["high"]
+    end)
+  end
+
+  test "old 4-field cursors still parse (no effort)", %{store: store, root: root} do
+    Store.with_conn(store, fn conn ->
+      Store.put_offset(conn, "codex", "sess-g", "50,0,20,0")
+    end)
+
+    write_rollout(root, "rollout-g.jsonl", "/Users/kaleb/Projects/foo", "gpt-5.5", "sess-g", %{
+      "input_tokens" => 100,
+      "cached_input_tokens" => 0,
+      "output_tokens" => 40,
+      "reasoning_output_tokens" => 0
+    })
+
+    # Delta from the saved 4-field cursor: 50 uncached, 20 output.
+    assert CodexSessions.scan(store_path: store, root: root).count == 1
+
+    Store.with_conn(store, fn conn ->
+      [[inp, out]] = Sqlite.query!(conn, "SELECT input_tokens, output_tokens FROM usage_events")
+      assert {inp, out} == {50, 20}
+    end)
+  end
+
   test "skips malformed rollouts (no token_count / no cwd)", %{store: store, root: root} do
     path = Path.join([root, "2026/07/01", "rollout-bad.jsonl"])
 

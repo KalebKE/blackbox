@@ -54,13 +54,44 @@ defmodule Blackbox.Metrics do
     end)
   end
 
-  @doc "Attributed tokens + cost grouped by model, descending by cost."
-  @spec by_model(window()) :: [map()]
-  def by_model(window \\ :all), do: breakdown(window, "model")
+  @doc """
+  Attributed tokens + cost grouped by model, descending by cost.
 
-  @doc "Attributed tokens + cost grouped by source (fleet)."
+  Each row also carries `sp` and `cost_per_sp` (nil when sp is 0). Model SP
+  attribution is a heuristic: each work unit's points go to the model with the
+  greatest total tokens among usage events matching `(work_ref, source)` —
+  work units with no matching events contribute to no model.
+  """
+  @spec by_model(window()) :: [map()]
+  def by_model(window \\ :all) do
+    sp_map = Store.with_conn(fn conn -> sp_by_model_attributed(conn, window) end)
+
+    window
+    |> breakdown("model")
+    |> Enum.map(fn row ->
+      sp = Map.get(sp_map, row.key, 0.0)
+
+      row
+      |> Map.put(:sp, sp)
+      |> Map.put(:cost_per_sp, if(sp > 0, do: Float.round(row.cost_usd / sp, 2), else: nil))
+    end)
+  end
+
+  @doc """
+  Attributed tokens + cost grouped by source (fleet), with `sp` per row.
+
+  SP is attributed by **work-unit source**, not by harness — today all work
+  units are crew WIs, so transcript sources (claude/codex) honestly show 0 SP
+  until interactive/push sources start registering work units.
+  """
   @spec by_source(window()) :: [map()]
-  def by_source(window \\ :all), do: breakdown(window, "source")
+  def by_source(window \\ :all) do
+    sp_map = Store.with_conn(fn conn -> sp_by_group(conn, window, :source) end)
+
+    window
+    |> breakdown("source")
+    |> Enum.map(fn row -> Map.put(row, :sp, Map.get(sp_map, row.key, 0.0)) end)
+  end
 
   @doc """
   Attributed tokens + cost grouped by tag (joins `usage_event_tags`). A
@@ -72,6 +103,7 @@ defmodule Blackbox.Metrics do
     Store.with_conn(fn conn ->
       rates = Store.all_model_rates(conn)
       {clause, binds} = window_clause("e.ts", window)
+      sp_map = sp_by_group(conn, window, :tag)
 
       conn
       |> aggregate_by_tag(rates, clause, binds)
@@ -80,10 +112,53 @@ defmodule Blackbox.Metrics do
           key: g.key,
           tokens: g.tokens,
           cost_usd: Float.round(g.cost, 2),
-          cache_hit_ratio: Float.round(cache_ratio(g), 4)
+          cache_hit_ratio: Float.round(cache_ratio(g), 4),
+          sp: Map.get(sp_map, g.key, 0.0)
         }
       end)
       |> Enum.sort_by(& &1.cost_usd, :desc)
+    end)
+  end
+
+  @doc """
+  One row per calendar day across the window (gaps zero-filled): raw
+  `tokens`/`cost`/`sp` plus the `billable`/`cached` token split (cached =
+  prompt-cache reads; billable = everything else). `tokens_per_sp` and
+  `cost_per_sp` are computed over a TRAILING 7-day sum — daily zero-SP days
+  don't spike the ratio — and are nil when the trailing SP sum is 0. With a
+  tag, every component is tag-scoped like `fleet_summary/2`.
+  """
+  @spec daily_series(window(), String.t() | nil) :: [map()]
+  def daily_series(window \\ :all, tag \\ nil) do
+    Store.with_conn(fn conn ->
+      rates = Store.all_model_rates(conn)
+
+      usage_by_day = daily_usage(conn, rates, window, tag)
+      sp_by_day = daily_sp(conn, window, tag)
+
+      case day_range(window, Map.keys(usage_by_day) ++ Map.keys(sp_by_day)) do
+        nil ->
+          []
+
+        range ->
+          days = Enum.map(range, &Date.to_iso8601/1)
+
+          raw =
+            Enum.map(days, fn day ->
+              u = Map.get(usage_by_day, day, %{tokens: 0, cost: 0.0, cache_read: 0})
+
+              %{
+                date: day,
+                tokens: u.tokens,
+                cost: Float.round(u.cost, 2),
+                sp: Map.get(sp_by_day, day, 0.0),
+                billable: u.tokens - u.cache_read,
+                cached: u.cache_read
+              }
+            end)
+
+          trailing_ratios(raw)
+      end
     end)
   end
 
@@ -110,7 +185,8 @@ defmodule Blackbox.Metrics do
         [
           {"claude", :cursors},
           {"codex", :cursors},
-          {"skeleton-crew", {:const, work_units}}
+          {"skeleton-crew", {:const, work_units}},
+          {"litellm", :cursors}
         ],
         fn {source, kind} ->
           offsets = Store.offsets_for(conn, source)
@@ -263,6 +339,154 @@ defmodule Blackbox.Metrics do
       )
     end)
     |> Map.values()
+  end
+
+  # SP grouped by work-unit source or tag, for the breakdown tables.
+  defp sp_by_group(conn, window, :source) do
+    {clause, binds} = window_clause("delivered_at", window)
+
+    conn
+    |> Sqlite.query!(
+      "SELECT source, COALESCE(SUM(points), 0) FROM work_units #{clause} GROUP BY source",
+      binds
+    )
+    |> Map.new(fn [k, sp] -> {k, (sp || 0) * 1.0} end)
+  end
+
+  defp sp_by_group(conn, window, :tag) do
+    {clause, binds} = window_clause("w.delivered_at", window)
+
+    conn
+    |> Sqlite.query!(
+      """
+      SELECT wt.tag, COALESCE(SUM(w.points), 0)
+      FROM work_units w JOIN work_unit_tags wt ON wt.work_unit_id = w.id
+      #{clause}
+      GROUP BY wt.tag
+      """,
+      binds
+    )
+    |> Map.new(fn [k, sp] -> {k, (sp || 0) * 1.0} end)
+  end
+
+  # Attribute each work unit's points to the model with the most tokens among
+  # usage events matching (work_ref, source). Returns %{model => sp}.
+  defp sp_by_model_attributed(conn, window) do
+    {clause, binds} = window_clause("w.delivered_at", window)
+
+    conn
+    |> Sqlite.query!(
+      """
+      SELECT w.id, w.points, e.model,
+             SUM(e.input_tokens + e.output_tokens + e.cache_read_tokens +
+                 e.cache_write_tokens + e.reasoning_tokens) AS tok
+      FROM work_units w
+      JOIN usage_events e ON e.work_ref = w.ref AND e.source = w.source
+      #{join_where(clause, "e.model IS NOT NULL")}
+      GROUP BY w.id, e.model
+      """,
+      binds
+    )
+    |> Enum.group_by(fn [id | _] -> id end)
+    |> Enum.reduce(%{}, fn {_id, rows}, acc ->
+      [_id, points, model, _tok] = Enum.max_by(rows, fn [_, _, _, tok] -> tok || 0 end)
+      Map.update(acc, model, (points || 0) * 1.0, &(&1 + (points || 0)))
+    end)
+  end
+
+  # Per-day usage: fold the per-day-per-model aggregate through the pricer.
+  defp daily_usage(conn, rates, window, nil) do
+    {clause, binds} = window_clause("ts", window)
+
+    sql = """
+    SELECT substr(ts, 1, 10) AS grp, model, #{sum_cols("")}
+    FROM usage_events
+    #{clause}
+    GROUP BY grp, model
+    """
+
+    conn |> fold_rows(sql, binds, rates) |> Map.new(&{&1.key, &1})
+  end
+
+  defp daily_usage(conn, rates, window, tag) do
+    {clause, binds} = window_clause("e.ts", window)
+
+    sql = """
+    SELECT substr(e.ts, 1, 10) AS grp, e.model, #{sum_cols("e.")}
+    FROM usage_events e JOIN usage_event_tags t ON t.event_id = e.id
+    #{join_where(clause, "t.tag = ?")}
+    GROUP BY grp, e.model
+    """
+
+    conn |> fold_rows(sql, [tag | binds], rates) |> Map.new(&{&1.key, &1})
+  end
+
+  defp daily_sp(conn, window, nil) do
+    {clause, binds} = window_clause("delivered_at", window)
+
+    conn
+    |> Sqlite.query!(
+      """
+      SELECT substr(delivered_at, 1, 10), COALESCE(SUM(points), 0)
+      FROM work_units
+      #{join_where(clause, "delivered_at IS NOT NULL")}
+      GROUP BY 1
+      """,
+      binds
+    )
+    |> Map.new(fn [d, sp] -> {d, (sp || 0) * 1.0} end)
+  end
+
+  defp daily_sp(conn, window, tag) do
+    {clause, binds} = window_clause("w.delivered_at", window)
+
+    conn
+    |> Sqlite.query!(
+      """
+      SELECT substr(w.delivered_at, 1, 10), COALESCE(SUM(w.points), 0)
+      FROM work_units w JOIN work_unit_tags wt ON wt.work_unit_id = w.id
+      #{join_where(clause, "wt.tag = ? AND w.delivered_at IS NOT NULL")}
+      GROUP BY 1
+      """,
+      [tag | binds]
+    )
+    |> Map.new(fn [d, sp] -> {d, (sp || 0) * 1.0} end)
+  end
+
+  # Continuous day range for the series: a rolling window ends today; :all
+  # spans the observed data.
+  defp day_range(days, _observed) when is_integer(days) do
+    today = Date.utc_today()
+    Date.range(Date.add(today, -(days - 1)), today)
+  end
+
+  defp day_range(:all, []), do: nil
+
+  defp day_range(:all, observed) do
+    dates = observed |> Enum.map(&Date.from_iso8601!/1)
+    Date.range(Enum.min(dates, Date), Enum.max(dates, Date))
+  end
+
+  # tokens/SP + $/SP over a trailing 7-day window per row (nil when the
+  # trailing SP sum is 0).
+  defp trailing_ratios(rows) do
+    rows
+    |> Enum.with_index()
+    |> Enum.map(fn {row, i} ->
+      trail = rows |> Enum.slice(max(i - 6, 0)..i)
+      tok7 = trail |> Enum.map(& &1.tokens) |> Enum.sum()
+      cost7 = trail |> Enum.map(& &1.cost) |> Enum.sum()
+      sp7 = trail |> Enum.map(& &1.sp) |> Enum.sum()
+
+      ratios =
+        if sp7 > 0 do
+          %{tokens_per_sp: round(tok7 / sp7), cost_per_sp: Float.round(cost7 / sp7, 2)}
+        else
+          %{tokens_per_sp: nil, cost_per_sp: nil}
+        end
+
+      Map.merge(row, ratios)
+    end)
   end
 
   defp sp_delivered(conn, window, nil) do

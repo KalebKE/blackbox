@@ -170,6 +170,70 @@ defmodule Blackbox.Ingest.ClaudeTranscriptsTest do
     end)
   end
 
+  test "captures thinking chars/turns from thinking content blocks", %{store: store, root: root} do
+    thinking_text = String.duplicate("думать", 20)
+
+    with_thinking =
+      assistant_msg("/Users/kaleb/Projects/foo", "m1", "r1", "claude-opus-4-8", %{
+        "input_tokens" => 10,
+        "output_tokens" => 5
+      })
+      |> put_in(["message", "content"], [
+        %{"type" => "thinking", "thinking" => thinking_text},
+        %{"type" => "text", "text" => "the answer"}
+      ])
+
+    without_thinking =
+      assistant_msg("/Users/kaleb/Projects/foo", "m2", "r2", "claude-opus-4-8", %{
+        "input_tokens" => 10,
+        "output_tokens" => 5
+      })
+      |> put_in(["message", "content"], [%{"type" => "text", "text" => "plain"}])
+
+    write_jsonl(root, "p/t.jsonl", [with_thinking, without_thinking])
+
+    assert ClaudeTranscripts.scan(store_path: store, root: root, full: true).count == 2
+
+    Store.with_conn(store, fn conn ->
+      rows =
+        Sqlite.query!(
+          conn,
+          "SELECT thinking_chars, thinking_turns FROM usage_events ORDER BY dedup_key"
+        )
+
+      assert rows == [[String.length(thinking_text), 1], [0, 0]]
+    end)
+  end
+
+  test "full rescan restamps thinking columns on existing rows (backfill path)", %{
+    store: store,
+    root: root
+  } do
+    plain =
+      assistant_msg("/Users/kaleb/Projects/foo", "m1", "r1", "claude-opus-4-8", %{
+        "input_tokens" => 10,
+        "output_tokens" => 5
+      })
+
+    path = write_jsonl(root, "p/t.jsonl", [plain])
+    assert ClaudeTranscripts.scan(store_path: store, root: root, full: true).count == 1
+
+    # Same message now carries thinking content (simulates history ingested
+    # before v3 existed, then a --full rescan of the richer transcript).
+    with_thinking =
+      put_in(plain, ["message", "content"], [%{"type" => "thinking", "thinking" => "abcde"}])
+
+    File.write!(path, Jason.encode!(with_thinking) <> "\n")
+
+    assert ClaudeTranscripts.scan(store_path: store, root: root, full: true).count == 0
+
+    Store.with_conn(store, fn conn ->
+      assert Store.count_usage_events(conn) == 1
+      [[tc, tt]] = Sqlite.query!(conn, "SELECT thinking_chars, thinking_turns FROM usage_events")
+      assert {tc, tt} == {5, 1}
+    end)
+  end
+
   test "registered session tags override cwd-derived defaults", %{store: store, root: root} do
     cwd = Path.expand("~/.skeleton-crew/worktrees/billfold/bf1v2-auto-implementing")
 

@@ -168,6 +168,102 @@ defmodule Blackbox.MetricsTest do
     assert Metrics.distinct_tags() == ["billfold", "interactive", "skeleton-crew"]
   end
 
+  test "by_tag rows carry SP from work_unit_tags", %{path: path} do
+    tag_fixtures(path)
+    tags = Metrics.by_tag(:all) |> Map.new(&{&1.key, &1})
+
+    assert tags["skeleton-crew"].sp == 5.0
+    assert tags["billfold"].sp == 5.0
+    assert tags["interactive"].sp == 0.0
+  end
+
+  test "by_source rows carry SP by work-unit source (not harness)" do
+    sources = Metrics.by_source(:all) |> Map.new(&{&1.key, &1})
+
+    assert sources["skeleton-crew"].sp == 5.0
+    assert sources["litellm"].sp == 0.0
+  end
+
+  test "by_model attributes SP to the max-token model on each work unit" do
+    models = Metrics.by_model(:all) |> Map.new(&{&1.key, &1})
+
+    # u1 (claude-opus-4-8, source skeleton-crew, work_ref bf1-auto) is the only
+    # event matching work unit bf1-auto → it takes all 5 SP.
+    assert models["claude-opus-4-8"].sp == 5.0
+    assert_in_delta models["claude-opus-4-8"].cost_per_sp, 30.5 / 5, 0.001
+
+    # gemini-x has usage but no attributable work → 0 SP, nil $/SP.
+    assert models["gemini-x"].sp == 0.0
+    assert models["gemini-x"].cost_per_sp == nil
+  end
+
+  test "daily_series aggregates per calendar day with billable/cached split" do
+    [row] = Metrics.daily_series(:all)
+
+    assert row.date == "2026-07-01"
+    assert row.tokens == 3_500_000
+    assert_in_delta row.cost, 32.5, 0.001
+    assert row.sp == 5.0
+    assert row.billable == 2_500_000
+    assert row.cached == 1_000_000
+    # Trailing-7-day ratios on the only day = the day's own ratio.
+    assert row.tokens_per_sp == 700_000
+    assert_in_delta row.cost_per_sp, 6.5, 0.001
+  end
+
+  test "daily_series zero-fills gaps and uses trailing-7d ratios", %{path: path} do
+    Store.with_conn(path, fn conn ->
+      Store.insert_usage_events(conn, [
+        %{
+          ts: "2026-07-04T00:00:00Z",
+          source: "skeleton-crew",
+          lane: "pipeline",
+          agent: "claude-code",
+          model: "claude-opus-4-8",
+          session_id: "s3",
+          project: "billfold",
+          input_tokens: 0,
+          output_tokens: 1_000_000,
+          cache_read_tokens: 0,
+          cache_write_tokens: 0,
+          reasoning_tokens: 0,
+          cost_usd_reported: nil,
+          work_ref: nil,
+          raw_ref: nil,
+          dedup_key: "u3"
+        }
+      ])
+    end)
+
+    rows = Metrics.daily_series(:all)
+    assert Enum.map(rows, & &1.date) == ~w(2026-07-01 2026-07-02 2026-07-03 2026-07-04)
+
+    gap = Enum.at(rows, 1)
+    assert {gap.tokens, gap.sp, gap.billable} == {0, 0.0, 0}
+    # Trailing window still sees 07-01's SP → ratio present, not nil.
+    assert gap.tokens_per_sp == 700_000
+
+    last = List.last(rows)
+    # Trailing 7d at 07-04: tokens 4.5M over 5 SP.
+    assert last.tokens_per_sp == 900_000
+  end
+
+  test "daily_series with no SP in the trailing window yields nil ratios", %{path: path} do
+    Store.with_conn(path, fn conn ->
+      Blackbox.Sqlite.exec!(conn, "DELETE FROM work_units")
+    end)
+
+    [row] = Metrics.daily_series(:all)
+    assert row.sp == 0.0
+    assert row.tokens_per_sp == nil
+    assert row.cost_per_sp == nil
+  end
+
+  test "coverage includes the litellm adapter" do
+    cov = Metrics.coverage() |> Map.new(&{&1.source, &1})
+    assert Map.has_key?(cov, "litellm")
+  end
+
   test "tag-scoped fleet_summary scopes tokens and SP", %{path: path} do
     tag_fixtures(path)
 
