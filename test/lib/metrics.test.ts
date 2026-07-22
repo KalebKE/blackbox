@@ -1,0 +1,254 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import path from "node:path";
+import { tmpDir } from "../helpers/tmp";
+import {
+  byModel,
+  bySource,
+  byTag,
+  coverage,
+  dailySeries,
+  distinctTags,
+  fleetSummary,
+} from "@/lib/metrics";
+import {
+  insertEventTags,
+  insertUsageEvents,
+  upsertModelRate,
+  upsertWorkUnit,
+  withStore,
+} from "@/lib/store";
+
+let tmp: { dir: string; cleanup: () => void };
+let dbPath: string;
+
+beforeEach(() => {
+  tmp = tmpDir("metrics");
+  dbPath = path.join(tmp.dir, "store.db");
+  seed();
+});
+
+afterEach(() => tmp.cleanup());
+
+function seed(): void {
+  withStore((db) => {
+    upsertModelRate(db, {
+      model: "opus",
+      input_per_m: 5,
+      output_per_m: 25,
+      cache_read_per_m: 0.5,
+      cache_write_per_m: 6.25,
+      effective_date: "2026-06-09",
+      source: "pricing.yaml",
+    });
+
+    insertUsageEvents(db, [
+      {
+        ts: "2026-07-01T00:00:00Z",
+        source: "skeleton-crew",
+        lane: "pipeline",
+        agent: "claude-code",
+        model: "claude-opus-4-8",
+        session_id: "s1",
+        project: "billfold",
+        input_tokens: 1_000_000,
+        output_tokens: 1_000_000,
+        cache_read_tokens: 1_000_000,
+        cache_write_tokens: 0,
+        reasoning_tokens: 0,
+        cost_usd_reported: null,
+        work_ref: "bf1-auto",
+        raw_ref: "/x",
+        dedup_key: "u1",
+      },
+      {
+        ts: "2026-07-01T01:00:00Z",
+        source: "litellm",
+        lane: "interactive",
+        agent: "gemini",
+        model: "gemini-x",
+        session_id: "s2",
+        project: "web",
+        input_tokens: 500_000,
+        output_tokens: 0,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        reasoning_tokens: 0,
+        cost_usd_reported: 2.0,
+        work_ref: null,
+        raw_ref: null,
+        dedup_key: "u2",
+      },
+    ]);
+
+    upsertWorkUnit(db, {
+      source: "skeleton-crew",
+      project: "billfold",
+      ref: "bf1-auto",
+      title: "t",
+      points: 5,
+      points_method: "label",
+      delivered_at: "2026-07-01T02:00:00Z",
+    });
+  }, dbPath);
+}
+
+function tagFixtures(): void {
+  withStore((db) => {
+    const id = (dedup: string) =>
+      (db.prepare("SELECT id FROM usage_events WHERE dedup_key = ?").get(dedup) as { id: number })
+        .id;
+    insertEventTags(db, id("u1"), ["skeleton-crew", "billfold"]);
+    insertEventTags(db, id("u2"), ["interactive"]);
+
+    const w1 = (
+      db.prepare("SELECT id FROM work_units WHERE ref = 'bf1-auto'").get() as { id: number }
+    ).id;
+    const stmt = db.prepare(
+      "INSERT OR IGNORE INTO work_unit_tags (work_unit_id, tag) VALUES (?,?)",
+    );
+    stmt.run(w1, "skeleton-crew");
+    stmt.run(w1, "billfold");
+  }, dbPath);
+}
+
+describe("fleetSummary", () => {
+  it("is waste-inclusive and honors reported-cost precedence", () => {
+    const s = fleetSummary("all", null, dbPath);
+    expect(s.tokens_total).toBe(3_500_000);
+    expect(s.sp_delivered).toBe(5);
+    // pipeline priced: 5 + 25 + 0.5 = 30.5; interactive reported 2.0 ⇒ 32.5
+    expect(s.cost_usd).toBeCloseTo(32.5, 3);
+    expect(s.cost_per_sp).toBeCloseTo(6.5, 3);
+    expect(s.tokens_per_sp).toBe(700_000);
+  });
+
+  it("computes cache hit from input + cache_read", () => {
+    expect(fleetSummary("all", null, dbPath).cache_hit_ratio).toBeCloseTo(0.4, 3);
+  });
+
+  it("windowing excludes out-of-window usage", () => {
+    expect(fleetSummary(3650, null, dbPath).tokens_total).toBeGreaterThanOrEqual(3_500_000);
+    expect(fleetSummary(1, null, dbPath).tokens_total).toBe(0);
+  });
+
+  it("tag-scoped summary scopes tokens and SP", () => {
+    tagFixtures();
+    const s = fleetSummary("all", "skeleton-crew", dbPath);
+    expect(s.tokens_total).toBe(3_000_000);
+    expect(s.sp_delivered).toBe(5);
+    expect(s.tokens_per_sp).toBe(600_000);
+
+    const interactive = fleetSummary("all", "interactive", dbPath);
+    expect(interactive.tokens_total).toBe(500_000);
+    expect(interactive.sp_delivered).toBe(0);
+  });
+});
+
+describe("breakdowns", () => {
+  it("byTag: multi-tagged events count under each tag, with SP", () => {
+    tagFixtures();
+    const tags = new Map(byTag("all", dbPath).map((r) => [r.key, r]));
+    expect(tags.get("skeleton-crew")?.tokens).toBe(3_000_000);
+    expect(tags.get("billfold")?.tokens).toBe(3_000_000);
+    expect(tags.get("interactive")?.tokens).toBe(500_000);
+    expect(tags.get("skeleton-crew")?.sp).toBe(5);
+    expect(tags.get("billfold")?.sp).toBe(5);
+    expect(tags.get("interactive")?.sp).toBe(0);
+
+    const total = [...tags.values()].reduce((s, r) => s + r.tokens, 0);
+    expect(total).toBe(6_500_000);
+  });
+
+  it("bySource: SP by work-unit source, not harness", () => {
+    const sources = new Map(bySource("all", dbPath).map((r) => [r.key, r]));
+    expect(sources.get("skeleton-crew")?.sp).toBe(5);
+    expect(sources.get("litellm")?.sp).toBe(0);
+  });
+
+  it("byModel: SP to the max-token model per work unit + $/SP", () => {
+    const models = new Map(byModel("all", dbPath).map((r) => [r.key, r]));
+    expect(models.get("claude-opus-4-8")?.sp).toBe(5);
+    expect(models.get("claude-opus-4-8")?.cost_per_sp).toBeCloseTo(30.5 / 5, 3);
+    expect(models.get("gemini-x")?.sp).toBe(0);
+    expect(models.get("gemini-x")?.cost_per_sp).toBeNull();
+  });
+
+  it("distinctTags lists the vocabulary", () => {
+    tagFixtures();
+    expect(distinctTags(dbPath)).toEqual(["billfold", "interactive", "skeleton-crew"]);
+  });
+});
+
+describe("dailySeries", () => {
+  it("aggregates per day with billable/cached split and trailing ratios", () => {
+    const rows = dailySeries("all", null, dbPath);
+    expect(rows).toHaveLength(1);
+    const row = rows[0];
+    expect(row.date).toBe("2026-07-01");
+    expect(row.tokens).toBe(3_500_000);
+    expect(row.cost).toBeCloseTo(32.5, 3);
+    expect(row.sp).toBe(5);
+    expect(row.billable).toBe(2_500_000);
+    expect(row.cached).toBe(1_000_000);
+    expect(row.tokens_per_sp).toBe(700_000);
+    expect(row.cost_per_sp).toBeCloseTo(6.5, 3);
+  });
+
+  it("zero-fills gaps; trailing window carries SP forward", () => {
+    withStore((db) => {
+      insertUsageEvents(db, [
+        {
+          ts: "2026-07-04T00:00:00Z",
+          source: "skeleton-crew",
+          lane: "pipeline",
+          agent: "claude-code",
+          model: "claude-opus-4-8",
+          session_id: "s3",
+          project: "billfold",
+          input_tokens: 0,
+          output_tokens: 1_000_000,
+          cache_read_tokens: 0,
+          cache_write_tokens: 0,
+          reasoning_tokens: 0,
+          cost_usd_reported: null,
+          work_ref: null,
+          raw_ref: null,
+          dedup_key: "u3",
+        },
+      ]);
+    }, dbPath);
+
+    const rows = dailySeries("all", null, dbPath);
+    expect(rows.map((r) => r.date)).toEqual([
+      "2026-07-01",
+      "2026-07-02",
+      "2026-07-03",
+      "2026-07-04",
+    ]);
+
+    const gap = rows[1];
+    expect([gap.tokens, gap.sp, gap.billable]).toEqual([0, 0, 0]);
+    expect(gap.tokens_per_sp).toBe(700_000);
+
+    const last = rows[3];
+    expect(last.tokens_per_sp).toBe(900_000);
+  });
+
+  it("no SP in trailing window → null ratios", () => {
+    withStore((db) => db.exec("DELETE FROM work_units"), dbPath);
+    const [row] = dailySeries("all", null, dbPath);
+    expect(row.sp).toBe(0);
+    expect(row.tokens_per_sp).toBeNull();
+    expect(row.cost_per_sp).toBeNull();
+  });
+});
+
+describe("coverage", () => {
+  it("reports all four adapters", () => {
+    const cov = new Map(coverage(dbPath).map((r) => [r.source, r]));
+    expect(cov.has("claude")).toBe(true);
+    expect(cov.has("codex")).toBe(true);
+    expect(cov.has("litellm")).toBe(true);
+    expect(cov.get("skeleton-crew")?.items).toBe(1);
+  });
+});

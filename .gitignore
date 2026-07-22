@@ -1,38 +1,41 @@
-# The directory Mix will write compiled artifacts to.
-/_build/
+# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
 
-# If you run "mix test --cover", coverage assets end up here.
-/cover/
+# dependencies
+/node_modules
+/.pnp
+.pnp.*
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/versions
 
-# The directory Mix downloads your dependencies sources to.
-/deps/
+# testing
+/coverage
 
-# Where 3rd-party dependencies like ExDoc output generated docs.
-/doc/
+# next.js
+/.next/
+/out/
 
-# Ignore .fetch files in case you like to edit your project deps locally.
-/.fetch
+# production
+/build
 
-# If the VM crashes, it generates a dump, let's ignore it too.
-erl_crash.dump
+# misc
+.DS_Store
+*.pem
 
-# Also ignore archive artifacts (built via "mix archive.build").
-*.ez
+# debug
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
 
-# Temporary files, for example, from tests.
-/tmp/
+# env files (can opt-in for committing if needed)
+.env*
 
-# Ignore package tarball (built via "mix hex.build").
-blackbox-*.tar
+# vercel
+.vercel
 
-# NOTE: priv/static/assets is NOT ignored here (the phx.new default ignores
-# it as build output) — blackbox has no asset pipeline; the hand-written
-# CSS and vendored JS under priv/static/assets ARE source and are tracked.
-
-# Ignore digested assets cache.
-/priv/static/cache_manifest.json
-
-# In case you use Node.js/npm, you want to ignore these.
-npm-debug.log
-/assets/node_modules/
-
+# typescript
+*.tsbuildinfo
+next-env.d.ts
