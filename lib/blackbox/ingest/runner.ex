@@ -26,7 +26,8 @@ defmodule Blackbox.Ingest.Runner do
     Blackbox.Ingest.SessionTags,
     Blackbox.Ingest.ClaudeTranscripts,
     Blackbox.Ingest.CodexSessions,
-    Blackbox.Ingest.SkeletonCrew
+    Blackbox.Ingest.SkeletonCrew,
+    Blackbox.Ingest.Litellm
   ]
 
   # -------------------------------------------------------------------

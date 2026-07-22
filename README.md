@@ -48,6 +48,7 @@ Port **4002** (4000 = litellm proxy, 4001 = skeleton-crew — never touched).
 | `config :blackbox, :store_db_path` | `~/.blackbox/blackbox.db` | Blackbox's OWN canonical store — the only DB it writes. |
 | `config :blackbox, :rules_path` | `~/.blackbox/rules.yaml` | Tag resolution rules (ordered list). Missing = shipped defaults. |
 | `config :blackbox, :session_tags_path` | `~/.blackbox/session-tags.jsonl` | JSONL file drop the `blackbox-tag` hook appends to. |
+| `config :blackbox, :litellm_log_path` | `~/.omega/blackbox-usage.jsonl` | litellm proxy spend log (see below). |
 | `config :blackbox, :skip_cost_sync` | `false` (`true` in test) | Skip the `rtk` shell-out. |
 | `config :blackbox, :rtk_path` | `/opt/homebrew/bin/rtk` | `rtk` binary location. |
 | `config :blackbox, :rtk_history_db` | `~/Library/Application Support/rtk/history.db` | RTK savings source. |
@@ -145,6 +146,20 @@ tags unless a session-tags row matches. Idempotent; the raw tables are untouched
 ```bash
 mix blackbox.retag
 ```
+
+## litellm proxy source
+
+Any model routed through a litellm proxy — cloud or local (ollama, LM Studio's
+OpenAI-compatible server, llama.cpp) — is captured proxy-side, not per-vendor.
+The proxy half lives outside this repo: `~/.omega/blackbox_logger.py` is a
+litellm `CustomLogger` registered in `~/.omega/litellm-config.yaml`
+(`litellm_settings: callbacks: blackbox_logger.proxy_handler_instance`) that
+appends one JSON line per successful completion to
+`~/.omega/blackbox-usage.jsonl` (model, tokens, litellm's computed `cost_usd`,
+`litellm_call_id`). `Blackbox.Ingest.Litellm` scans that file offset-tracked.
+Proxy events have no cwd/session, so they tag as `litellm` by default — add a
+rules entry (e.g. `match: {model: "gemini-*"}`) to re-vocabulary them; litellm's
+reported cost takes precedence over rate-table pricing.
 
 ## Push API (localhost)
 

@@ -70,7 +70,14 @@ defmodule Blackbox.Tags do
         ["oversight"]
 
       true ->
-        ["interactive"]
+        # Transcript harnesses (claude/codex) outside crew dirs are the
+        # operator's own sessions. Sources with no cwd at all (litellm, push)
+        # can't be interactive-by-location — default to the source name so
+        # e.g. proxy traffic lands under "litellm" until a rule says better.
+        case Map.get(facts, :source) do
+          s when is_binary(s) and s not in ["claude", "codex", "skeleton-crew"] -> [s]
+          _ -> ["interactive"]
+        end
     end
   end
 
