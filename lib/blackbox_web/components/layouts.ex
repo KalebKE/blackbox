@@ -25,6 +25,7 @@ defmodule BlackboxWeb.Layouts do
         </div>
       </div>
       <nav class="nav">
+        <.nav_link href={~p"/"} active={@current_page == :efficiency}>Efficiency</.nav_link>
         <.nav_link href={~p"/ledger"} active={@current_page == :ledger}>Ledger</.nav_link>
         <.nav_link href={~p"/vitals"} active={@current_page == :vitals}>Vitals</.nav_link>
       </nav>

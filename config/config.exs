@@ -15,6 +15,15 @@ config :blackbox,
 # Overridden per-test to point at a tmp fixture DB.
 config :blackbox, :events_db_path, Path.expand("~/.skeleton-crew/events.db")
 
+# Blackbox's OWN canonical database (WAL). This is the ONLY db blackbox writes.
+# Overridden per-test to a tmp path.
+config :blackbox, :store_db_path, Path.expand("~/.blackbox/blackbox.db")
+
+# The ingest scan loop (claude/codex/skeleton-crew adapters) + pricing seeding
+# run in dev/prod. Both are disabled in test (see config/test.exs).
+config :blackbox, ingest_enabled: true
+config :blackbox, start_rates: true
+
 # Configure the endpoint
 config :blackbox, BlackboxWeb.Endpoint,
   url: [host: "localhost"],

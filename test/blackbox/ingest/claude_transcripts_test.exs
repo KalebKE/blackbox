@@ -1,0 +1,151 @@
+defmodule Blackbox.Ingest.ClaudeTranscriptsTest do
+  use ExUnit.Case, async: true
+
+  alias Blackbox.Ingest.ClaudeTranscripts
+  alias Blackbox.{Sqlite, Store}
+
+  setup do
+    store =
+      Path.join(System.tmp_dir!(), "bb_claude_store_#{System.unique_integer([:positive])}.db")
+
+    root =
+      Path.join(System.tmp_dir!(), "bb_claude_root_#{System.unique_integer([:positive])}")
+
+    File.mkdir_p!(Path.join(root, "projects/some-project"))
+
+    on_exit(fn ->
+      File.rm_rf(root)
+      File.rm(store)
+      File.rm(store <> "-wal")
+      File.rm(store <> "-shm")
+    end)
+
+    {:ok, store: store, root: root}
+  end
+
+  defp write_jsonl(root, rel, lines) do
+    path = Path.join([root, "projects", rel])
+    File.mkdir_p!(Path.dirname(path))
+    content = Enum.map_join(lines, "\n", &Jason.encode!/1) <> "\n"
+    File.write!(path, content)
+    path
+  end
+
+  defp assistant_msg(cwd, msg_id, req_id, model, usage) do
+    %{
+      "type" => "assistant",
+      "cwd" => cwd,
+      "requestId" => req_id,
+      "timestamp" => "2026-07-01T12:00:00.000Z",
+      "sessionId" => "sess-1",
+      "message" => %{"id" => msg_id, "model" => model, "usage" => usage}
+    }
+  end
+
+  test "ingests billable assistant messages with pipeline lane attribution", %{
+    store: store,
+    root: root
+  } do
+    cwd = Path.expand("~/.skeleton-crew/worktrees/billfold/bf1v2-auto-implementing")
+
+    write_jsonl(root, "some-project/t.jsonl", [
+      assistant_msg(cwd, "m1", "r1", "claude-opus-4-8", %{
+        "input_tokens" => 100,
+        "cache_read_input_tokens" => 20,
+        "cache_creation_input_tokens" => 5,
+        "output_tokens" => 50
+      }),
+      # non-assistant line ignored
+      %{"type" => "user", "message" => %{"content" => "hi"}}
+    ])
+
+    summary = ClaudeTranscripts.scan(store_path: store, root: root, full: true)
+    assert summary.source == "claude"
+    assert summary.count == 1
+
+    Store.with_conn(store, fn conn ->
+      [[source, lane, work_ref, project, model, inp, out, cr, cw]] =
+        Sqlite.query!(
+          conn,
+          "SELECT source, lane, work_ref, project, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens FROM usage_events"
+        )
+
+      assert source == "skeleton-crew"
+      assert lane == "pipeline"
+      assert work_ref == "bf1v2-auto"
+      assert project == "billfold"
+      assert model == "claude-opus-4-8"
+      assert {inp, out, cr, cw} == {100, 50, 20, 5}
+    end)
+  end
+
+  test "interactive cwd → interactive lane, claude source, basename project", %{
+    store: store,
+    root: root
+  } do
+    write_jsonl(root, "p/t.jsonl", [
+      assistant_msg("/Users/kaleb/Projects/tracqi-web", "m9", "r9", "claude-sonnet-4-6", %{
+        "input_tokens" => 10,
+        "output_tokens" => 5
+      })
+    ])
+
+    ClaudeTranscripts.scan(store_path: store, root: root, full: true)
+
+    Store.with_conn(store, fn conn ->
+      [[source, lane, project]] =
+        Sqlite.query!(conn, "SELECT source, lane, project FROM usage_events")
+
+      assert source == "claude"
+      assert lane == "interactive"
+      assert project == "tracqi-web"
+    end)
+  end
+
+  test "incremental offset: rescan only reads appended bytes and dedups", %{
+    store: store,
+    root: root
+  } do
+    cwd = "/Users/kaleb/Projects/foo"
+
+    path =
+      write_jsonl(root, "p/t.jsonl", [
+        assistant_msg(cwd, "m1", "r1", "claude-opus-4-8", %{
+          "input_tokens" => 1,
+          "output_tokens" => 1
+        })
+      ])
+
+    assert ClaudeTranscripts.scan(store_path: store, root: root).count == 1
+
+    # Rescan with no new bytes → nothing.
+    assert ClaudeTranscripts.scan(store_path: store, root: root).count == 0
+
+    # Append a new message → only the new one is ingested.
+    File.write!(
+      path,
+      Jason.encode!(
+        assistant_msg(cwd, "m2", "r2", "claude-opus-4-8", %{
+          "input_tokens" => 2,
+          "output_tokens" => 2
+        })
+      ) <> "\n",
+      [:append]
+    )
+
+    assert ClaudeTranscripts.scan(store_path: store, root: root).count == 1
+
+    Store.with_conn(store, fn conn ->
+      assert Store.count_usage_events(conn) == 2
+      assert Store.get_offset(conn, "claude", "last_scan_at") != nil
+    end)
+  end
+
+  test "skips synthetic/blank models", %{store: store, root: root} do
+    write_jsonl(root, "p/t.jsonl", [
+      assistant_msg("/x", "m1", "r1", "<synthetic>", %{"input_tokens" => 5, "output_tokens" => 5})
+    ])
+
+    assert ClaudeTranscripts.scan(store_path: store, root: root, full: true).count == 0
+  end
+end

@@ -89,8 +89,8 @@ defmodule BlackboxWeb.LedgerLiveTest do
     assert html =~ "7 days"
   end
 
-  test "/ redirects to /ledger", %{conn: conn} do
-    conn = get(conn, "/")
-    assert redirected_to(conn) == "/ledger"
+  test "/ledger is reachable (deep-dive page; / is now the efficiency dashboard)", %{conn: conn} do
+    {:ok, _view, html} = live(conn, "/ledger")
+    assert html =~ "Ledger"
   end
 end

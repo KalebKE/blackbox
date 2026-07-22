@@ -11,6 +11,15 @@ config :blackbox, BlackboxWeb.Endpoint,
 # test overrides `:events_db_path` per-test to its own fixture DB.
 config :blackbox, :events_db_path, Path.join(System.tmp_dir!(), "blackbox_test_default.db")
 
+# Tests NEVER write ~/.blackbox. Default the canonical store to a throwaway tmp
+# path; each test overrides `:store_db_path` per-test to its own fixture DB.
+config :blackbox, :store_db_path, Path.join(System.tmp_dir!(), "blackbox_store_test_default.db")
+
+# No ingest scan loop and no pricing seeding during tests — adapters/metrics are
+# exercised directly with fixture data and per-test store paths.
+config :blackbox, ingest_enabled: false
+config :blackbox, start_rates: false
+
 # Never shell out to `rtk` during tests — Blackbox.RTK degrades to a typed
 # empty result (fast, deterministic, no ~/.claude crawl).
 config :blackbox, :skip_cost_sync, true

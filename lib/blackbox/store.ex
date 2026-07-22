@@ -1,0 +1,316 @@
+defmodule Blackbox.Store do
+  @moduledoc """
+  Blackbox's OWN canonical database (`~/.blackbox/blackbox.db`, WAL).
+
+  This is the ONLY database blackbox ever writes. It is distinct from
+  `Blackbox.DB`, which is the strictly read-only boundary onto skeleton-crew's
+  `events.db`. Do not blur the two: `Blackbox.DB` reads other systems' data;
+  `Blackbox.Store` writes blackbox's own canonical tables.
+
+  Schema is applied on open (`CREATE TABLE IF NOT EXISTS` + indexes, a
+  `schema_version` pragma). Tables:
+
+    * `usage_events`   — one row per billed message/turn from any source
+    * `work_units`     — deliverables (merged WIs, etc.) with story points
+    * `model_rates`    — per-model pricing, seeded from `priv/pricing.yaml`
+    * `ingest_offsets` — resumable per-source scan cursors
+
+  Path resolves `Application.get_env(:blackbox, :store_db_path)`, defaulting to
+  `~/.blackbox/blackbox.db`. Tests inject a per-test tmp path.
+  """
+
+  alias Blackbox.Sqlite
+
+  require Logger
+
+  @schema_version 1
+
+  @ddl [
+    """
+    CREATE TABLE IF NOT EXISTS usage_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ts TEXT,
+      source TEXT,
+      lane TEXT,
+      agent TEXT,
+      model TEXT,
+      session_id TEXT,
+      project TEXT,
+      input_tokens INTEGER DEFAULT 0,
+      output_tokens INTEGER DEFAULT 0,
+      cache_read_tokens INTEGER DEFAULT 0,
+      cache_write_tokens INTEGER DEFAULT 0,
+      reasoning_tokens INTEGER DEFAULT 0,
+      cost_usd_reported REAL,
+      work_ref TEXT,
+      raw_ref TEXT,
+      dedup_key TEXT UNIQUE
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_usage_events_ts ON usage_events(ts)",
+    "CREATE INDEX IF NOT EXISTS idx_usage_events_source_lane ON usage_events(source, lane)",
+    "CREATE INDEX IF NOT EXISTS idx_usage_events_model ON usage_events(model)",
+    """
+    CREATE TABLE IF NOT EXISTS work_units (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      source TEXT,
+      project TEXT,
+      ref TEXT,
+      title TEXT,
+      points REAL,
+      points_method TEXT CHECK (points_method IN ('explicit','label','estimated')),
+      started_at TEXT,
+      delivered_at TEXT,
+      diff_stats_json TEXT,
+      UNIQUE(source, ref)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_work_units_delivered_at ON work_units(delivered_at)",
+    """
+    CREATE TABLE IF NOT EXISTS model_rates (
+      model TEXT PRIMARY KEY,
+      input_per_m REAL,
+      output_per_m REAL,
+      cache_read_per_m REAL,
+      cache_write_per_m REAL,
+      effective_date TEXT,
+      source TEXT
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS ingest_offsets (
+      source TEXT,
+      cursor_key TEXT,
+      cursor_value TEXT,
+      PRIMARY KEY (source, cursor_key)
+    )
+    """
+  ]
+
+  # -------------------------------------------------------------------
+  # Path + connection
+  # -------------------------------------------------------------------
+
+  @doc "Resolve the canonical store path. Config-driven; defaults to ~/.blackbox/blackbox.db."
+  @spec path() :: String.t()
+  def path do
+    Application.get_env(:blackbox, :store_db_path) || Path.expand("~/.blackbox/blackbox.db")
+  end
+
+  @doc """
+  Open the store (creating it + parent dirs on first use), ensure schema,
+  run `fun`, close. Uses the configured `path/0`.
+  """
+  @spec with_conn((Sqlite.conn() -> result)) :: result when result: term()
+  def with_conn(fun) when is_function(fun, 1), do: with_conn(path(), fun)
+
+  @doc "Same as `with_conn/1` but against an explicit path (tests)."
+  @spec with_conn(String.t(), (Sqlite.conn() -> result)) :: result when result: term()
+  def with_conn(db_path, fun) when is_binary(db_path) and is_function(fun, 1) do
+    {:ok, conn} = Sqlite.open(db_path)
+
+    try do
+      ensure_schema(conn)
+      fun.(conn)
+    after
+      Sqlite.close(conn)
+    end
+  end
+
+  @doc "Apply DDL + schema_version pragma (idempotent)."
+  @spec ensure_schema(Sqlite.conn()) :: :ok
+  def ensure_schema(conn) do
+    Enum.each(@ddl, &Sqlite.exec!(conn, &1))
+    Sqlite.exec!(conn, "PRAGMA user_version = #{@schema_version}")
+    :ok
+  end
+
+  @doc "Current schema version pragma value."
+  @spec schema_version(Sqlite.conn()) :: integer()
+  def schema_version(conn) do
+    case Sqlite.scalar!(conn, "PRAGMA user_version") do
+      n when is_integer(n) -> n
+      _ -> 0
+    end
+  end
+
+  # -------------------------------------------------------------------
+  # usage_events
+  # -------------------------------------------------------------------
+
+  @usage_cols ~w(ts source lane agent model session_id project input_tokens
+    output_tokens cache_read_tokens cache_write_tokens reasoning_tokens
+    cost_usd_reported work_ref raw_ref dedup_key)a
+
+  @doc """
+  Insert usage events (list of maps). Idempotent on `dedup_key`
+  (`INSERT OR IGNORE`). Returns the number of rows newly inserted.
+  """
+  @spec insert_usage_events(Sqlite.conn(), [map()]) :: non_neg_integer()
+  def insert_usage_events(_conn, []), do: 0
+
+  def insert_usage_events(conn, rows) when is_list(rows) do
+    before = count_usage_events(conn)
+
+    Enum.each(rows, fn row ->
+      vals = Enum.map(@usage_cols, fn c -> Map.get(row, c) end)
+
+      Sqlite.exec!(
+        conn,
+        """
+        INSERT OR IGNORE INTO usage_events
+          (ts, source, lane, agent, model, session_id, project, input_tokens,
+           output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
+           cost_usd_reported, work_ref, raw_ref, dedup_key)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        """,
+        vals
+      )
+    end)
+
+    count_usage_events(conn) - before
+  end
+
+  @doc "Total usage_events rows."
+  @spec count_usage_events(Sqlite.conn()) :: non_neg_integer()
+  def count_usage_events(conn) do
+    Sqlite.scalar!(conn, "SELECT COUNT(*) FROM usage_events") || 0
+  end
+
+  # -------------------------------------------------------------------
+  # work_units
+  # -------------------------------------------------------------------
+
+  @doc """
+  Upsert a work unit keyed on `(source, ref)`. `INSERT OR REPLACE` so a rescan
+  refreshes points/diff stats. Returns `:ok`.
+  """
+  @spec upsert_work_unit(Sqlite.conn(), map()) :: :ok
+  def upsert_work_unit(conn, u) when is_map(u) do
+    diff =
+      case Map.get(u, :diff_stats_json) do
+        nil -> nil
+        s when is_binary(s) -> s
+        other -> Jason.encode!(other)
+      end
+
+    Sqlite.exec!(
+      conn,
+      """
+      INSERT OR REPLACE INTO work_units
+        (source, project, ref, title, points, points_method, started_at,
+         delivered_at, diff_stats_json)
+      VALUES (?,?,?,?,?,?,?,?,?)
+      """,
+      [
+        Map.get(u, :source),
+        Map.get(u, :project),
+        Map.get(u, :ref),
+        Map.get(u, :title),
+        Map.get(u, :points),
+        Map.get(u, :points_method),
+        Map.get(u, :started_at),
+        Map.get(u, :delivered_at),
+        diff
+      ]
+    )
+
+    :ok
+  end
+
+  @doc "Total work_units rows."
+  @spec count_work_units(Sqlite.conn()) :: non_neg_integer()
+  def count_work_units(conn) do
+    Sqlite.scalar!(conn, "SELECT COUNT(*) FROM work_units") || 0
+  end
+
+  # -------------------------------------------------------------------
+  # model_rates
+  # -------------------------------------------------------------------
+
+  @doc "Upsert a model rate row (keyed on model)."
+  @spec upsert_model_rate(Sqlite.conn(), map()) :: :ok
+  def upsert_model_rate(conn, r) when is_map(r) do
+    Sqlite.exec!(
+      conn,
+      """
+      INSERT OR REPLACE INTO model_rates
+        (model, input_per_m, output_per_m, cache_read_per_m, cache_write_per_m,
+         effective_date, source)
+      VALUES (?,?,?,?,?,?,?)
+      """,
+      [
+        Map.get(r, :model),
+        num(Map.get(r, :input_per_m)),
+        num(Map.get(r, :output_per_m)),
+        num(Map.get(r, :cache_read_per_m)),
+        num(Map.get(r, :cache_write_per_m)),
+        Map.get(r, :effective_date),
+        Map.get(r, :source)
+      ]
+    )
+
+    :ok
+  end
+
+  @doc "Return all model_rates as a `%{model => rates_map}` map."
+  @spec all_model_rates(Sqlite.conn()) :: %{optional(String.t()) => map()}
+  def all_model_rates(conn) do
+    conn
+    |> Sqlite.query!(
+      "SELECT model, input_per_m, output_per_m, cache_read_per_m, cache_write_per_m, effective_date, source FROM model_rates"
+    )
+    |> Map.new(fn [m, i, o, cr, cw, ed, src] ->
+      {m,
+       %{
+         input_per_m: i || 0.0,
+         output_per_m: o || 0.0,
+         cache_read_per_m: cr || 0.0,
+         cache_write_per_m: cw || 0.0,
+         effective_date: ed,
+         source: src
+       }}
+    end)
+  end
+
+  # -------------------------------------------------------------------
+  # ingest_offsets
+  # -------------------------------------------------------------------
+
+  @doc "Read a cursor value for `(source, cursor_key)` or `nil`."
+  @spec get_offset(Sqlite.conn(), String.t(), String.t()) :: String.t() | nil
+  def get_offset(conn, source, cursor_key) do
+    Sqlite.scalar!(
+      conn,
+      "SELECT cursor_value FROM ingest_offsets WHERE source = ? AND cursor_key = ?",
+      [source, cursor_key]
+    )
+  end
+
+  @doc "Write a cursor value for `(source, cursor_key)`."
+  @spec put_offset(Sqlite.conn(), String.t(), String.t(), term()) :: :ok
+  def put_offset(conn, source, cursor_key, value) do
+    Sqlite.exec!(
+      conn,
+      "INSERT OR REPLACE INTO ingest_offsets (source, cursor_key, cursor_value) VALUES (?,?,?)",
+      [source, cursor_key, to_string(value)]
+    )
+
+    :ok
+  end
+
+  @doc "All cursors for a source as `%{cursor_key => cursor_value}`."
+  @spec offsets_for(Sqlite.conn(), String.t()) :: %{optional(String.t()) => String.t()}
+  def offsets_for(conn, source) do
+    conn
+    |> Sqlite.query!(
+      "SELECT cursor_key, cursor_value FROM ingest_offsets WHERE source = ?",
+      [source]
+    )
+    |> Map.new(fn [k, v] -> {k, v} end)
+  end
+
+  defp num(nil), do: 0.0
+  defp num(n) when is_number(n), do: n / 1
+  defp num(_), do: 0.0
+end

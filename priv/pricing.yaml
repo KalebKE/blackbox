@@ -1,0 +1,98 @@
+# Single source of truth for model pricing.
+#
+# Round 3 Fix 4 — Architectural pattern D: cross-cutting config
+# consolidation. Pre-fix, several places defined model pricing:
+#
+#   * apps/crew_core/lib/crew/codex_session_scanner.ex (@pricing)
+#   * Whatever each agent's iteration prompt mentioned about cost
+#
+# Drift between them silently produced wrong cost-tracking. This file
+# is the only place pricing is declared. `Crew.Pricing.estimate/3..5`
+# reads it; bash code reads it via yq.
+#
+# Prices are USD per 1,000,000 tokens.
+#
+# Keys are matched flexibly (Crew.Pricing.lookup): Claude full names
+# (claude-opus-4-8, claude-sonnet-4-6, claude-haiku-4-5-20251001) map to
+# the opus/sonnet/haiku family; OpenAI/Codex names match by longest prefix.
+#
+# `cache_write_per_m` = prompt-cache CREATION (Anthropic bills 5m cache writes
+# at 1.25x base input). OpenAI has no separate cache-write charge, so its
+# cache_write equals input.
+#
+# When updating, BUMP `last_verified` to today's date. Crew.Pricing logs a
+# warning if last_verified is more than 90 days old.
+
+last_verified: "2026-06-09"
+sources:
+  anthropic: "https://platform.claude.com/docs/en/about-claude/pricing"
+  openai: "https://openai.com/api/pricing/"
+
+models:
+  # Anthropic (exact, claude.com pricing 2026-06). cache read = 0.1x input,
+  # cache write (5m) = 1.25x input, output = 5x input.
+  haiku:
+    input_per_m: 1.00
+    cached_input_per_m: 0.10
+    cache_write_per_m: 1.25
+    output_per_m: 5.00
+  sonnet:
+    input_per_m: 3.00
+    cached_input_per_m: 0.30
+    cache_write_per_m: 3.75
+    output_per_m: 15.00
+  opus:
+    # Opus 4.5/4.6/4.7/4.8 (NOT the deprecated 4.1 at $15). Current: $5 input.
+    input_per_m: 5.00
+    cached_input_per_m: 0.50
+    cache_write_per_m: 6.25
+    output_per_m: 25.00
+
+  # OpenAI / Codex. gpt-5.5 ($5/$30) and gpt-5.4 ($2.50/$15) are published USD;
+  # the codex-variant rates are estimates derived from the credit ratios on
+  # developers.openai.com/codex/pricing (official page lists credits, not USD).
+  # OpenAI has no separate cache-write charge, so cache_write == input.
+  gpt-5.5:
+    input_per_m: 5.00
+    cached_input_per_m: 0.50
+    cache_write_per_m: 5.00
+    output_per_m: 30.00
+  gpt-5.4-mini:
+    input_per_m: 0.85
+    cached_input_per_m: 0.085
+    cache_write_per_m: 0.85
+    output_per_m: 5.00
+  gpt-5.4:
+    input_per_m: 2.50
+    cached_input_per_m: 0.25
+    cache_write_per_m: 2.50
+    output_per_m: 15.00
+  gpt-5.3-codex-spark:
+    input_per_m: 1.88
+    cached_input_per_m: 0.188
+    cache_write_per_m: 1.88
+    output_per_m: 15.00
+  gpt-5.3-codex:
+    input_per_m: 1.88
+    cached_input_per_m: 0.188
+    cache_write_per_m: 1.88
+    output_per_m: 15.00
+  gpt-5-codex:
+    input_per_m: 1.25
+    cached_input_per_m: 0.125
+    cache_write_per_m: 1.25
+    output_per_m: 10.00
+  gpt-5-mini:
+    input_per_m: 0.25
+    cached_input_per_m: 0.025
+    cache_write_per_m: 0.25
+    output_per_m: 2.00
+  gpt-5:
+    input_per_m: 1.25
+    cached_input_per_m: 0.125
+    cache_write_per_m: 1.25
+    output_per_m: 10.00
+
+# When a model isn't found in `models`, fall back to this. Keep it
+# conservative (high) so unknown models don't quietly under-bill.
+fallback: gpt-5

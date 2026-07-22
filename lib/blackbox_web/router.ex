@@ -13,9 +13,9 @@ defmodule BlackboxWeb.Router do
   scope "/", BlackboxWeb do
     pipe_through :browser
 
-    # `/` → `/ledger` (see PageController.home/2).
-    get "/", PageController, :home
-
+    # `/` is the efficiency dashboard — blackbox's headline product. Ledger and
+    # Vitals remain as the skeleton-crew deep-dive pages.
+    live "/", EfficiencyLive, :index
     live "/ledger", LedgerLive, :index
     live "/vitals", VitalsLive, :index
   end
