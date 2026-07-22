@@ -1,0 +1,70 @@
+import { getSessionTags, insertEventTags, withStore } from "./store";
+import { resolve as resolveTags } from "./tags";
+
+/**
+ * Re-derive the tag tables from immutable raw facts + the current vocabulary
+ * (session_tags + rules file). Raw usage_events / work_units are never
+ * touched. Per event: a session_tags match wins; else a present cwd
+ * re-resolves via rules/defaults; else (NULL cwd, pre-v2 rows) the existing
+ * migration-derived tags are KEPT. Work-unit tags rebuild from source (the
+ * shipped default) — explicit push-API work tags are not re-derivable facts,
+ * so a retag resets them (re-post to restore).
+ */
+
+export interface RetagResult {
+  events_reresolved: number;
+  events_kept: number;
+  work_units_retagged: number;
+}
+
+export function retag(storePath?: string): RetagResult {
+  return withStore((db) => {
+    const rows = db
+      .prepare("SELECT id, source, session_id, cwd, model, project FROM usage_events")
+      .all() as {
+      id: number;
+      source: string | null;
+      session_id: string | null;
+      cwd: string | null;
+      model: string | null;
+      project: string | null;
+    }[];
+
+    const del = db.prepare("DELETE FROM usage_event_tags WHERE event_id = ?");
+    let reresolved = 0;
+    let kept = 0;
+
+    for (const r of rows) {
+      const sessionTags = getSessionTags(db, r.source, r.session_id);
+      if (Array.isArray(sessionTags) && sessionTags.length > 0) {
+        del.run(r.id);
+        insertEventTags(db, r.id, sessionTags);
+        reresolved += 1;
+      } else if (r.cwd == null) {
+        kept += 1; // no cwd fact to re-derive from → preserve migration tags
+      } else {
+        const tags = resolveTags({
+          source: r.source,
+          session_id: r.session_id,
+          cwd: r.cwd,
+          model: r.model,
+          project: r.project,
+        });
+        del.run(r.id);
+        insertEventTags(db, r.id, tags);
+        reresolved += 1;
+      }
+    }
+
+    db.exec("DELETE FROM work_unit_tags");
+    const wus = db
+      .prepare("SELECT id, source FROM work_units WHERE source IS NOT NULL")
+      .all() as { id: number; source: string }[];
+    const ins = db.prepare(
+      "INSERT OR IGNORE INTO work_unit_tags (work_unit_id, tag) VALUES (?,?)",
+    );
+    for (const w of wus) ins.run(w.id, w.source);
+
+    return { events_reresolved: reresolved, events_kept: kept, work_units_retagged: wus.length };
+  }, storePath);
+}

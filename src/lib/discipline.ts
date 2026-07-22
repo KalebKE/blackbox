@@ -1,0 +1,255 @@
+import { withStore } from "./store";
+import { qualityByModel } from "./crew-queries";
+
+/**
+ * Per-model discipline telemetry: does a model actually think and research
+ * when asked, or guess from memory?
+ *
+ * Reads the canonical store (usage_events v3 columns + session_behavior)
+ * plus qualityByModel (events.db, read-only) for the outcome anchors. Every
+ * signal here is hard telemetry — a fact about the session contract, never a
+ * vocabulary proxy.
+ *
+ * Harness scoping uses the `agent` column ("codex" / "claude-code"), NOT the
+ * attributed `source` — pipeline codex work is stored under
+ * source="skeleton-crew", so source cannot identify the harness.
+ *
+ * Thresholds (UI-owned — documented here, deliberately NOT applied):
+ *  - reasoning share floor 0.05 — high/xhigh effort delivering below this is
+ *    a refusal
+ *  - thinking depth ≥2000 chars/turn healthy, <600 critical (claude-code
+ *    #42796, r=0.971)
+ *  - edits-without-read bands: 6% healthy anchor, 34% guessing anchor
+ */
+
+export type DisciplineWindow = number | "all";
+
+const EFFORTS = ["low", "medium", "high", "xhigh"] as const;
+
+function windowClause(col: string, window: DisciplineWindow): { clause: string; binds: string[] } {
+  if (window === "all") return { clause: "", binds: [] };
+  const cutoff = new Date(Date.now() - window * 86_400_000).toISOString();
+  return { clause: `WHERE ${col} >= ?`, binds: [cutoff] };
+}
+
+function andWhere(clause: string, pred: string): string {
+  if (clause === "") return `WHERE ${pred}`;
+  return `${clause} AND ${pred}`;
+}
+
+export interface ReasoningCell {
+  share: number | null;
+  n: number;
+}
+
+export interface ReasoningByEffort {
+  cols: string[];
+  rows: { model: string; cells: ReasoningCell[] }[];
+}
+
+/**
+ * Reasoning share per codex model × requested effort:
+ * SUM(reasoning) / SUM(reasoning + output) per cell, null when empty. Rows
+ * sorted by volume. A leading "unspecified" column appears only when events
+ * with no recorded effort exist in the window (pre-v3 history).
+ */
+export function reasoningByEffort(
+  window: DisciplineWindow = "all",
+  dbPath?: string,
+): ReasoningByEffort {
+  return withStore((db) => {
+    const { clause, binds } = windowClause("ts", window);
+    const where = andWhere(clause, "agent = 'codex' AND model IS NOT NULL");
+    const rows = db
+      .prepare(
+        `SELECT model, requested_effort AS effort, COUNT(*) AS n,
+                COALESCE(SUM(reasoning_tokens), 0) AS reasoning,
+                COALESCE(SUM(output_tokens), 0) AS output
+         FROM usage_events
+         ${where}
+         GROUP BY model, requested_effort`,
+      )
+      .all(...binds) as {
+      model: string;
+      effort: string | null;
+      n: number;
+      reasoning: number;
+      output: number;
+    }[];
+
+    const hasUnspecified = rows.some((r) => r.effort == null);
+    const cols: string[] = hasUnspecified ? ["unspecified", ...EFFORTS] : [...EFFORTS];
+
+    const byModel = new Map<string, typeof rows>();
+    for (const r of rows) {
+      const list = byModel.get(r.model) ?? [];
+      list.push(r);
+      byModel.set(r.model, list);
+    }
+
+    const modelRows = [...byModel.entries()]
+      .map(([model, cells]) => {
+        const byEffort = new Map(cells.map((c) => [c.effort ?? "unspecified", c]));
+        return {
+          model,
+          total: cells.reduce((s, c) => s + c.n, 0),
+          cells: cols.map((col) => {
+            const c = byEffort.get(col);
+            if (!c) return { share: null, n: 0 };
+            const denom = c.reasoning + c.output;
+            return { share: denom > 0 ? c.reasoning / denom : null, n: c.n };
+          }),
+        };
+      })
+      .sort((a, b) => b.total - a.total)
+      .map(({ model, cells }) => ({ model, cells }));
+
+    return { cols, rows: modelRows };
+  }, dbPath);
+}
+
+export interface ThinkingPoint {
+  model: string;
+  ratio: number;
+  depth: number;
+  n: number;
+}
+
+/**
+ * Per claude model: ratio = share of assistant turns with a thinking block
+ * (0..1), depth = average chars per thinking turn, over events where the
+ * thinking facts were captured.
+ */
+export function thinkingPoints(window: DisciplineWindow = "all", dbPath?: string): ThinkingPoint[] {
+  return withStore((db) => {
+    const { clause, binds } = windowClause("ts", window);
+    const where = andWhere(
+      clause,
+      "agent = 'claude-code' AND thinking_turns IS NOT NULL AND model IS NOT NULL",
+    );
+    const rows = db
+      .prepare(
+        `SELECT model, COUNT(*) AS n,
+                COALESCE(SUM(thinking_turns), 0) AS turns,
+                COALESCE(SUM(thinking_chars), 0) AS chars
+         FROM usage_events
+         ${where}
+         GROUP BY model`,
+      )
+      .all(...binds) as { model: string; n: number; turns: number; chars: number }[];
+
+    return rows
+      .map((r) => ({
+        model: r.model,
+        ratio: r.n > 0 ? r.turns / r.n : 0,
+        depth: Math.round(r.chars / Math.max(r.turns, 1)),
+        n: r.n,
+      }))
+      .sort((a, b) => b.n - a.n);
+  }, dbPath);
+}
+
+export interface EditsRow {
+  model: string;
+  source: string;
+  pct: number;
+  n: number;
+}
+
+/**
+ * Edits-without-prior-read percentage per (model, source) from
+ * session_behavior (sessions whose latest activity falls in the window).
+ * n is total edits observed — treat small n as low-sample.
+ */
+export function editsRows(window: DisciplineWindow = "all", dbPath?: string): EditsRow[] {
+  return withStore((db) => {
+    const { clause, binds } = windowClause("last_ts", window);
+    const where = andWhere(clause, "model IS NOT NULL");
+    const rows = db
+      .prepare(
+        `SELECT model, source,
+                COALESCE(SUM(edits_total), 0) AS total,
+                COALESCE(SUM(edits_wo_read), 0) AS wo_read
+         FROM session_behavior
+         ${where}
+         GROUP BY model, source`,
+      )
+      .all(...binds) as { model: string; source: string; total: number; wo_read: number }[];
+
+    return rows
+      .map((r) => ({
+        model: r.model,
+        source: r.source,
+        pct: (100 * r.wo_read) / Math.max(r.total, 1),
+        n: r.total,
+      }))
+      .sort((a, b) => b.n - a.n);
+  }, dbPath);
+}
+
+export interface OutcomeRow {
+  model: string;
+  review_pass_rate: number | null;
+  ci_pass_rate: number | null;
+  rework: number;
+}
+
+/**
+ * Review/CI pass rates + rework per model (crew runs only) — the calibration
+ * target: process signals earn their place only by correlating with these.
+ * rework = review failures + CI failures.
+ */
+export function outcomeRows(windowDays = 14, eventsDbPath?: string): OutcomeRow[] {
+  return qualityByModel(windowDays, eventsDbPath).map((q) => ({
+    model: q.model,
+    review_pass_rate: q.review_pass_rate,
+    ci_pass_rate: q.ci_pass_rate,
+    rework: q.review_fail + q.ci_fail,
+  }));
+}
+
+export type SignalAvailability = "yes" | "no" | "partial";
+
+export interface CoverageEntry {
+  source: string;
+  signals: {
+    reasoning_share: SignalAvailability;
+    thinking_depth: SignalAvailability;
+    edits_wo_read: SignalAvailability;
+    outcomes: SignalAvailability;
+  };
+  reasons: Partial<Record<keyof CoverageEntry["signals"], string>>;
+}
+
+/**
+ * Which signal each source can report — a rating that doesn't say which
+ * signal it rests on will mislead. Static by construction: coverage is a
+ * property of the harness formats, not of data volume.
+ */
+export function coverageMatrix(): CoverageEntry[] {
+  return [
+    {
+      source: "claude",
+      signals: { reasoning_share: "no", thinking_depth: "yes", edits_wo_read: "yes", outcomes: "yes" },
+      reasons: { reasoning_share: "folded into output tokens" },
+    },
+    {
+      source: "codex",
+      signals: { reasoning_share: "yes", thinking_depth: "no", edits_wo_read: "partial", outcomes: "yes" },
+      reasons: {
+        thinking_depth: "reasoning content encrypted",
+        edits_wo_read: "read detection approximate (argument mentions)",
+      },
+    },
+    {
+      source: "litellm",
+      signals: { reasoning_share: "no", thinking_depth: "no", edits_wo_read: "no", outcomes: "no" },
+      reasons: {
+        reasoning_share: "logger does not report reasoning yet",
+        thinking_depth: "no transcript",
+        edits_wo_read: "no transcript",
+        outcomes: "no work units",
+      },
+    },
+  ];
+}

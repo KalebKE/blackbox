@@ -1,0 +1,79 @@
+import { getOffset, withStore } from "../store";
+import * as sessionTags from "./session-tags";
+import * as claude from "./claude";
+import * as codex from "./codex";
+import * as skeletonCrew from "./skeleton-crew";
+import * as litellm from "./litellm";
+import type { ScanSummary } from "./util";
+
+/**
+ * Scan orchestration — the Next.js replacement for the reference's GenServer
+ * runner. Scans are offset-tracked and cheap, so instead of a background
+ * daemon the dashboard calls `ensureFresh()` on data load: if the last pass
+ * is older than the staleness window, run one pass inline (single-flight via
+ * a module-level promise so concurrent requests share it).
+ *
+ * SessionTags runs FIRST so events ingested later in the same pass pick up
+ * tag registrations dropped since the previous scan.
+ */
+
+export const STALENESS_MS = 2 * 60 * 1000;
+
+export function runAll(opts: { full?: boolean; storePath?: string } = {}): ScanSummary[] {
+  const scanners = [
+    () => sessionTags.scan({ full: opts.full, storePath: opts.storePath }),
+    () => claude.scan({ full: opts.full, storePath: opts.storePath }),
+    () => codex.scan({ full: opts.full, storePath: opts.storePath }),
+    () => skeletonCrew.scan({ full: opts.full, storePath: opts.storePath }),
+    () => litellm.scan({ full: opts.full, storePath: opts.storePath }),
+  ];
+  const summaries: ScanSummary[] = [];
+  for (const scan of scanners) {
+    try {
+      summaries.push(scan());
+    } catch (e) {
+      console.warn(`Blackbox ingest scanner failed: ${e}`);
+    }
+  }
+  return summaries;
+}
+
+let inflight: Promise<ScanSummary[] | null> | null = null;
+
+/**
+ * Run a scan pass if the newest adapter stamp is older than STALENESS_MS.
+ * Concurrent callers coalesce onto one pass. Returns the pass summaries, or
+ * null when data was already fresh. Set BLACKBOX_NO_INGEST=1 to disable
+ * (tests / read-only deployments).
+ */
+export async function ensureFresh(): Promise<ScanSummary[] | null> {
+  if (process.env.BLACKBOX_NO_INGEST === "1") return null;
+  if (inflight) return inflight;
+
+  const last = lastScanAt();
+  if (last !== null && Date.now() - last < STALENESS_MS) return null;
+
+  inflight = (async () => {
+    try {
+      return runAll();
+    } finally {
+      inflight = null;
+    }
+  })();
+  return inflight;
+}
+
+function lastScanAt(): number | null {
+  try {
+    return withStore((db) => {
+      const stamps = ["session-tags", "claude", "codex", "skeleton-crew", "litellm"]
+        .map((s) => getOffset(db, s, "last_scan_at"))
+        .filter((v): v is string => typeof v === "string")
+        .map((v) => Date.parse(v))
+        .filter((t) => !Number.isNaN(t));
+      return stamps.length > 0 ? Math.max(...stamps) : null;
+    });
+  } catch {
+    return null;
+  }
+}
