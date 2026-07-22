@@ -169,12 +169,19 @@ export function schemaVersion(db: Database.Database): number {
   return typeof v === "number" ? v : 0;
 }
 
-/** Apply base DDL + pending migrations, stamp user_version (idempotent). */
+/**
+ * Apply base DDL + pending migrations, stamp user_version (idempotent).
+ *
+ * Migrations are verified by MARKER OBJECTS, not just the version stamp: a
+ * live-reloading dev server once raced a source edit and stamped
+ * user_version=3 without the v3 DDL. Both migrations are fully idempotent,
+ * so re-running them when their marker is missing is always safe.
+ */
 export function ensureSchema(db: Database.Database): void {
   for (const stmt of DDL) db.exec(stmt);
   const v = schemaVersion(db);
-  if (v < 2) migrateV2(db);
-  if (v < 3) migrateV3(db);
+  if (v < 2 || !columnExists(db, "usage_events", "cwd")) migrateV2(db);
+  if (v < 3 || !columnExists(db, "usage_events", "thinking_chars")) migrateV3(db);
   if (v < SCHEMA_VERSION) db.pragma(`user_version = ${SCHEMA_VERSION}`);
 }
 
@@ -234,10 +241,13 @@ export function withStore<T>(fn: (db: Database.Database) => T, dbPath?: string):
 
 /**
  * Insert usage events, idempotent on dedup_key. A duplicate is never inserted
- * again, but its v3 telemetry columns ARE restamped via
- * `ON CONFLICT DO UPDATE ... COALESCE(excluded.x, x)` — so a --full rescan
- * backfills history without duplicating rows, and a rescan lacking a value
- * never clobbers one already stored. Returns the number of NEW rows.
+ * again, but its v3 telemetry columns ARE restamped on conflict — so a --full
+ * rescan backfills history without duplicating rows. Thinking columns merge
+ * with a NULL-preserving MAX: Claude Code splits one message across multiple
+ * transcript lines (same message id + requestId), and a thinking-less
+ * continuation line must not clobber the thinking captured from the first.
+ * `requested_effort` takes the newest non-null value. Returns the number of
+ * NEW rows.
  *
  * New-row detection is an explicit dedup_key existence check: `changes()`
  * reports 1 for both branches, and `last_insert_rowid()` is global across ALL
@@ -258,8 +268,14 @@ export function insertUsageEvents(db: Database.Database, rows: UsageEventRow[]):
        @reasoning_tokens, @cost_usd_reported, @work_ref, @raw_ref, @cwd,
        @thinking_chars, @thinking_turns, @requested_effort, @dedup_key)
     ON CONFLICT(dedup_key) DO UPDATE SET
-      thinking_chars = COALESCE(excluded.thinking_chars, thinking_chars),
-      thinking_turns = COALESCE(excluded.thinking_turns, thinking_turns),
+      thinking_chars = CASE
+        WHEN excluded.thinking_chars IS NULL AND thinking_chars IS NULL THEN NULL
+        ELSE MAX(COALESCE(excluded.thinking_chars, 0), COALESCE(thinking_chars, 0))
+      END,
+      thinking_turns = CASE
+        WHEN excluded.thinking_turns IS NULL AND thinking_turns IS NULL THEN NULL
+        ELSE MAX(COALESCE(excluded.thinking_turns, 0), COALESCE(thinking_turns, 0))
+      END,
       requested_effort = COALESCE(excluded.requested_effort, requested_effort)
   `);
   const lastId = db.prepare("SELECT last_insert_rowid() AS id");

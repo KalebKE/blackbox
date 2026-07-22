@@ -112,13 +112,18 @@ export interface ThinkingPoint {
   model: string;
   ratio: number;
   depth: number;
+  /** True when the model thinks but its text is redacted — depth unmeasurable. */
+  redacted: boolean;
   n: number;
 }
 
 /**
  * Per claude model: ratio = share of assistant turns with a thinking block
  * (0..1), depth = average chars per thinking turn, over events where the
- * thinking facts were captured.
+ * thinking facts were captured. Newer harness versions redact thinking text
+ * (signature only), so `redacted` marks models whose ratio is real but whose
+ * depth reads 0 for lack of text — the UI must not plot those as
+ * critically-shallow.
  */
 export function thinkingPoints(window: DisciplineWindow = "all", dbPath?: string): ThinkingPoint[] {
   return withStore((db) => {
@@ -143,6 +148,7 @@ export function thinkingPoints(window: DisciplineWindow = "all", dbPath?: string
         model: r.model,
         ratio: r.n > 0 ? r.turns / r.n : 0,
         depth: Math.round(r.chars / Math.max(r.turns, 1)),
+        redacted: r.turns > 0 && r.chars === 0,
         n: r.n,
       }))
       .sort((a, b) => b.n - a.n);
@@ -230,8 +236,16 @@ export function coverageMatrix(): CoverageEntry[] {
   return [
     {
       source: "claude",
-      signals: { reasoning_share: "no", thinking_depth: "yes", edits_wo_read: "yes", outcomes: "yes" },
-      reasons: { reasoning_share: "folded into output tokens" },
+      signals: {
+        reasoning_share: "no",
+        thinking_depth: "partial",
+        edits_wo_read: "yes",
+        outcomes: "yes",
+      },
+      reasons: {
+        reasoning_share: "folded into output tokens",
+        thinking_depth: "text redacted in newer harness versions — presence only",
+      },
     },
     {
       source: "codex",

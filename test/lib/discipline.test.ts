@@ -182,7 +182,7 @@ describe("coverageMatrix", () => {
   it("states which signal each source can report", () => {
     const bySource = new Map(coverageMatrix().map((e) => [e.source, e]));
     expect(bySource.get("claude")?.signals.reasoning_share).toBe("no");
-    expect(bySource.get("claude")?.signals.thinking_depth).toBe("yes");
+    expect(bySource.get("claude")?.signals.thinking_depth).toBe("partial");
     expect(bySource.get("codex")?.signals.reasoning_share).toBe("yes");
     expect(bySource.get("codex")?.signals.edits_wo_read).toBe("partial");
     expect(bySource.get("litellm")?.signals.reasoning_share).toBe("no");

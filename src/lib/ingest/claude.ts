@@ -156,22 +156,26 @@ function rowFrom(obj: Record<string, unknown>, msg: Record<string, unknown>): Us
   };
 }
 
-// Thinking blocks are transcript ground truth for Claude. Returns total
-// thinking chars + 1/0 "did this message think at all".
+// Thinking blocks are transcript ground truth for Claude. Newer harness
+// versions REDACT the thinking text (empty string + signature), so presence
+// (turns) counts on the block itself while chars stay 0 for redacted blocks —
+// depth is only measurable for clear-text-era transcripts.
 function thinkingStats(content: unknown): { chars: number; turns: number } {
   if (!Array.isArray(content)) return { chars: 0, turns: 0 };
   let chars = 0;
+  let present = false;
   for (const block of content) {
     if (
       typeof block === "object" &&
       block !== null &&
       (block as Record<string, unknown>).type === "thinking"
     ) {
+      present = true;
       const t = (block as Record<string, unknown>).thinking;
       if (typeof t === "string") chars += t.length;
     }
   }
-  return { chars, turns: chars > 0 ? 1 : 0 };
+  return { chars, turns: present ? 1 : 0 };
 }
 
 function billableModel(model: unknown): model is string {

@@ -102,6 +102,32 @@ describe("schema", () => {
     }, dbPath);
   });
 
+  it("self-heals a db stamped v3 without the v3 DDL (live-reload race)", () => {
+    const db = new Database(dbPath);
+    db.exec(`CREATE TABLE usage_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ts TEXT, source TEXT, lane TEXT, agent TEXT, model TEXT,
+      session_id TEXT, project TEXT,
+      input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0,
+      cache_read_tokens INTEGER DEFAULT 0, cache_write_tokens INTEGER DEFAULT 0,
+      reasoning_tokens INTEGER DEFAULT 0, cost_usd_reported REAL,
+      work_ref TEXT, raw_ref TEXT, cwd TEXT, dedup_key TEXT UNIQUE
+    )`);
+    db.pragma("user_version = 3"); // stamped, but no v3 columns/tables
+    db.close();
+
+    withStore((s) => {
+      const cols = (s.prepare("PRAGMA table_info(usage_events)").all() as { name: string }[]).map(
+        (c) => c.name,
+      );
+      expect(cols).toContain("thinking_chars");
+      const tables = (
+        s.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[]
+      ).map((t) => t.name);
+      expect(tables).toContain("session_behavior");
+    }, dbPath);
+  });
+
   it("v1→v2 migration backfills tags from lanes", () => {
     const db = new Database(dbPath);
     db.exec(`CREATE TABLE usage_events (
@@ -160,6 +186,27 @@ describe("insertUsageEvents", () => {
           .all() as { tag: string }[]
       ).map((r) => r.tag);
       expect(tags).toEqual(["hotfix"]);
+    }, dbPath);
+  });
+
+  it("split-line messages: thinking survives regardless of line order", () => {
+    withStore((db) => {
+      // Thinking line first, continuation (0/0) second — must keep 500/1.
+      insertUsageEvents(db, [baseRow("sp1", { thinking_chars: 500, thinking_turns: 1 })]);
+      insertUsageEvents(db, [baseRow("sp1", { thinking_chars: 0, thinking_turns: 0 })]);
+      // Continuation first, thinking second — must also end at 300/1.
+      insertUsageEvents(db, [baseRow("sp2", { thinking_chars: 0, thinking_turns: 0 })]);
+      insertUsageEvents(db, [baseRow("sp2", { thinking_chars: 300, thinking_turns: 1 })]);
+
+      const rows = db
+        .prepare(
+          "SELECT dedup_key AS k, thinking_chars AS c, thinking_turns AS t FROM usage_events ORDER BY k",
+        )
+        .all() as { k: string; c: number; t: number }[];
+      expect(rows).toEqual([
+        { k: "sp1", c: 500, t: 1 },
+        { k: "sp2", c: 300, t: 1 },
+      ]);
     }, dbPath);
   });
 
