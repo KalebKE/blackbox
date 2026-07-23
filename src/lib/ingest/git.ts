@@ -16,16 +16,24 @@ import { stampScan, type ScanSummary } from "./util";
  * agent cooperation: the deliverable IS the commit. An explicit `**N SP**`
  * marker in the commit message overrides the diff-size heuristic.
  *
- * Repo discovery: distinct usage_events cwds → git toplevels, minus tmp
- * paths, minus crew-managed repos (their SP comes from crew events — see the
- * recorded follow-up: skeleton-crew becomes a push-API producer, then this
- * exclusion drops in favor of merge-SHA claim dedup). Optional
- * `~/.blackbox/repos.yaml`:
+ * Git history is the SOLE delivery source for every repo — crew merges and
+ * interactive commits alike (operator decision 2026-07-22: no crew/non-crew
+ * split; one ledger). With `fetch: true` (backfill), each repo is
+ * `git fetch`ed first and BOTH the local default branch (unpushed
+ * interactive commits) and `origin/<branch>` (unpulled remote merges) are
+ * scanned — shared trunk commits dedup by SHA via the ref key.
  *
- *     include: [~/Projects/extra-repo]   # forced in (even a crew repo)
+ * Repo discovery: distinct usage_events cwds → git toplevels, minus tmp
+ * paths; `~/.blackbox/repos.yaml` pins the full estate:
+ *
+ *     include: [~/Projects/extra-repo]
  *     exclude: [~/Projects/noisy-repo]
  *     since: "2026-03-01"                # backfill floor
  *     authors: [kaleb]                   # author-email substring filter
+ *     names:                             # display name per path (basename
+ *       ~/xCodeProjects/billFold: billfold-ios   # collisions: two dirs named
+ *       ~/StudioProjects/OBD2: obd2-android      # billFold/OBD2 are different
+ *       ~/xCodeProjects/OBD2: tracqi-ios         # repos)
  *
  * Work unit: source "git", ref "<repoName>@<sha12>" (UNIQUE upsert ⇒
  * idempotent), project = repoName, tags [repoName]. Cursor per repo = last
@@ -42,9 +50,10 @@ export interface GitOpts {
   /** Explicit repo roots (tests / overrides) — skips discovery. */
   repos?: string[];
   reposConfigPath?: string;
-  crewConfigPath?: string;
   /** Backfill floor override (ISO date). */
   sinceFloor?: string;
+  /** git fetch origin before scanning (backfill only — network). */
+  fetch?: boolean;
   full?: boolean;
 }
 
@@ -53,26 +62,40 @@ interface ReposConfig {
   exclude: string[];
   since: string | null;
   authors: string[];
+  names: Map<string, string>;
 }
 
 export function scan(opts: GitOpts = {}): ScanSummary {
   const config = loadReposConfig(opts.reposConfigPath);
 
   return withStore((db) => {
-    const repos = opts.repos ?? discoverRepos(db, config, opts.crewConfigPath);
+    const repos = opts.repos ?? discoverRepos(db, config);
     const floor =
       opts.sinceFloor ?? config.since ?? minUsageTs(db) ?? isoDaysAgo(90);
 
     let count = 0;
     const perRepo: Record<string, number> = {};
     for (const repo of repos) {
-      const n = scanRepo(db, repo, floor, config.authors, opts.full ?? false);
-      perRepo[path.basename(repo)] = n;
+      if (opts.fetch) fetchOrigin(repo);
+      const name = config.names.get(realOrSelf(repo)) ?? path.basename(repo);
+      const n = scanRepo(db, repo, name, floor, config.authors, opts.full ?? false);
+      perRepo[name] = n;
       count += n;
     }
     stampScan(db, SOURCE);
     return { source: SOURCE, count, repos: perRepo };
   }, opts.storePath);
+}
+
+function fetchOrigin(repo: string): void {
+  try {
+    execFileSync("git", ["-C", repo, "fetch", "--quiet", "origin"], {
+      stdio: "ignore",
+      timeout: 60_000,
+    });
+  } catch {
+    // no remote / offline / timeout — scan what's local
+  }
 }
 
 // -------------------------------------------------------------------
@@ -84,7 +107,13 @@ function loadReposConfig(configPath?: string): ReposConfig {
     configPath ??
     process.env.BLACKBOX_REPOS ??
     path.join(os.homedir(), ".blackbox", "repos.yaml");
-  const empty: ReposConfig = { include: [], exclude: [], since: null, authors: [] };
+  const empty: ReposConfig = {
+    include: [],
+    exclude: [],
+    since: null,
+    authors: [],
+    names: new Map(),
+  };
   let doc: unknown;
   try {
     doc = yaml.load(fs.readFileSync(p, "utf8"));
@@ -95,38 +124,23 @@ function loadReposConfig(configPath?: string): ReposConfig {
   const d = doc as Record<string, unknown>;
   const list = (v: unknown): string[] =>
     Array.isArray(v) ? v.map((x) => expandHome(String(x))) : [];
+  const names = new Map<string, string>();
+  if (typeof d.names === "object" && d.names !== null && !Array.isArray(d.names)) {
+    for (const [k, v] of Object.entries(d.names as Record<string, unknown>)) {
+      names.set(realOrSelf(expandHome(k)), String(v));
+    }
+  }
   return {
     include: list(d.include),
     exclude: list(d.exclude),
     since: typeof d.since === "string" ? d.since : null,
     authors: Array.isArray(d.authors) ? d.authors.map(String) : [],
+    names,
   };
 }
 
 function expandHome(p: string): string {
   return p.startsWith("~/") ? path.join(os.homedir(), p.slice(2)) : p;
-}
-
-/** Crew-managed repo roots from ~/.skeleton-crew/config.yaml (path: entries). */
-export function crewManagedRoots(configPath?: string): Set<string> {
-  const p = configPath ?? path.join(os.homedir(), ".skeleton-crew", "config.yaml");
-  const roots = new Set<string>();
-  try {
-    const doc = yaml.load(fs.readFileSync(p, "utf8")) as Record<string, unknown>;
-    const repos = doc?.repos;
-    if (typeof repos === "object" && repos !== null) {
-      for (const entry of Object.values(repos as Record<string, unknown>)) {
-        const rp = (entry as Record<string, unknown> | null)?.path;
-        if (typeof rp === "string") {
-          const real = realOrSelf(expandHome(rp));
-          roots.add(real);
-        }
-      }
-    }
-  } catch {
-    // no crew config — nothing to exclude
-  }
-  return roots;
 }
 
 function realOrSelf(p: string): string {
@@ -137,11 +151,7 @@ function realOrSelf(p: string): string {
   }
 }
 
-export function discoverRepos(
-  db: Database.Database,
-  config: ReposConfig,
-  crewConfigPath?: string,
-): string[] {
+export function discoverRepos(db: Database.Database, config: ReposConfig): string[] {
   const home = os.homedir();
   const cwds = (
     db.prepare("SELECT DISTINCT cwd FROM usage_events WHERE cwd IS NOT NULL").all() as {
@@ -158,11 +168,10 @@ export function discoverRepos(
     if (top && top !== home) roots.add(realOrSelf(top));
   }
 
-  const crew = crewManagedRoots(crewConfigPath);
   const exclude = new Set(config.exclude.map(realOrSelf));
   const include = config.include.map(realOrSelf).filter((p) => gitToplevel(p) !== null);
 
-  const out = [...roots].filter((r) => !crew.has(r) && !exclude.has(r));
+  const out = [...roots].filter((r) => !exclude.has(r));
   for (const inc of include) if (!out.includes(inc)) out.push(inc);
   return out.sort();
 }
@@ -203,14 +212,29 @@ function defaultBranch(repo: string): string | null {
     // unborn HEAD
   }
   for (const c of candidates) {
-    try {
-      git(repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${c}`]);
+    if (refExists(repo, `refs/heads/${c}`) || refExists(repo, `refs/remotes/origin/${c}`)) {
       return c;
-    } catch {
-      continue;
     }
   }
   return null;
+}
+
+function refExists(repo: string, ref: string): boolean {
+  try {
+    git(repo, ["rev-parse", "--verify", "--quiet", ref]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Local branch catches unpushed interactive commits; origin catches unpulled
+// remote merges. Shared trunk commits dedup by SHA via the ref key.
+function scanTargets(repo: string, branch: string): string[] {
+  const targets: string[] = [];
+  if (refExists(repo, `refs/heads/${branch}`)) targets.push(branch);
+  if (refExists(repo, `refs/remotes/origin/${branch}`)) targets.push(`origin/${branch}`);
+  return targets;
 }
 
 interface Commit {
@@ -249,6 +273,7 @@ export function parseLog(raw: string): Commit[] {
 function scanRepo(
   db: Database.Database,
   repo: string,
+  repoName: string,
   floor: string,
   authors: string[],
   full: boolean,
@@ -259,27 +284,36 @@ function scanRepo(
   const cursorKey = repo;
   const since = full ? floor : (getOffset(db, SOURCE, cursorKey) ?? floor);
 
-  let raw: string;
-  try {
-    raw = git(repo, [
-      "log",
-      "--first-parent",
-      "-m",
-      `--since=${since}`,
-      `--format=${RS}%H${FS}%cI${FS}%aE${FS}%B`,
-      "--shortstat",
-      branch,
-    ]);
-  } catch {
-    return 0;
+  const commits: Commit[] = [];
+  const seenShas = new Set<string>();
+  for (const target of scanTargets(repo, branch)) {
+    let raw: string;
+    try {
+      raw = git(repo, [
+        "log",
+        "--first-parent",
+        "-m",
+        `--since=${since}`,
+        `--format=${RS}%H${FS}%cI${FS}%aE${FS}%B`,
+        "--shortstat",
+        target,
+      ]);
+    } catch {
+      continue;
+    }
+    for (const c of parseLog(raw)) {
+      if (!seenShas.has(c.sha)) {
+        seenShas.add(c.sha);
+        commits.push(c);
+      }
+    }
   }
 
-  const repoName = path.basename(repo);
   const exists = db.prepare("SELECT 1 FROM work_units WHERE source = ? AND ref = ?");
 
   let count = 0;
   let newestDate = since;
-  for (const c of parseLog(raw)) {
+  for (const c of commits) {
     if (c.date > newestDate) newestDate = c.date;
     if (authors.length > 0 && !authors.some((a) => c.authorEmail.includes(a))) continue;
 

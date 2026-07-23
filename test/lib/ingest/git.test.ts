@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { tmpDir } from "../../helpers/tmp";
-import { crewManagedRoots, discoverRepos, scan } from "@/lib/ingest/git";
+import { discoverRepos, scan } from "@/lib/ingest/git";
 import { insertUsageEvents, openStore, withStore } from "@/lib/store";
 
 let tmp: { dir: string; cleanup: () => void };
@@ -145,37 +145,65 @@ describe("git scanner", () => {
     ).toBe(1);
   });
 
-  it("discovery: usage cwds → toplevels, tmp junk dropped, crew repos excluded", () => {
+  it("discovery: usage cwds → toplevels, tmp junk dropped, no repo excluded by ownership", () => {
     const repoA = makeRepo("repo-a");
     commit(repoA, "a.ts", 10, "x");
-    const repoCrew = makeRepo("crew-managed");
-    commit(repoCrew, "c.ts", 10, "x");
+    const repoB = makeRepo("repo-b");
+    commit(repoB, "c.ts", 10, "x");
     const sub = path.join(repoA, "nested/dir");
     fs.mkdirSync(sub, { recursive: true });
-
-    const crewYaml = path.join(tmp.dir, "crew-config.yaml");
-    fs.writeFileSync(crewYaml, `repos:\n  crew:\n    path: ${repoCrew}\n`);
-    expect(crewManagedRoots(crewYaml).size).toBe(1);
 
     const db = openStore(store);
     insertUsageEvents(db, [
       { dedup_key: "d1", cwd: sub, ts: "2026-07-10T00:00:00Z" },
-      { dedup_key: "d2", cwd: repoCrew, ts: "2026-07-10T00:00:00Z" },
+      { dedup_key: "d2", cwd: repoB, ts: "2026-07-10T00:00:00Z" },
       { dedup_key: "d3", cwd: "/private/tmp/scratch", ts: "2026-07-10T00:00:00Z" },
       { dedup_key: "d4", cwd: tmp.dir, ts: "2026-07-10T00:00:00Z" }, // not a repo
     ]);
 
-    const found = discoverRepos(
-      db,
-      { include: [], exclude: [], since: null, authors: [] },
-      crewYaml,
-    );
+    const found = discoverRepos(db, { include: [], exclude: [], since: null, authors: [], names: new Map() });
     db.close();
 
-    expect(found).toEqual([fs.realpathSync(repoA)]);
+    expect(found.sort()).toEqual([fs.realpathSync(repoA), fs.realpathSync(repoB)].sort());
   });
 
-  it("repos.yaml include forces a crew repo back in; exclude drops one", () => {
+  it("fetch + dual-ref: unpulled origin merges AND unpushed local commits both count once", () => {
+    // "origin" repo with two commits.
+    const origin = makeRepo("origin-repo");
+    commit(origin, "a.ts", 20, "shared history");
+    commit(origin, "b.ts", 30, "pushed before clone");
+
+    // Clone it (local checkout), then origin advances WITHOUT a pull...
+    const clone = path.join(tmp.dir, "clone-repo");
+    sh(tmp.dir, ["clone", "-q", origin, clone]);
+    commit(origin, "c.ts", 40, "merged remotely, never pulled");
+    // ...and the clone advances locally WITHOUT a push.
+    commit(clone, "d.ts", 50, "committed locally, never pushed");
+
+    const summary = scan({
+      storePath: store,
+      repos: [clone],
+      sinceFloor: "2026-07-01",
+      fetch: true,
+    });
+
+    // shared(1) + pushed(1) + remote-only(1) + local-only(1) = 4 unique.
+    expect(summary.count).toBe(4);
+    expect(workUnits().map((u) => u.project)).toEqual([
+      "clone-repo",
+      "clone-repo",
+      "clone-repo",
+      "clone-repo",
+    ]);
+
+    // Without fetch, a fresh store still sees the remote-only commit via the
+    // already-fetched origin ref from the clone+fetch above (dual-ref scan).
+    expect(
+      scan({ storePath: store, repos: [clone], sinceFloor: "2026-07-01" }).count,
+    ).toBe(0); // rescan: cursor + upsert ⇒ nothing new
+  });
+
+  it("repos.yaml include forces a repo in; exclude drops one", () => {
     const repoA = makeRepo("inc-a");
     commit(repoA, "a.ts", 10, "x");
     const repoB = makeRepo("inc-b");
@@ -186,19 +214,37 @@ describe("git scanner", () => {
       { dedup_key: "d1", cwd: repoA, ts: "2026-07-10T00:00:00Z" },
     ]);
 
-    const found = discoverRepos(
-      db,
-      {
-        include: [repoB],
-        exclude: [repoA],
-        since: null,
-        authors: [],
-      },
-      path.join(tmp.dir, "no-crew.yaml"),
-    );
+    const found = discoverRepos(db, {
+      include: [repoB],
+      exclude: [repoA],
+      since: null,
+      authors: [],
+      names: new Map(),
+    });
     db.close();
 
     expect(found).toEqual([fs.realpathSync(repoB)]);
+  });
+
+  it("names mapping disambiguates basename collisions", () => {
+    const repo = makeRepo("OBD2");
+    commit(repo, "a.kt", 30, "android work");
+
+    const reposYaml = path.join(tmp.dir, "repos.yaml");
+    fs.writeFileSync(reposYaml, `names:\n  ${repo}: obd2-android\n`);
+
+    expect(
+      scan({
+        storePath: store,
+        repos: [repo],
+        reposConfigPath: reposYaml,
+        sinceFloor: "2026-07-01",
+      }).count,
+    ).toBe(1);
+
+    const units = workUnits();
+    expect(units[0].project).toBe("obd2-android");
+    expect(units[0].ref).toMatch(/^obd2-android@/);
   });
 
   it("empty-diff commits are skipped", () => {

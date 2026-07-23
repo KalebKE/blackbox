@@ -536,11 +536,9 @@ export interface CoverageRow {
 /** Per-adapter coverage: last-scan time + tracked item count. */
 export function coverage(dbPath?: string): CoverageRow[] {
   return withStore((db) => {
-    const workUnits = countWorkUnits(db);
     const sources: [string, "cursors" | number][] = [
       ["claude", "cursors"],
       ["codex", "cursors"],
-      ["skeleton-crew", workUnits],
       ["litellm", "cursors"],
       ["git", "cursors"],
     ];

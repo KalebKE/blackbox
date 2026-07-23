@@ -264,11 +264,8 @@ describe("dailySeries", () => {
 });
 
 describe("coverage", () => {
-  it("reports all four adapters", () => {
+  it("reports the live adapters (crew scanner retired — git-only deliveries)", () => {
     const cov = new Map(coverage(dbPath).map((r) => [r.source, r]));
-    expect(cov.has("claude")).toBe(true);
-    expect(cov.has("codex")).toBe(true);
-    expect(cov.has("litellm")).toBe(true);
-    expect(cov.get("skeleton-crew")?.items).toBe(1);
+    expect([...cov.keys()].sort()).toEqual(["claude", "codex", "git", "litellm"]);
   });
 });

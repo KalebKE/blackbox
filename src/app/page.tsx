@@ -212,9 +212,11 @@ export default async function EfficiencyPage({
           </tbody>
         </table>
         <div className="caption">
-          SP is attributed by work-unit source, not harness — interactive work is delivered as
-          first-parent commits (source <span style={{ color: "#c9c9d0" }}>git</span>, pointed by
-          `**N SP**` markers or the diff-size heuristic); crew work units come from crew events.
+          Git history is the sole delivery record: every first-parent commit on a repo&apos;s
+          default branch is a work unit (source <span style={{ color: "#c9c9d0" }}>git</span>),
+          pointed by `**N SP**` markers or the diff-size heuristic — regardless of whether claude,
+          codex, or the crew produced it. Harness/pipeline sources show their tokens; SP lands
+          under git and the per-repo tags.
         </div>
         <div className="chart-card" style={{ marginTop: 18 }}>
           <div className="chart-label">Cache Hit Ratio by Harness</div>

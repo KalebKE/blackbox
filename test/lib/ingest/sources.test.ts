@@ -2,10 +2,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import { tmpDir } from "../../helpers/tmp";
-import { createFixtureDb, insertEvent } from "../../helpers/fixture-db";
 import * as litellm from "@/lib/ingest/litellm";
 import * as sessionTags from "@/lib/ingest/session-tags";
-import * as skeletonCrew from "@/lib/ingest/skeleton-crew";
 import { classify } from "@/lib/ingest/attribution";
 import { countUsageEvents, getSessionTags, withStore } from "@/lib/store";
 import { clearCache } from "@/lib/tags";
@@ -131,84 +129,6 @@ describe("session-tags scanner", () => {
 
     withStore((db) => {
       expect(getSessionTags(db, "claude", "s1")).toEqual(["oncall", "billfold"]);
-    }, store);
-  });
-});
-
-describe("skeleton-crew scanner", () => {
-  it("merged WIs become pointed work units; cursor advances; unpointed skipped", () => {
-    const events = createFixtureDb(tmp.dir);
-
-    insertEvent(events, {
-      work_item_id: "bf1-auto",
-      event_type: "node_entered",
-      node_id: "grooming",
-      payload: { ctx: { issue_body: "does stuff", effort: "medium", issue_title: "Fix it" } },
-    });
-    insertEvent(events, {
-      work_item_id: "bf1-auto",
-      event_type: "terminal_reached",
-      node_id: "merged",
-      payload: { outcome: "merged" },
-    });
-    // merged WI with NO body/effort/diff → not written
-    insertEvent(events, {
-      work_item_id: "bf2-auto",
-      event_type: "terminal_reached",
-      node_id: "merged",
-      payload: { outcome: "merged" },
-    });
-
-    const s1 = skeletonCrew.scan({ storePath: store, eventsDbPath: events });
-    expect(s1.count).toBe(1);
-    expect(s1.methods).toMatchObject({ label: 1, none: 1 });
-
-    // Cursor: rescan is a no-op.
-    expect(skeletonCrew.scan({ storePath: store, eventsDbPath: events }).count).toBe(0);
-
-    withStore((db) => {
-      const wu = db
-        .prepare("SELECT ref, project, points, points_method AS m, title FROM work_units")
-        .get() as Record<string, unknown>;
-      expect(wu).toMatchObject({ ref: "bf1-auto", project: "billfold", points: 3, m: "label" });
-      const tags = (db.prepare("SELECT tag FROM work_unit_tags").all() as { tag: string }[]).map(
-        (t) => t.tag,
-      );
-      expect(tags).toEqual(["skeleton-crew"]);
-    }, store);
-  });
-
-  it("degrades to zero-count when events.db is missing", () => {
-    const s = skeletonCrew.scan({
-      storePath: store,
-      eventsDbPath: path.join(tmp.dir, "missing.db"),
-    });
-    expect(s.count).toBe(0);
-  });
-
-  it("estimated points from session diff stats", () => {
-    const events = createFixtureDb(tmp.dir, "events2.db");
-    insertEvent(events, {
-      work_item_id: "bf3-auto",
-      event_type: "session_started",
-      payload: { workspace_provenance: { diff_summary: { files_changed: 8, insertions: 400, deletions: 50 } } },
-    });
-    insertEvent(events, {
-      work_item_id: "bf3-auto",
-      event_type: "terminal_reached",
-      node_id: "merged",
-      payload: { outcome: "merged" },
-    });
-
-    const s = skeletonCrew.scan({ storePath: store, eventsDbPath: events });
-    expect(s.methods).toMatchObject({ estimated: 1 });
-
-    withStore((db) => {
-      const wu = db.prepare("SELECT points, points_method AS m FROM work_units").get() as {
-        points: number;
-        m: string;
-      };
-      expect(wu).toEqual({ points: 3, m: "estimated" });
     }, store);
   });
 });

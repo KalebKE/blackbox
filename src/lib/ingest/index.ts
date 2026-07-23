@@ -2,7 +2,6 @@ import { getOffset, withStore } from "../store";
 import * as sessionTags from "./session-tags";
 import * as claude from "./claude";
 import * as codex from "./codex";
-import * as skeletonCrew from "./skeleton-crew";
 import * as litellm from "./litellm";
 import * as gitDeliveries from "./git";
 import type { ScanSummary } from "./util";
@@ -20,14 +19,16 @@ import type { ScanSummary } from "./util";
 
 export const STALENESS_MS = 2 * 60 * 1000;
 
-export function runAll(opts: { full?: boolean; storePath?: string } = {}): ScanSummary[] {
+export function runAll(
+  opts: { full?: boolean; fetch?: boolean; storePath?: string } = {},
+): ScanSummary[] {
   const scanners = [
     () => sessionTags.scan({ full: opts.full, storePath: opts.storePath }),
     () => claude.scan({ full: opts.full, storePath: opts.storePath }),
     () => codex.scan({ full: opts.full, storePath: opts.storePath }),
-    () => skeletonCrew.scan({ full: opts.full, storePath: opts.storePath }),
     () => litellm.scan({ full: opts.full, storePath: opts.storePath }),
-    () => gitDeliveries.scan({ full: opts.full, storePath: opts.storePath }),
+    () =>
+      gitDeliveries.scan({ full: opts.full, fetch: opts.fetch, storePath: opts.storePath }),
   ];
   const summaries: ScanSummary[] = [];
   for (const scan of scanners) {
@@ -68,7 +69,7 @@ export async function ensureFresh(): Promise<ScanSummary[] | null> {
 function lastScanAt(): number | null {
   try {
     return withStore((db) => {
-      const stamps = ["session-tags", "claude", "codex", "skeleton-crew", "litellm", "git"]
+      const stamps = ["session-tags", "claude", "codex", "litellm", "git"]
         .map((s) => getOffset(db, s, "last_scan_at"))
         .filter((v): v is string => typeof v === "string")
         .map((v) => Date.parse(v))

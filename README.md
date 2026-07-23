@@ -40,9 +40,16 @@ npm run backfill -- --full  # full restamp pass (dedup-idempotent)
 |--------|--------------|--------------------|
 | `claude` | `~/.claude/projects/**/*.jsonl` | tokens, thinking presence/depth¹, edits-without-read, cwd attribution |
 | `codex` | `~/.codex/sessions/**/rollout-*.jsonl` | tokens incl. **reasoning tokens**, **requested effort** (turn_context), edits-without-read (approx.) |
-| `skeleton-crew` | events.db (RO) | merged WIs → pointed work units (explicit → effort label → diff-size) |
+| `git` | every tracqi repo (`~/.blackbox/repos.yaml` + cwd auto-discovery) | **the sole delivery record**: first-parent commits on the default branch → pointed work units (`**N SP**` marker → diff-size heuristic). `--fetch` backfills scan local AND origin refs, SHA-deduped |
 | `litellm` | `~/.omega/blackbox-usage.jsonl` | proxy-side spend log (any model routed through the proxy); litellm's cost wins over rate tables |
 | push API | `POST /api/v1/{usage,work,tags}` | anything else — lmstudio, gastown, future pipelines |
+
+Crew usage still flows in via worktree-attributed transcripts, and crew
+quality analytics (outcome anchors, complexity matrix) still read events.db —
+but crew *deliveries* are counted from git like everything else (the crew
+work-unit scanner was retired; one ledger, zero double-count by construction).
+Pointing is configurable (`~/.blackbox/points.yaml`) and tunable
+(`npm run points:tune`).
 
 ¹ Newer harness versions redact thinking text (signature only) — presence
 still counts; depth is only measurable for clear-text-era transcripts. The
