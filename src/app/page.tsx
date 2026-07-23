@@ -102,8 +102,7 @@ export default async function EfficiencyPage({
           ))}
         </div>
         <div className="caption" style={{ marginBottom: 14 }}>
-          Waste-inclusive fleet lens: ALL tokens in the window ÷ story points delivered — retries,
-          dead ends, and oversight all count as cost of delivery.
+          All tokens in window ÷ story points delivered.
         </div>
         <div className="chart-card">
           <div className="legend">
@@ -157,11 +156,7 @@ export default async function EfficiencyPage({
             ))}
           </tbody>
         </table>
-        <div className="caption">
-          Every tag is a two-sided bucket: mode tags (interactive / skeleton-crew / oversight) and
-          repo tags each sum whatever usage AND deliveries carry them. Buckets overlap by design —
-          compare buckets, don&apos;t sum the column. The tag filter above scopes the KPIs and trend.
-        </div>
+        <div className="caption">Buckets overlap — compare them, don&apos;t sum the column.</div>
         <div className="chart-grid">
           <div className="chart-card">
             <div className="chart-label">Cost by Tag</div>
@@ -225,10 +220,6 @@ export default async function EfficiencyPage({
           </div>
           <div className="chart-card">
             <div className="chart-label">$ per Story Point by Model</div>
-            <div className="chart-sub">
-              Effective spend per delivered story point — cheaper-per-SP models pull the fleet
-              average down.
-            </div>
             <HBars
               items={models
                 .filter((m) => m.cost_per_sp != null)
@@ -256,10 +247,7 @@ export default async function EfficiencyPage({
             </span>
           </div>
           <StackedChart rows={stacked} />
-          <div className="caption">
-            Green = prompt-cache reads (served from cache at ~0.1× price). Peak{" "}
-            {fmtTokens(peakDay)} tok/day.
-          </div>
+          <div className="caption">Peak {fmtTokens(peakDay)} tok/day.</div>
         </div>
       </section>
 
@@ -267,13 +255,8 @@ export default async function EfficiencyPage({
       <section className="section">
         <div className="section-header">Model × Complexity — Rework-Free Rate ({windowLabel})</div>
         <div className="section-note">
-          All work, not just pipeline runs. Rows: each delivery attributed to the model with the
-          largest token share in its segment. Cell = share of deliveries NOT reworked — rework
-          means a fix/revert commit touched the same files within 7 days, the implicit operator
-          verdict git already records. n&lt;5 greyed as low-sample. Dispersion is the structural
-          complexity axis — how many distinct directories a delivery touches (cross-cutting
-          changes are hard regardless of line count). Crew review/CI anchors remain in Model
-          Health Signals below.
+          Cell = share of deliveries not reworked (a fix/revert touching the same files within 7
+          days). n&lt;5 greyed.
         </div>
         <div className="chart-grid">
           <div className="chart-card">
@@ -314,33 +297,17 @@ export default async function EfficiencyPage({
       {/* MODEL HEALTH SIGNALS */}
       <section className="section">
         <div className="section-header">Model Health Signals</div>
-        <div className="section-copy">
-          Hard telemetry only — each signal is a fact about the session contract, not a vocabulary
-          guess. Three rules keep them honest: read every model against its own trailing baseline
-          (drift alarms, not fixed cross-model bars), condition on requested effort (low reasoning
-          at xhigh is a refusal; low reasoning at low is nothing), and state which signal each
-          rating rests on per source — coverage differs by harness.
-        </div>
-        <div className="section-note">
-          Outcome anchors (bottom right) are ground truth: a process metric earns its place on this
-          page only if it correlates with review/CI pass rate in your data.
-        </div>
-
         <div className="signal-grid">
           <div className="chart-card">
             <div className="card-head">
               <span className="chart-label" style={{ marginBottom: 0 }}>
                 1 · Reasoning Token Share × Effort
               </span>
-              <span className="card-badge" style={{ color: "#34d399" }}>
-                Codex · unfakeable
+              <span className="card-badge" style={{ color: "#8a8a92" }}>
+                codex
               </span>
             </div>
-            <div className="chart-sub">
-              delivered ÷ (delivered + output), bucketed by requested effort. Healthy models climb
-              left→right; flat-near-zero at high effort is a refusal. Claude can&apos;t appear here
-              (thinking folds into output tokens).
-            </div>
+            <div className="chart-sub">reasoning tokens ÷ output, by requested effort</div>
             <ReasoningHeatmap data={reasoning} />
           </div>
 
@@ -349,29 +316,13 @@ export default async function EfficiencyPage({
               <span className="chart-label" style={{ marginBottom: 0 }}>
                 2 · Thinking Depth vs Turn Ratio
               </span>
-              <span className="card-badge" style={{ color: "#8b5cf6" }}>
-                Claude · ground truth
+              <span className="card-badge" style={{ color: "#8a8a92" }}>
+                claude
               </span>
             </div>
-            <div className="chart-sub">
-              Solid dots = transcript ground truth (clear-text era). Hollow dashed dots = ESTIMATED
-              depth for redaction-era models, from the output-token differential between thinking
-              and plain turns (~3.7 chars/token) — order-of-magnitude only, biased high because
-              complex turns think more AND answer longer. Thresholds from claude-code#42796.
-            </div>
+            <div className="chart-sub">solid = measured · hollow = estimated</div>
             <ThinkingScatter points={thinking} />
-            {thinking.some((p) => p.redacted) && (
-              <div className="caption">
-                redaction-era (hollow = estimated depth):{" "}
-                {thinking
-                  .filter((p) => p.redacted)
-                  .map(
-                    (p) =>
-                      `${p.model.replace(/^claude-/, "")} ${(p.ratio * 100).toFixed(0)}% · ~${p.depth_est ?? "?"}`,
-                  )
-                  .join("  ·  ")}
-              </div>
-            )}
+
           </div>
 
           <div className="chart-card">
@@ -380,13 +331,8 @@ export default async function EfficiencyPage({
                 3 · Edits Without Prior Read
               </span>
               <span className="card-badge" style={{ color: "#8a8a92" }}>
-                Both harnesses
+                claude + codex
               </span>
-            </div>
-            <div className="chart-sub">
-              Sequence fact, computable for Claude (tool_use) and codex (function_call,
-              approximate). The documented 6%→34% swing makes it a strong &ldquo;guessing from
-              memory&rdquo; detector.
             </div>
             <EditsChart
               rows={edits.slice(0, 10).map((e) => ({
@@ -401,13 +347,9 @@ export default async function EfficiencyPage({
               <span className="chart-label" style={{ marginBottom: 0 }}>
                 4 · Outcome Anchors
               </span>
-              <span className="card-badge" style={{ color: "#34d399" }}>
-                Calibration target
+              <span className="card-badge" style={{ color: "#8a8a92" }}>
+                crew
               </span>
-            </div>
-            <div className="chart-sub">
-              Review pass, CI pass, rework per model (crew runs). Everything above must correlate
-              with these to stay on the page.
             </div>
             <OutcomeChart
               rows={outcomes.map((o) => ({
@@ -422,12 +364,7 @@ export default async function EfficiencyPage({
 
         <div className="chart-card" style={{ marginTop: 16 }}>
           <div className="chart-label">Signal Coverage by Source</div>
-          <div className="chart-sub">
-            A rating that doesn&apos;t say which signal it rests on will mislead. Codex reports
-            token share + effort compliance but encrypts thinking text; Claude exposes thinking
-            presence (depth only for clear-text-era transcripts) but hides the token split; litellm
-            gives neither until its logger reports reasoning.
-          </div>
+
           <CoverageMatrixChart entries={signalCoverage} />
         </div>
       </section>
@@ -444,9 +381,7 @@ export default async function EfficiencyPage({
           ))}
         </div>
         <div className="caption">
-          {storeTotals.usage_events} usage events · {storeTotals.work_units} work units in the
-          canonical store. Chips show each adapter&apos;s tracked items and last scan time. Data
-          refreshes on load when older than 2 minutes.
+          {storeTotals.usage_events} usage events · {storeTotals.work_units} work units
         </div>
       </section>
     </main>
