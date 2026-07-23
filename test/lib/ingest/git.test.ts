@@ -161,7 +161,7 @@ describe("git scanner", () => {
       { dedup_key: "d4", cwd: tmp.dir, ts: "2026-07-10T00:00:00Z" }, // not a repo
     ]);
 
-    const found = discoverRepos(db, { include: [], exclude: [], since: null, authors: [], names: new Map() });
+    const found = discoverRepos(db, { include: [], exclude: [], since: null, authors: [], names: new Map(), tagAliases: {} });
     db.close();
 
     expect(found.sort()).toEqual([fs.realpathSync(repoA), fs.realpathSync(repoB)].sort());
@@ -220,6 +220,7 @@ describe("git scanner", () => {
       since: null,
       authors: [],
       names: new Map(),
+      tagAliases: {},
     });
     db.close();
 
@@ -264,6 +265,7 @@ describe("git scanner", () => {
       since: null,
       authors: [],
       names: new Map(),
+      tagAliases: {},
     });
     db.close();
 

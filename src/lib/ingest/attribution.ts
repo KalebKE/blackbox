@@ -1,4 +1,5 @@
 import path from "node:path";
+import { crew } from "../config";
 
 /**
  * Classify a transcript cwd into a fleet lane + source + work reference.
@@ -22,8 +23,9 @@ export function classify(cwd: string | null | undefined, defaultSource: string):
     return { lane: "interactive", source: defaultSource, work_ref: null, project: null };
   }
 
-  if (cwd.includes("/.skeleton-crew/worktrees/")) {
-    const rest = cwd.split("/.skeleton-crew/worktrees/").pop() ?? "";
+  const worktreeFragment = crew().worktreeFragment;
+  if (cwd.includes(worktreeFragment)) {
+    const rest = cwd.split(worktreeFragment).pop() ?? "";
     const slash = rest.indexOf("/");
     if (slash > 0) {
       const repo = rest.slice(0, slash);
@@ -48,11 +50,7 @@ export function classify(cwd: string | null | undefined, defaultSource: string):
 }
 
 function isOversight(cwd: string): boolean {
-  return (
-    cwd.includes("/.skeleton-crew/agents") ||
-    cwd.includes("/.skeleton-crew/admiral") ||
-    cwd.includes("/.skeleton-crew/monitor")
-  );
+  return crew().oversightFragments.some((f) => cwd.includes(f));
 }
 
 // Worktree dir is `{work_item_id}-{node_id}`; WI ids end in `-auto`, so the

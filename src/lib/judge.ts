@@ -1,3 +1,4 @@
+import { judgeConfig } from "./config";
 import { execFileSync } from "node:child_process";
 import { setWorkUnitJudged, withStore } from "./store";
 import { repoNameForRoot } from "./repo-tags";
@@ -39,9 +40,7 @@ quality: 1=broken/sloppy, 3=acceptable, 5=clean, correct-looking, well-scoped.
 Judge only from the provided message and diff.`;
 
 export function defaultJudgeClient(model: string): JudgeClient {
-  const url =
-    process.env.BLACKBOX_JUDGE_URL ?? "http://localhost:4000/v1/chat/completions";
-  const key = process.env.BLACKBOX_JUDGE_KEY;
+  const { url, key } = judgeConfig();
 
   return async (prompt: string): Promise<string> => {
     const res = await fetch(url, {

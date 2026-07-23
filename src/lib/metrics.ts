@@ -1,6 +1,7 @@
 import type Database from "better-sqlite3";
 import { allModelRates, countUsageEvents, countWorkUnits, offsetsFor, withStore } from "./store";
 import { costFromRates, match, type Rate } from "./rates";
+import { localAgents } from "./config";
 import { unitModelShares } from "./quality";
 
 /**
@@ -76,7 +77,12 @@ function joinWhere(clause: string, pred: string): string {
 }
 
 // Agents whose usage costs $0 in reality — priced dollars are shadow.
-const LOCAL_AGENTS = "('lmstudio', 'ollama')";
+// Names come pre-validated (^[a-z0-9._-]+$) from config; safe to inline.
+function localAgentsSql(): string {
+  return `(${localAgents()
+    .map((a) => `'${a}'`)
+    .join(", ")})`;
+}
 
 // Column expression (parameterized by table alias) shared by every aggregate.
 function sumCols(a: string): string {
@@ -90,7 +96,7 @@ function sumCols(a: string): string {
     SUM(${a}input_tokens + ${a}output_tokens + ${a}cache_read_tokens + ${a}cache_write_tokens + ${a}reasoning_tokens) AS tokens_all,
     SUM(${a}input_tokens) AS input_all,
     SUM(${a}cache_read_tokens) AS cache_read_all,
-    (${a}agent IN ${LOCAL_AGENTS}) AS is_local
+    (${a}agent IN ${localAgentsSql()}) AS is_local
   `;
 }
 

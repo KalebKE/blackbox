@@ -10,16 +10,24 @@ import { createFixtureDb, insertEvent } from "../helpers/fixture-db";
 
 let tmp: { dir: string; cleanup: () => void };
 
+// Pinned-nonexistent defaults from vitest.setup — restore, never delete
+// (deleting would fall through to the developer's real ~/.blackbox files).
 const NO_EVENTS_DB = process.env.BLACKBOX_EVENTS_DB;
+const NO_RULES = process.env.BLACKBOX_RULES;
+const NO_REPOS = process.env.BLACKBOX_REPOS;
+
+function resetEnv(): void {
+  process.env.BLACKBOX_RULES = NO_RULES;
+  process.env.BLACKBOX_REPOS = NO_REPOS;
+  process.env.BLACKBOX_EVENTS_DB = NO_EVENTS_DB;
+}
 
 beforeEach(() => {
   tmp = tmpDir("tags");
   clearCache();
   clearRepoTagCache();
   clearCrewWiCache();
-  delete process.env.BLACKBOX_RULES;
-  delete process.env.BLACKBOX_REPOS;
-  process.env.BLACKBOX_EVENTS_DB = NO_EVENTS_DB;
+  resetEnv();
 });
 
 afterEach(() => {
@@ -27,9 +35,7 @@ afterEach(() => {
   clearCache();
   clearRepoTagCache();
   clearCrewWiCache();
-  delete process.env.BLACKBOX_RULES;
-  delete process.env.BLACKBOX_REPOS;
-  process.env.BLACKBOX_EVENTS_DB = NO_EVENTS_DB;
+  resetEnv();
 });
 
 function writeRules(content: string): void {
@@ -39,8 +45,16 @@ function writeRules(content: string): void {
   clearCache();
 }
 
+function writeRepos(content: string): void {
+  const p = path.join(tmp.dir, "repos.yaml");
+  fs.writeFileSync(p, content);
+  process.env.BLACKBOX_REPOS = p;
+  clearRepoTagCache();
+}
+
 describe("defaults (two-sided buckets: mode + repo)", () => {
   it("crew worktrees → skeleton-crew + aliased repo tag", () => {
+    writeRepos("tag_aliases:\n  billfold: billfold-backend\n");
     expect(
       defaultTags({ cwd: "/Users/k/.skeleton-crew/worktrees/billfold/bf1-implementing" }),
     ).toEqual(["skeleton-crew", "billfold-backend"]);
@@ -63,6 +77,7 @@ describe("defaults (two-sided buckets: mode + repo)", () => {
   });
 
   it("crew worktree WIs resolve their repo via events.db (dirs interleave repos)", () => {
+    writeRepos("tag_aliases:\n  obd2: obd2-android\n");
     const events = createFixtureDb(tmp.dir);
     insertEvent(events, {
       work_item_id: "tqi5v1-auto",

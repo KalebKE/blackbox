@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import yaml from "js-yaml";
+import { paths } from "./config";
 import type Database from "better-sqlite3";
 import { upsertModelRate, type ModelRate } from "./store";
 
@@ -44,7 +45,7 @@ let cached: PricingFile | null = null;
 let warnedStale = false;
 
 export function pricingPath(): string {
-  return process.env.BLACKBOX_PRICING ?? path.join(process.cwd(), "data", "pricing.yaml");
+  return paths.pricingFile();
 }
 
 export function loadPricing(filePath?: string): PricingFile {

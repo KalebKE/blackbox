@@ -1,7 +1,7 @@
 import Database from "better-sqlite3";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+import { paths } from "./config";
 
 /**
  * Connection + path boundary.
@@ -9,30 +9,21 @@ import path from "node:path";
  * Two databases, two rules:
  *  - the canonical store (`~/.blackbox/blackbox.db`) is the ONLY database
  *    blackbox ever writes;
- *  - skeleton-crew's `events.db` is opened strictly read-only (WAL mode makes
- *    cross-process reads safe while the crew BEAM writes).
+ *  - the pipeline events.db (skeleton-crew integration) is opened strictly
+ *    read-only (WAL mode makes cross-process reads safe while it's written).
  *
- * Paths resolve from env overrides (tests use explicit paths instead) with the
- * same defaults as the Elixir reference.
+ * Path resolution lives in config.ts (env > config.yaml > default); this
+ * facade keeps the historical `config.*Path()` API for the many callers.
  */
 
-const home = os.homedir();
-
 export const config = {
-  storeDbPath: (): string =>
-    process.env.BLACKBOX_STORE_DB ?? path.join(home, ".blackbox", "blackbox.db"),
-  eventsDbPath: (): string =>
-    process.env.BLACKBOX_EVENTS_DB ?? path.join(home, ".skeleton-crew", "events.db"),
-  rulesPath: (): string =>
-    process.env.BLACKBOX_RULES ?? path.join(home, ".blackbox", "rules.yaml"),
-  sessionTagsPath: (): string =>
-    process.env.BLACKBOX_SESSION_TAGS ?? path.join(home, ".blackbox", "session-tags.jsonl"),
-  litellmLogPath: (): string =>
-    process.env.BLACKBOX_LITELLM_LOG ?? path.join(home, ".omega", "blackbox-usage.jsonl"),
-  claudeRoot: (): string =>
-    process.env.BLACKBOX_CLAUDE_ROOT ?? path.join(home, ".claude", "projects"),
-  codexRoot: (): string =>
-    process.env.BLACKBOX_CODEX_ROOT ?? path.join(home, ".codex", "sessions"),
+  storeDbPath: (): string => paths.storeDb(),
+  eventsDbPath: (): string => paths.eventsDb(),
+  rulesPath: (): string => paths.rulesFile(),
+  sessionTagsPath: (): string => paths.sessionTags(),
+  litellmLogPath: (): string => paths.litellmLog(),
+  claudeRoot: (): string => paths.claudeRoot(),
+  codexRoot: (): string => paths.codexRoot(),
 };
 
 /** Open (creating parent dirs) a writable SQLite db in WAL mode. */

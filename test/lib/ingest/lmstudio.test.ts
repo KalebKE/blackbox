@@ -24,7 +24,10 @@ afterEach(() => {
   tmp.cleanup();
   clearCache();
   clearModelAliasCache();
+  process.env.BLACKBOX_REPOS = NO_REPOS;
 });
+
+const NO_REPOS = process.env.BLACKBOX_REPOS;
 
 function prediction(id: string, prompt: number, completion: number, reasoning = 0): string {
   return [
@@ -114,6 +117,10 @@ describe("lmstudio scanner", () => {
   });
 
   it("normalizes deployment aliases and instance suffixes to one model", () => {
+    const reposP = path.join(tmp.dir, "repos.yaml");
+    fs.writeFileSync(reposP, "model_aliases:\n  '9b': qwen/qwen3.5-9b\n");
+    process.env.BLACKBOX_REPOS = reposP;
+    clearModelAliasCache();
     expect(normalizeModel("9b-1")).toBe("qwen/qwen3.5-9b");
     expect(normalizeModel("9b-test")).toBe("qwen/qwen3.5-9b");
     expect(normalizeModel("qwen3-14b-mlx:3")).toBe("qwen3-14b-mlx");

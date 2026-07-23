@@ -1,20 +1,14 @@
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import yaml from "js-yaml";
+import { modelAliases } from "./config";
 
 /**
  * Local-model name canonicalization. Local serving stacks multiply one model
  * into many "names" — LM Studio instance suffixes (`model:2`) and operator
  * deployment aliases (`9b-1`, `9b-test` → qwen/qwen3.5-9b). One model, one
- * row: `:N` suffixes strip generically; aliases resolve via
- * `model_aliases:` in `~/.blackbox/repos.yaml` (key matches exactly or as a
- * `key-` prefix), shipped default `9b → qwen/qwen3.5-9b`.
+ * row: `:N` suffixes strip generically; aliases resolve via config.yaml
+ * `models.aliases:` (legacy repos.yaml `model_aliases:`), where a key matches
+ * exactly or as a `key-` prefix. No shipped aliases — deployment naming is
+ * machine-specific; `blackbox init`/`config migrate` seed them.
  */
-
-const SHIPPED: Record<string, string> = {
-  "9b": "qwen/qwen3.5-9b",
-};
 
 let cache: Record<string, string> | null = null;
 
@@ -25,20 +19,8 @@ export function clearModelAliasCache(): void {
 
 function aliases(): Record<string, string> {
   if (cache) return cache;
-  const out = { ...SHIPPED };
-  const p = process.env.BLACKBOX_REPOS ?? path.join(os.homedir(), ".blackbox", "repos.yaml");
-  try {
-    const doc = yaml.load(fs.readFileSync(p, "utf8")) as Record<string, unknown> | null;
-    if (doc && typeof doc.model_aliases === "object" && doc.model_aliases !== null) {
-      for (const [k, v] of Object.entries(doc.model_aliases as Record<string, unknown>)) {
-        out[k] = String(v);
-      }
-    }
-  } catch {
-    // no config — shipped defaults
-  }
-  cache = out;
-  return out;
+  cache = modelAliases();
+  return cache;
 }
 
 export function normalizeModel(model: string): string {

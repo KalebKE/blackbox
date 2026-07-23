@@ -278,6 +278,32 @@ function aliasMap(raw: unknown): Record<string, string> {
   return out;
 }
 
+function sectionFromLegacyDoc(legacy: Record<string, unknown> | null): ReposSection {
+  const list = (v: unknown): string[] =>
+    Array.isArray(v) ? v.map((x) => expandHome(String(x))) : [];
+  return {
+    include: list(legacy?.include),
+    exclude: list(legacy?.exclude),
+    since: typeof legacy?.since === "string" ? legacy.since : null,
+    authors: Array.isArray(legacy?.authors) ? legacy.authors.map(String) : [],
+    names: namesMap(legacy?.names),
+    tagAliases: aliasMap(legacy?.tag_aliases),
+  };
+}
+
+/** Read a specific legacy-format repos.yaml (tests / explicit overrides). */
+export function legacyReposSection(filePath: string): ReposSection {
+  let doc: unknown = null;
+  try {
+    doc = yaml.load(fs.readFileSync(filePath, "utf8"));
+  } catch {
+    // absent → empty section
+  }
+  return sectionFromLegacyDoc(
+    typeof doc === "object" && doc !== null ? (doc as Record<string, unknown>) : null,
+  );
+}
+
 /** Repo config: config.yaml `repos:` section, else legacy repos.yaml. */
 export function reposSection(): ReposSection {
   const cfg = loadConfig().repos;
@@ -291,17 +317,7 @@ export function reposSection(): ReposSection {
       tagAliases: aliasMap(cfg.tag_aliases),
     };
   }
-  const legacy = legacyReposDoc();
-  const list = (v: unknown): string[] =>
-    Array.isArray(v) ? v.map((x) => expandHome(String(x))) : [];
-  return {
-    include: list(legacy?.include),
-    exclude: list(legacy?.exclude),
-    since: typeof legacy?.since === "string" ? legacy.since : null,
-    authors: Array.isArray(legacy?.authors) ? legacy.authors.map(String) : [],
-    names: namesMap(legacy?.names),
-    tagAliases: aliasMap(legacy?.tag_aliases),
-  };
+  return sectionFromLegacyDoc(legacyReposDoc());
 }
 
 /** Model alias map: config.yaml `models:` section, else legacy repos.yaml `model_aliases:`. */

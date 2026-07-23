@@ -1,4 +1,5 @@
 import { getOffset, withStore } from "../store";
+import { sourceEnabled } from "../config";
 import { seedModelRates } from "../rates";
 import * as sessionTags from "./session-tags";
 import * as claude from "./claude";
@@ -26,10 +27,18 @@ export function runAll(
 ): ScanSummary[] {
   const scanners = [
     () => sessionTags.scan({ full: opts.full, storePath: opts.storePath }),
-    () => claude.scan({ full: opts.full, storePath: opts.storePath }),
-    () => codex.scan({ full: opts.full, storePath: opts.storePath }),
-    () => litellm.scan({ full: opts.full, storePath: opts.storePath }),
-    () => lmstudio.scan({ full: opts.full, storePath: opts.storePath }),
+    ...(sourceEnabled("claude")
+      ? [() => claude.scan({ full: opts.full, storePath: opts.storePath })]
+      : []),
+    ...(sourceEnabled("codex")
+      ? [() => codex.scan({ full: opts.full, storePath: opts.storePath })]
+      : []),
+    ...(sourceEnabled("litellm")
+      ? [() => litellm.scan({ full: opts.full, storePath: opts.storePath })]
+      : []),
+    ...(sourceEnabled("lmstudio")
+      ? [() => lmstudio.scan({ full: opts.full, storePath: opts.storePath })]
+      : []),
     () =>
       gitDeliveries.scan({ full: opts.full, fetch: opts.fetch, storePath: opts.storePath }),
   ];

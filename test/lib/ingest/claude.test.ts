@@ -6,10 +6,20 @@ import { tmpDir } from "../../helpers/tmp";
 import { scan } from "@/lib/ingest/claude";
 import { countUsageEvents, getOffset, upsertSessionTags, withStore } from "@/lib/store";
 import { clearCache } from "@/lib/tags";
+import { clearRepoTagCache } from "@/lib/repo-tags";
 
 let tmp: { dir: string; cleanup: () => void };
 let store: string;
 let root: string;
+
+const NO_REPOS = process.env.BLACKBOX_REPOS;
+
+function writeRepoAliases(dir: string): void {
+  const p = path.join(dir, "repos.yaml");
+  fs.writeFileSync(p, "tag_aliases:\n  billfold: billfold-backend\n");
+  process.env.BLACKBOX_REPOS = p;
+  clearRepoTagCache();
+}
 
 beforeEach(() => {
   tmp = tmpDir("claude-scan");
@@ -20,6 +30,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  process.env.BLACKBOX_REPOS = NO_REPOS;
+  clearRepoTagCache();
   tmp.cleanup();
   clearCache();
 });
@@ -53,6 +65,7 @@ const crewCwd = path.join(os.homedir(), ".skeleton-crew/worktrees/billfold/bf1v2
 
 describe("claude scanner", () => {
   it("ingests billable assistant messages with pipeline attribution + tags", () => {
+    writeRepoAliases(tmp.dir);
     writeJsonl("p/t.jsonl", [
       assistantMsg(crewCwd, "m1", "r1", "claude-opus-4-8", {
         input_tokens: 100,

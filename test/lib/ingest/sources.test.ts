@@ -7,22 +7,28 @@ import * as sessionTags from "@/lib/ingest/session-tags";
 import { classify } from "@/lib/ingest/attribution";
 import { countUsageEvents, getSessionTags, withStore } from "@/lib/store";
 import { clearCache } from "@/lib/tags";
+import { clearRepoTagCache } from "@/lib/repo-tags";
 import { retag } from "@/lib/retag";
 
 let tmp: { dir: string; cleanup: () => void };
 let store: string;
 
+const NO_REPOS = process.env.BLACKBOX_REPOS;
+const NO_RULES = process.env.BLACKBOX_RULES;
+
 beforeEach(() => {
   tmp = tmpDir("sources");
   store = path.join(tmp.dir, "store.db");
   clearCache();
-  delete process.env.BLACKBOX_RULES;
+  process.env.BLACKBOX_RULES = NO_RULES;
 });
 
 afterEach(() => {
+  process.env.BLACKBOX_REPOS = NO_REPOS;
+  clearRepoTagCache();
   tmp.cleanup();
   clearCache();
-  delete process.env.BLACKBOX_RULES;
+  process.env.BLACKBOX_RULES = NO_RULES;
 });
 
 describe("attribution", () => {
@@ -135,6 +141,10 @@ describe("session-tags scanner", () => {
 
 describe("retag", () => {
   it("re-resolves cwd rows, keeps NULL-cwd rows, rebuilds work-unit tags", () => {
+    const reposP = path.join(tmp.dir, "repos.yaml");
+    fs.writeFileSync(reposP, "tag_aliases:\n  billfold: billfold-backend\n");
+    process.env.BLACKBOX_REPOS = reposP;
+    clearRepoTagCache();
     withStore((db) => {
       db.prepare(
         `INSERT INTO usage_events (source, session_id, cwd, model, dedup_key) VALUES

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import yaml from "js-yaml";
+import { pointsSection } from "./config";
 
 /**
  * Deterministic, layered story-point resolver.
@@ -94,9 +95,23 @@ export function clearPointsCache(): void {
   warned = false;
 }
 
-/** Active config: `points.yaml` when present and valid, else the defaults. */
+/**
+ * Active config. Precedence: BLACKBOX_POINTS file > config.yaml `points:`
+ * section > legacy points.yaml > shipped defaults. Note `tune --write` emits
+ * points.yaml — a hand-written `points:` section in config.yaml shadows it.
+ */
 export function pointsConfig(): PointsConfig {
   const p = pointsConfigPath();
+  const envSet = process.env.BLACKBOX_POINTS !== undefined;
+  if (!envSet) {
+    const inline = pointsSection();
+    if (inline !== null) {
+      const cfg = normalizeConfig(inline);
+      if (cfg !== null) return cfg;
+      warnOnce("config.yaml points: section is invalid or non-monotonic — using defaults");
+      return DEFAULT_POINTS_CONFIG;
+    }
+  }
   let mtimeMs: number;
   try {
     mtimeMs = fs.statSync(p).mtimeMs;

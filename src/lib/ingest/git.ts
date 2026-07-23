@@ -2,9 +2,9 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import yaml from "js-yaml";
 import type Database from "better-sqlite3";
 import { getOffset, putOffset, setWorkUnitRework, upsertWorkUnit, withStore } from "../store";
+import { crew, legacyReposSection, realOrSelf, reposSection, type ReposSection } from "../config";
 import { estimated, explicit, type DiffStats } from "../points";
 import { canonicalRepoTag, primaryRepoRoot } from "../repo-tags";
 import { loadCrewMerges, modeTagFor, type CrewMerge } from "./crew-merges";
@@ -26,16 +26,16 @@ import { stampScan, type ScanSummary } from "./util";
  * scanned — shared trunk commits dedup by SHA via the ref key.
  *
  * Repo discovery: distinct usage_events cwds → git toplevels, minus tmp
- * paths; `~/.blackbox/repos.yaml` pins the full estate:
+ * paths; the `repos:` config section (config.yaml, legacy repos.yaml) pins
+ * the full estate:
  *
  *     include: [~/Projects/extra-repo]
  *     exclude: [~/Projects/noisy-repo]
  *     since: "2026-03-01"                # backfill floor
- *     authors: [kaleb]                   # author-email substring filter
- *     names:                             # display name per path (basename
- *       ~/xCodeProjects/billFold: billfold-ios   # collisions: two dirs named
- *       ~/StudioProjects/OBD2: obd2-android      # billFold/OBD2 are different
- *       ~/xCodeProjects/OBD2: tracqi-ios         # repos)
+ *     authors: [me@example.com]          # author-email substring filter
+ *     names:                             # display name per path — needed when
+ *       ~/work/app: app-backend          # two dirs share a basename or the
+ *       ~/mobile/app: app-ios            # dir name isn't the product name
  *
  * Work unit: source "git", ref "<repoName>@<sha12>" (UNIQUE upsert ⇒
  * idempotent), project = repoName, tags [repoName]. Cursor per repo = last
@@ -61,13 +61,6 @@ export interface GitOpts {
   full?: boolean;
 }
 
-interface ReposConfig {
-  include: string[];
-  exclude: string[];
-  since: string | null;
-  authors: string[];
-  names: Map<string, string>;
-}
 
 export function scan(opts: GitOpts = {}): ScanSummary {
   const config = loadReposConfig(opts.reposConfigPath);
@@ -107,56 +100,11 @@ function fetchOrigin(repo: string): void {
 // Repo discovery
 // -------------------------------------------------------------------
 
-function loadReposConfig(configPath?: string): ReposConfig {
-  const p =
-    configPath ??
-    process.env.BLACKBOX_REPOS ??
-    path.join(os.homedir(), ".blackbox", "repos.yaml");
-  const empty: ReposConfig = {
-    include: [],
-    exclude: [],
-    since: null,
-    authors: [],
-    names: new Map(),
-  };
-  let doc: unknown;
-  try {
-    doc = yaml.load(fs.readFileSync(p, "utf8"));
-  } catch {
-    return empty;
-  }
-  if (typeof doc !== "object" || doc === null) return empty;
-  const d = doc as Record<string, unknown>;
-  const list = (v: unknown): string[] =>
-    Array.isArray(v) ? v.map((x) => expandHome(String(x))) : [];
-  const names = new Map<string, string>();
-  if (typeof d.names === "object" && d.names !== null && !Array.isArray(d.names)) {
-    for (const [k, v] of Object.entries(d.names as Record<string, unknown>)) {
-      names.set(realOrSelf(expandHome(k)), String(v));
-    }
-  }
-  return {
-    include: list(d.include),
-    exclude: list(d.exclude),
-    since: typeof d.since === "string" ? d.since : null,
-    authors: Array.isArray(d.authors) ? d.authors.map(String) : [],
-    names,
-  };
+function loadReposConfig(configPath?: string): ReposSection {
+  return configPath !== undefined ? legacyReposSection(configPath) : reposSection();
 }
 
-function expandHome(p: string): string {
-  return p.startsWith("~/") ? path.join(os.homedir(), p.slice(2)) : p;
-}
-
-function realOrSelf(p: string): string {
-  try {
-    return fs.realpathSync(p);
-  } catch {
-    return p;
-  }
-}
-
-export function discoverRepos(db: Database.Database, config: ReposConfig): string[] {
+export function discoverRepos(db: Database.Database, config: ReposSection): string[] {
   const home = os.homedir();
   const cwds = (
     db.prepare("SELECT DISTINCT cwd FROM usage_events WHERE cwd IS NOT NULL").all() as {
@@ -168,7 +116,7 @@ export function discoverRepos(db: Database.Database, config: ReposConfig): strin
   for (const cwd of cwds) {
     if (cwd === home) continue;
     if (cwd.startsWith("/tmp") || cwd.startsWith("/private/")) continue;
-    if (cwd.includes("/.skeleton-crew/worktrees/")) continue; // crew workspaces
+    if (cwd.includes(crew().worktreeFragment)) continue; // pipeline workspaces
     if (!fs.existsSync(cwd)) continue;
     // Worktree-aware: a cwd inside a linked worktree resolves to the PRIMARY
     // repo root, so worktrees never mint their own repo identity.

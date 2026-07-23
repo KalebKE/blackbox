@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import yaml from "js-yaml";
 import { config } from "./db";
+import { crew, tagRules } from "./config";
 import { aliasRepoId, repoTagForCwd } from "./repo-tags";
 import { crewWiRepoId } from "./ingest/crew-merges";
 
@@ -11,10 +12,11 @@ import { crewWiRepoId } from "./ingest/crew-merges";
  *  1. explicit session tags — a `session_tags` registration for the event's
  *     (source, session_id), passed in by the caller (which holds the store
  *     connection).
- *  2. rules file — `~/.blackbox/rules.yaml`: ordered list of
- *     `{match: {...}, tags: [...]}`; first rule whose conditions ALL hold wins.
- *     Match keys: cwd_glob + model (shell globs), source + project (exact).
- *  3. shipped defaults — crew worktree cwd → ["skeleton-crew"], oversight dirs
+ *  2. rules — config.yaml `tags.rules:` (legacy `~/.blackbox/rules.yaml`):
+ *     ordered list of `{match: {...}, tags: [...]}`; first rule whose
+ *     conditions ALL hold wins. Match keys: cwd_glob + model (shell globs),
+ *     source + project (exact).
+ *  3. shipped defaults — pipeline worktree cwd → ["skeleton-crew"], oversight dirs
  *     → ["oversight"], transcript harnesses else → ["interactive"], no-cwd
  *     sources (litellm/push) → [source name].
  *
@@ -48,8 +50,13 @@ export function clearCache(): void {
   warned = false;
 }
 
-/** Parsed, ordered rules; cached on file mtime. Missing file → defaults only. */
+/**
+ * Parsed, ordered rules. config.yaml `tags:` section wins wholesale; else the
+ * legacy rules.yaml (cached on file mtime). Missing both → defaults only.
+ */
 export function rules(): TagRule[] {
+  const fromConfig = tagRules();
+  if (fromConfig !== null) return fromConfig;
   const path = rulesPath();
   let mtimeMs: number;
   try {
@@ -124,8 +131,9 @@ export function defaultTags(facts: TagFacts): string[] {
   // OBD2/ interleave backend+ios WIs), so resolve in order: (1) events.db
   // WI→repo_id (source of truth), (2) live git primary root (existing
   // worktrees), (3) dir-name alias (last resort).
-  if (typeof cwd === "string" && cwd.includes("/.skeleton-crew/worktrees/")) {
-    const rest = cwd.split("/.skeleton-crew/worktrees/").pop() ?? "";
+  const worktreeFragment = crew().worktreeFragment;
+  if (typeof cwd === "string" && cwd.includes(worktreeFragment)) {
+    const rest = cwd.split(worktreeFragment).pop() ?? "";
     const [dir, segment] = rest.split("/");
     const repoId = segment ? crewWiRepoId(segment) : null;
     const tag =
@@ -153,11 +161,7 @@ export function defaultTags(facts: TagFacts): string[] {
 }
 
 function isOversight(cwd: string): boolean {
-  return (
-    cwd.includes("/.skeleton-crew/agents") ||
-    cwd.includes("/.skeleton-crew/admiral") ||
-    cwd.includes("/.skeleton-crew/monitor")
-  );
+  return crew().oversightFragments.some((f) => cwd.includes(f));
 }
 
 function firstMatchingRule(ruleList: TagRule[], facts: TagFacts): string[] | null {
