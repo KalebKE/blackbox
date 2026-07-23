@@ -466,6 +466,7 @@ export function ReasoningHeatmap({ data }: { data: ReasoningByEffort }): JSX.Ele
 
 export function ThinkingScatter({ points }: { points: ThinkingPoint[] }): JSX.Element {
   const measurable = points.filter((p) => !p.redacted);
+  const estimated = points.filter((p) => p.redacted && p.depth_est !== null);
   const w = 1240;
   const h = 420;
   const padL = 74;
@@ -518,9 +519,9 @@ export function ThinkingScatter({ points }: { points: ThinkingPoint[] }): JSX.El
       >
         CHARS / THINKING TURN
       </text>
-      {measurable.length === 0 && (
+      {measurable.length === 0 && estimated.length === 0 && (
         <text x={padL + pw / 2} y={padT + ph / 2} textAnchor="middle" fontSize={12} fill="#5c5c64">
-          no clear-text thinking in window (newer harness versions redact it)
+          no thinking data in window
         </text>
       )}
       {measurable.map((p, i) => {
@@ -540,6 +541,35 @@ export function ThinkingScatter({ points }: { points: ThinkingPoint[] }): JSX.El
               fill="#c9c9d0"
             >
               {p.model.replace(/^claude-/, "")}
+            </text>
+          </g>
+        );
+      })}
+      {estimated.map((p, i) => {
+        const ratioPct = p.ratio * 100;
+        const x = sx(ratioPct);
+        const y = sy(Math.min(p.depth_est!, yMax));
+        const col = p.depth_est! >= 2000 ? "#34d399" : p.depth_est! < 600 ? "#f87171" : "#f59e0b";
+        const flip = ratioPct > xMax - (xMax - xMin) * 0.15;
+        return (
+          <g key={`e${i}`}>
+            <circle
+              cx={x}
+              cy={y}
+              r={5}
+              fill="none"
+              stroke={col}
+              strokeWidth={2}
+              strokeDasharray="2 2"
+            />
+            <text
+              x={x + (flip ? -9 : 9)}
+              y={y + 4}
+              textAnchor={flip ? "end" : "start"}
+              fontSize={14}
+              fill="#8a8a92"
+            >
+              {p.model.replace(/^claude-/, "")} (est)
             </text>
           </g>
         );

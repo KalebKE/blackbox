@@ -114,6 +114,13 @@ export interface ThinkingPoint {
   depth: number;
   /** True when the model thinks but its text is redacted — depth unmeasurable. */
   redacted: boolean;
+  /**
+   * Token-differential depth ESTIMATE for redacted models (chars-equivalent):
+   * (avg output tokens on thinking turns − avg on plain turns) × ~3.7
+   * chars/token. Confounded upward (complex turns have thinking AND longer
+   * answers) — an order-of-magnitude signal, never ground truth.
+   */
+  depth_est: number | null;
   n: number;
 }
 
@@ -136,21 +143,36 @@ export function thinkingPoints(window: DisciplineWindow = "all", dbPath?: string
       .prepare(
         `SELECT model, COUNT(*) AS n,
                 COALESCE(SUM(thinking_turns), 0) AS turns,
-                COALESCE(SUM(thinking_chars), 0) AS chars
+                COALESCE(SUM(thinking_chars), 0) AS chars,
+                AVG(CASE WHEN thinking_turns = 1 THEN output_tokens END) AS think_out,
+                AVG(CASE WHEN thinking_turns = 0 THEN output_tokens END) AS plain_out
          FROM usage_events
          ${where}
          GROUP BY model`,
       )
-      .all(...binds) as { model: string; n: number; turns: number; chars: number }[];
+      .all(...binds) as {
+      model: string;
+      n: number;
+      turns: number;
+      chars: number;
+      think_out: number | null;
+      plain_out: number | null;
+    }[];
 
+    const CHARS_PER_TOKEN = 3.7;
     return rows
-      .map((r) => ({
-        model: r.model,
-        ratio: r.n > 0 ? r.turns / r.n : 0,
-        depth: Math.round(r.chars / Math.max(r.turns, 1)),
-        redacted: r.turns > 0 && r.chars === 0,
-        n: r.n,
-      }))
+      .map((r) => {
+        const redacted = r.turns > 0 && r.chars === 0;
+        const delta = (r.think_out ?? 0) - (r.plain_out ?? 0);
+        return {
+          model: r.model,
+          ratio: r.n > 0 ? r.turns / r.n : 0,
+          depth: Math.round(r.chars / Math.max(r.turns, 1)),
+          redacted,
+          depth_est: redacted && delta > 0 ? Math.round(delta * CHARS_PER_TOKEN) : null,
+          n: r.n,
+        };
+      })
       .sort((a, b) => b.n - a.n);
   }, dbPath);
 }

@@ -354,18 +354,22 @@ export default async function EfficiencyPage({
               </span>
             </div>
             <div className="chart-sub">
-              Thinking blocks are transcript truth, not a proxy. Depth is the signal (thresholds
-              from claude-code#42796, r=0.971). Newer harness versions redact thinking text —
-              models listed below the chart report presence only.
+              Solid dots = transcript ground truth (clear-text era). Hollow dashed dots = ESTIMATED
+              depth for redaction-era models, from the output-token differential between thinking
+              and plain turns (~3.7 chars/token) — order-of-magnitude only, biased high because
+              complex turns think more AND answer longer. Thresholds from claude-code#42796.
             </div>
             <ThinkingScatter points={thinking} />
             {thinking.some((p) => p.redacted) && (
               <div className="caption">
-                presence-only (text redacted):{" "}
+                redaction-era (hollow = estimated depth):{" "}
                 {thinking
                   .filter((p) => p.redacted)
-                  .map((p) => `${p.model.replace(/^claude-/, "")} ${(p.ratio * 100).toFixed(0)}%`)
-                  .join(" · ")}
+                  .map(
+                    (p) =>
+                      `${p.model.replace(/^claude-/, "")} ${(p.ratio * 100).toFixed(0)}% · ~${p.depth_est ?? "?"}`,
+                  )
+                  .join("  ·  ")}
               </div>
             )}
           </div>
