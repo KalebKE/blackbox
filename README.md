@@ -1,200 +1,118 @@
 # Blackbox
 
-**The mission's flight recorder.** Skeleton Crew flies the SDLC pipeline;
-Blackbox records what it burned — cost and quality analytics, read-only, over
-Skeleton Crew's event store.
+**The mission's flight recorder.** One dashboard for what a mixed agent fleet
+burns and what it delivers: **tokens per story point**, **$/SP**, and per-model
+**discipline signals** (does a model actually think and research when asked,
+or guess from memory?).
 
-Blackbox is a standalone Phoenix app. The headline page reads blackbox's own
-canonical store (`~/.blackbox/blackbox.db`); the two ported pages read
-skeleton-crew's event store read-only:
-
-- **`/`** — the efficiency dashboard: fleet tokens-per-story-point and $/SP over
-  any source (claude/codex transcripts, skeleton-crew, and anything posted to the
-  push API), with a per-tag breakdown and a tag filter.
-- **`/ledger`** — pipeline cost & efficiency (spend, tokens, tokens-per-story-point,
-  vendor split, model × complexity success matrix, rework rates, RTK savings).
-- **`/vitals`** — pipeline health (behavioral signals, per-node failure rates,
-  stuck work items, PR guardian, decomposition, event-store size).
-
-## Read-only, always
-
-Blackbox is a **pure reader** of Skeleton Crew's SQLite event store at
-`~/.skeleton-crew/events.db` (WAL mode, safe for cross-process reads). It
-**NEVER writes that database** and never emits events. It does not run the
-EventStore / Projector / PubSub machinery — it only reads the projection tables
-Skeleton Crew already maintains. All access to the events.db is funnelled
-through a single read-only boundary, `Blackbox.DB.with_conn/1`
-(`Blackbox.Sqlite.open_readonly/1`).
-
-The one external side effect is the optional `rtk cc-economics` shell-out
-(`Blackbox.RTK`) for Claude cost/savings — it reads `rtk`'s own `history.db`
-read-only and degrades gracefully (typed state + empty result) when `rtk` is
-absent.
+Next.js 16 / TypeScript / better-sqlite3. Single page at
+**http://localhost:4002** (4000 = litellm proxy, 4001 = skeleton-crew — never
+touched). The previous Elixir/Phoenix implementation lives on the
+`elixir-reference` branch; the canonical store schema is byte-compatible, so
+the data carried over with zero migration.
 
 ## Running
 
 ```bash
-mix setup          # deps.get (no asset pipeline — static CSS/JS is checked in)
-mix phx.server     # http://localhost:4002
+npm install
+npm run dev        # http://localhost:4002
 ```
 
-Port **4002** (4000 = litellm proxy, 4001 = skeleton-crew — never touched).
-
-## Configuration
-
-| Key | Default | Purpose |
-|-----|---------|---------|
-| `config :blackbox, :events_db_path` | `~/.skeleton-crew/events.db` | The Skeleton Crew event store to read. Overridden per-test to a tmp fixture DB. |
-| `config :blackbox, :store_db_path` | `~/.blackbox/blackbox.db` | Blackbox's OWN canonical store — the only DB it writes. |
-| `config :blackbox, :rules_path` | `~/.blackbox/rules.yaml` | Tag resolution rules (ordered list). Missing = shipped defaults. |
-| `config :blackbox, :session_tags_path` | `~/.blackbox/session-tags.jsonl` | JSONL file drop the `blackbox-tag` hook appends to. |
-| `config :blackbox, :litellm_log_path` | `~/.omega/blackbox-usage.jsonl` | litellm proxy spend log (see below). |
-| `config :blackbox, :skip_cost_sync` | `false` (`true` in test) | Skip the `rtk` shell-out. |
-| `config :blackbox, :rtk_path` | `/opt/homebrew/bin/rtk` | `rtk` binary location. |
-| `config :blackbox, :rtk_history_db` | `~/Library/Application Support/rtk/history.db` | RTK savings source. |
-
-## Tests
+Data refreshes on page load when the last scan is older than 2 minutes —
+scans are offset-tracked and incremental, so there is no background daemon.
+First-time (or after schema changes):
 
 ```bash
-mix test
+npm run backfill          # incremental
+npm run backfill -- --full  # full restamp pass (dedup-idempotent)
 ```
 
-Tests never touch the real events.db. Each test seeds a per-test tmp SQLite
-fixture (`Blackbox.FixtureDB`) with direct SQL against the exact projection
-tables the queries read, and points `:events_db_path` at it for the duration of
-the test.
+## Databases
+
+| DB | Access | Purpose |
+|----|--------|---------|
+| `~/.blackbox/blackbox.db` | read/write | Blackbox's OWN canonical store — the only db it writes. usage_events (immutable facts incl. cwd + v3 telemetry), work_units (story points), tag join tables, session_behavior, model_rates, ingest_offsets. |
+| `~/.skeleton-crew/events.db` | **read-only** | Crew event store (WAL). Work units, outcome anchors, the model×complexity matrix. |
+
+## Sources
+
+| Source | What it reads | Telemetry captured |
+|--------|--------------|--------------------|
+| `claude` | `~/.claude/projects/**/*.jsonl` | tokens, thinking presence/depth¹, edits-without-read, cwd attribution |
+| `codex` | `~/.codex/sessions/**/rollout-*.jsonl` | tokens incl. **reasoning tokens**, **requested effort** (turn_context), edits-without-read (approx.) |
+| `skeleton-crew` | events.db (RO) | merged WIs → pointed work units (explicit → effort label → diff-size) |
+| `litellm` | `~/.omega/blackbox-usage.jsonl` | proxy-side spend log (any model routed through the proxy); litellm's cost wins over rate tables |
+| push API | `POST /api/v1/{usage,work,tags}` | anything else — lmstudio, gastown, future pipelines |
+
+¹ Newer harness versions redact thinking text (signature only) — presence
+still counts; depth is only measurable for clear-text-era transcripts. The
+dashboard's coverage matrix states exactly which signal each source can
+report.
 
 ## Tagging
 
-Blackbox groups spend by **tags**, not a fixed lane enum. Tags are a
-user-controlled vocabulary; the raw usage facts stay immutable so tags are always
-re-derivable.
+Spend groups by user-controlled **tags**, not a fixed lane enum. Raw facts are
+immutable, so tags are always re-derivable (`npm run retag`). Precedence:
 
-### Facts vs derived tags
-
-Each `usage_events` row stores immutable facts — `ts, source, session_id, cwd,
-model, project, tokens…`. Tags live in a separate `usage_event_tags` join table
-and are **derived** at ingest. Because the facts never change, editing the
-vocabulary and re-running `mix blackbox.retag` re-tags everything without
-re-reading a single transcript.
-
-### Precedence
-
-For each event, tags resolve in this order (first hit wins):
-
-1. **Explicit session tags** — a registration for the event's `(source,
-   session_id)` (via the hook script or `POST /api/v1/tags`).
-2. **Rules file** — the first matching rule in `~/.blackbox/rules.yaml`.
-3. **Shipped defaults** — the historical lane attribution: crew worktree `cwd` →
-   `[skeleton-crew]`, oversight dirs → `[oversight]`, everything else →
-   `[interactive]`.
-
-### `rules.yaml`
-
-Path from `config :blackbox, :rules_path` (default `~/.blackbox/rules.yaml`). An
-ordered list; the first rule whose match conditions **all** hold wins. Match
-keys: `cwd_glob` and `model` (shell globs — `*`/`?`), `source` and `project`
-(exact). A missing file means "defaults only"; an unparseable file logs one
-warning and falls back to defaults. Parsed rules are cached and re-read on mtime
-change.
-
-```yaml
-- match: {cwd_glob: "*/.skeleton-crew/worktrees/*"}
-  tags: [skeleton-crew]
-- match: {model: "gemini-*"}
-  tags: [lmstudio]
-- match: {source: codex, project: billFold}
-  tags: [interactive, billfold]
-```
-
-### The `blackbox-tag` hook (ship-only — not installed)
-
-`priv/scripts/blackbox-tag` appends a JSON line to
-`$BLACKBOX_DIR/session-tags.jsonl` (default `~/.blackbox`). It is a pure file drop
-— no running server required — that the session-tags scanner ingests into
-`session_tags`. Tags are restricted to `[a-zA-Z0-9._-]`.
-
-```sh
-blackbox-tag --source claude --session "$CLAUDE_SESSION_ID" skeleton-crew billfold
-```
-
-**This hook is NOT installed by default** — blackbox never touches
-`~/.claude/settings.json` or any other tool's config. To wire it up yourself:
-
-- **Claude Code** — add a `SessionStart` hook to `~/.claude/settings.json`:
-  ```json
-  {
-    "hooks": {
-      "SessionStart": [
-        {"hooks": [{"type": "command",
-          "command": "/path/to/blackbox/priv/scripts/blackbox-tag --source claude --session \"$CLAUDE_SESSION_ID\" interactive"}]}
-      ]
-    }
-  }
-  ```
-- **Codex** — call the same script from your `~/.codex` session-start hook with
-  `--source codex --session "$CODEX_SESSION_ID"`.
-- **skeleton-crew HookGenerator** — emit a session-start step invoking
-  `blackbox-tag --source skeleton-crew --session "$WORK_ITEM_ID" <tags>`.
-
-### `mix blackbox.retag`
-
-Re-derives all tag tables from stored facts + the current `session_tags` and
-`rules.yaml`. Events with NULL `cwd` (pre-v2 rows) keep their migration-derived
-tags unless a session-tags row matches. Idempotent; the raw tables are untouched.
-
-```bash
-mix blackbox.retag
-```
-
-## litellm proxy source
-
-Any model routed through a litellm proxy — cloud or local (ollama, LM Studio's
-OpenAI-compatible server, llama.cpp) — is captured proxy-side, not per-vendor.
-The proxy half lives outside this repo: `~/.omega/blackbox_logger.py` is a
-litellm `CustomLogger` registered in `~/.omega/litellm-config.yaml`
-(`litellm_settings: callbacks: blackbox_logger.proxy_handler_instance`) that
-appends one JSON line per successful completion to
-`~/.omega/blackbox-usage.jsonl` (model, tokens, litellm's computed `cost_usd`,
-`litellm_call_id`). `Blackbox.Ingest.Litellm` scans that file offset-tracked.
-Proxy events have no cwd/session, so they tag as `litellm` by default — add a
-rules entry (e.g. `match: {model: "gemini-*"}`) to re-vocabulary them; litellm's
-reported cost takes precedence over rate-table pricing.
+1. **Session tags** — `scripts/blackbox-tag --source claude --session $ID tag1 tag2`
+   (pure file drop to `~/.blackbox/session-tags.jsonl`; also `POST /api/v1/tags`).
+   Ship-only: blackbox never touches other tools' configs — wire it into your
+   own SessionStart hook.
+2. **Rules** — `~/.blackbox/rules.yaml`, ordered first-match-wins:
+   ```yaml
+   - match: {cwd_glob: "*/.skeleton-crew/worktrees/*"}
+     tags: [skeleton-crew]
+   - match: {model: "gemini-*"}
+     tags: [lmstudio]
+   ```
+3. **Defaults** — crew worktrees → `skeleton-crew`, oversight dirs →
+   `oversight`, transcripts else → `interactive`, no-cwd sources → source name.
 
 ## Push API (localhost)
 
-The universal integration path — any producer (lmstudio, gastown, a future
-pipeline) posts usage/work/tags as JSON. The endpoint binds localhost by default.
-
 ```bash
-# A usage event (dedup_key idempotent; duplicate → 200 {"status":"duplicate"})
 curl -sS localhost:4002/api/v1/usage -H 'content-type: application/json' -d '{
-  "dedup_key": "lmstudio:2026-07-21:42",
-  "source": "lmstudio", "model": "gemini-2.5-pro",
-  "ts": "2026-07-21T12:00:00Z",
-  "input_tokens": 1200, "output_tokens": 800,
-  "cost_usd_reported": 0.0,
-  "tags": ["lmstudio", "spike"]
+  "dedup_key": "lmstudio:2026-07-22:42", "source": "lmstudio",
+  "model": "qwen3", "input_tokens": 1200, "output_tokens": 800,
+  "reasoning_tokens": 300, "requested_effort": "high",
+  "cost_usd_reported": 0.0, "tags": ["lmstudio", "spike"]
 }'
-
-# A delivered work unit (UNIQUE(source,ref) upsert; points explicit or resolved)
 curl -sS localhost:4002/api/v1/work -H 'content-type: application/json' -d '{
-  "source": "gastown", "ref": "gt-42", "project": "gastown",
-  "title": "ship it", "delivered_at": "2026-07-21T12:00:00Z",
-  "files_changed": 3, "insertions": 120, "deletions": 20,
-  "tags": ["gastown"]
-}'
-
-# Register session tags directly
-curl -sS localhost:4002/api/v1/tags -H 'content-type: application/json' -d '{
-  "source": "claude", "session_id": "sess-9", "tags": ["oncall", "billfold"]
+  "source": "gastown", "ref": "gt-42", "label": "medium", "tags": ["gastown"]
 }'
 ```
 
-Inline `tags` win over resolution. Missing required fields → `422` with per-field
-messages.
+Duplicates are idempotent (`{"status":"duplicate"}`); invalid payloads → 422
+with per-field errors. `GET /api/v1/discipline?window=30` returns the full
+model-discipline structure as JSON.
 
-## Design docs
+## Model discipline signals
 
-- [`docs/LEDGER_REDESIGN_PLAN.md`](docs/LEDGER_REDESIGN_PLAN.md) — the historical
-  design document for the ledger page (carried over from skeleton-crew).
+Hard telemetry only (thresholds documented in `src/lib/discipline.ts`):
+
+1. **Reasoning share × requested effort** (codex) — the refusal detector:
+   asked for xhigh, delivered the same share as low.
+2. **Thinking depth vs turn ratio** (claude) — presence + chars/turn
+   (claude-code#42796 thresholds: ≥2000 healthy, <600 critical).
+3. **Edits without prior read** (both) — 20-read-path window; 6% healthy /
+   34% guessing anchors.
+4. **Outcome anchors** (crew) — review/CI pass + rework; the calibration
+   target for everything above.
+
+## Tests & verification
+
+```bash
+npm test            # vitest — never touches real dbs (tmp fixtures per test)
+npm run typecheck
+npm run parity -- <elixir-parity.json>   # vs the Elixir reference's output
+```
+
+The TS port was gated on exact parity with the Elixir implementation over the
+real store (fleet + per-tag/source/model totals byte-equal; see
+`scripts/parity.ts`).
+
+## Design
+
+`docs/design/efficiency-handoff.md` + `efficiency-reference.dc.html` — the
+dashboard is a pixel-faithful implementation of that handoff; the SVG chart
+components in `src/components/charts.tsx` are direct ports of its renderers.
