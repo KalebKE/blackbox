@@ -89,7 +89,7 @@ describe("git scanner", () => {
           .all() as { tag: string }[]).map((t) => t.tag),
       store,
     );
-    expect(tags).toEqual(["proj"]);
+    expect(tags.sort()).toEqual(["interactive", "proj"]);
   });
 
   it("branch merges count once (first-parent); rescan adds nothing", () => {
@@ -245,6 +245,29 @@ describe("git scanner", () => {
     const units = workUnits();
     expect(units[0].project).toBe("obd2-android");
     expect(units[0].ref).toMatch(/^obd2-android@/);
+  });
+
+  it("linked worktrees are not discovered as repos (no history duplication)", () => {
+    const repo = makeRepo("primary");
+    commit(repo, "a.ts", 10, "x");
+    const wt = path.join(tmp.dir, "wt-of-primary");
+    sh(repo, ["worktree", "add", "-q", wt, "-b", "wt-branch"]);
+
+    const db = openStore(store);
+    insertUsageEvents(db, [
+      { dedup_key: "w1", cwd: wt, ts: "2026-07-10T00:00:00Z" },
+      { dedup_key: "w2", cwd: repo, ts: "2026-07-10T00:00:00Z" },
+    ]);
+    const found = discoverRepos(db, {
+      include: [],
+      exclude: [],
+      since: null,
+      authors: [],
+      names: new Map(),
+    });
+    db.close();
+
+    expect(found).toEqual([fs.realpathSync(repo)]);
   });
 
   it("empty-diff commits are skipped", () => {

@@ -241,8 +241,10 @@ export function withStore<T>(fn: (db: Database.Database) => T, dbPath?: string):
 
 /**
  * Insert usage events, idempotent on dedup_key. A duplicate is never inserted
- * again, but its v3 telemetry columns ARE restamped on conflict — so a --full
- * rescan backfills history without duplicating rows. Thinking columns merge
+ * again, but its v3 telemetry columns AND the cwd fact ARE restamped on
+ * conflict — so a --full rescan backfills history without duplicating rows
+ * (pre-v2 rows predate the cwd column; repo tags need it). Thinking columns
+ * merge
  * with a NULL-preserving MAX: Claude Code splits one message across multiple
  * transcript lines (same message id + requestId), and a thinking-less
  * continuation line must not clobber the thinking captured from the first.
@@ -268,6 +270,7 @@ export function insertUsageEvents(db: Database.Database, rows: UsageEventRow[]):
        @reasoning_tokens, @cost_usd_reported, @work_ref, @raw_ref, @cwd,
        @thinking_chars, @thinking_turns, @requested_effort, @dedup_key)
     ON CONFLICT(dedup_key) DO UPDATE SET
+      cwd = COALESCE(excluded.cwd, cwd),
       thinking_chars = CASE
         WHEN excluded.thinking_chars IS NULL AND thinking_chars IS NULL THEN NULL
         ELSE MAX(COALESCE(excluded.thinking_chars, 0), COALESCE(thinking_chars, 0))

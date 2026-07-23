@@ -221,6 +221,19 @@ describe("insertUsageEvents", () => {
     }, dbPath);
   });
 
+  it("restamps cwd onto pre-v2 rows on conflict (repo tags need the fact)", () => {
+    withStore((db) => {
+      insertUsageEvents(db, [baseRow("dk5", { cwd: null })]);
+      insertUsageEvents(db, [baseRow("dk5", { cwd: "/Users/k/Projects/foo" })]);
+      insertUsageEvents(db, [baseRow("dk5", { cwd: null })]); // never clobbers back
+      const row = db.prepare("SELECT cwd FROM usage_events WHERE dedup_key='dk5'").get() as {
+        cwd: string;
+      };
+      expect(row.cwd).toBe("/Users/k/Projects/foo");
+      expect(countUsageEvents(db)).toBe(1);
+    }, dbPath);
+  });
+
   it("dedup no-op does not re-tag (retag is the deliberate path)", () => {
     withStore((db) => {
       insertUsageEvents(db, [baseRow("dk4", { tags: ["a"] })]);

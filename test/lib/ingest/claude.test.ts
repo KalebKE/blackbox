@@ -86,10 +86,10 @@ describe("claude scanner", () => {
         cwd: crewCwd,
       });
 
-      const tags = (db.prepare("SELECT tag FROM usage_event_tags").all() as { tag: string }[]).map(
+      const tags = (db.prepare("SELECT tag FROM usage_event_tags ORDER BY tag").all() as { tag: string }[]).map(
         (t) => t.tag,
       );
-      expect(tags).toEqual(["skeleton-crew"]);
+      expect(tags).toEqual(["billfold-backend", "skeleton-crew"]);
     }, store);
   });
 

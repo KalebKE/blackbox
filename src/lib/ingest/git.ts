@@ -6,6 +6,8 @@ import yaml from "js-yaml";
 import type Database from "better-sqlite3";
 import { getOffset, putOffset, upsertWorkUnit, withStore } from "../store";
 import { estimated, explicit, type DiffStats } from "../points";
+import { canonicalRepoTag } from "../repo-tags";
+import { loadCrewMerges, modeTagFor, type CrewMerge } from "./crew-merges";
 import { stampScan, type ScanSummary } from "./util";
 
 /**
@@ -54,6 +56,8 @@ export interface GitOpts {
   sinceFloor?: string;
   /** git fetch origin before scanning (backfill only — network). */
   fetch?: boolean;
+  /** events.db override for the crew-merge mode annotation (tests). */
+  eventsDbPath?: string;
   full?: boolean;
 }
 
@@ -72,13 +76,14 @@ export function scan(opts: GitOpts = {}): ScanSummary {
     const repos = opts.repos ?? discoverRepos(db, config);
     const floor =
       opts.sinceFloor ?? config.since ?? minUsageTs(db) ?? isoDaysAgo(90);
+    const crewMerges = loadCrewMerges(opts.eventsDbPath);
 
     let count = 0;
     const perRepo: Record<string, number> = {};
     for (const repo of repos) {
       if (opts.fetch) fetchOrigin(repo);
       const name = config.names.get(realOrSelf(repo)) ?? path.basename(repo);
-      const n = scanRepo(db, repo, name, floor, config.authors, opts.full ?? false);
+      const n = scanRepo(db, repo, name, floor, config.authors, opts.full ?? false, crewMerges);
       perRepo[name] = n;
       count += n;
     }
@@ -163,9 +168,10 @@ export function discoverRepos(db: Database.Database, config: ReposConfig): strin
   for (const cwd of cwds) {
     if (cwd === home) continue;
     if (cwd.startsWith("/tmp") || cwd.startsWith("/private/")) continue;
+    if (cwd.includes("/.skeleton-crew/worktrees/")) continue; // crew workspaces
     if (!fs.existsSync(cwd)) continue;
     const top = gitToplevel(cwd);
-    if (top && top !== home) roots.add(realOrSelf(top));
+    if (top && top !== home && !isLinkedWorktree(top)) roots.add(realOrSelf(top));
   }
 
   const exclude = new Set(config.exclude.map(realOrSelf));
@@ -174,6 +180,21 @@ export function discoverRepos(db: Database.Database, config: ReposConfig): strin
   const out = [...roots].filter((r) => !exclude.has(r));
   for (const inc of include) if (!out.includes(inc)) out.push(inc);
   return out.sort();
+}
+
+// A linked worktree's toplevel is itself, but it shares the primary repo's
+// history — scanning it would duplicate every commit under a new ref
+// namespace. Linked worktrees have a git-dir under the primary's
+// .git/worktrees/, i.e. git-dir != git-common-dir.
+function isLinkedWorktree(top: string): boolean {
+  try {
+    const gitDir = git(top, ["rev-parse", "--absolute-git-dir"]).trim();
+    const commonDir = git(top, ["rev-parse", "--git-common-dir"]).trim();
+    const absCommon = path.isAbsolute(commonDir) ? commonDir : path.join(top, commonDir);
+    return realOrSelf(gitDir) !== realOrSelf(absCommon);
+  } catch {
+    return false;
+  }
 }
 
 function gitToplevel(dir: string): string | null {
@@ -277,6 +298,7 @@ function scanRepo(
   floor: string,
   authors: string[],
   full: boolean,
+  crewMerges: CrewMerge[],
 ): number {
   const branch = defaultBranch(repo);
   if (branch === null) return 0;
@@ -322,6 +344,8 @@ function scanRepo(
 
     const ref = `${repoName}@${c.sha.slice(0, 12)}`;
     const isNew = exists.get(SOURCE, ref) === undefined;
+    const deliveredAt = new Date(c.date).toISOString();
+    const repoTag = canonicalRepoTag(repoName);
 
     upsertWorkUnit(db, {
       source: SOURCE,
@@ -330,9 +354,11 @@ function scanRepo(
       title: c.message.split("\n")[0].slice(0, 200),
       points: resolved.points,
       points_method: resolved.method,
-      delivered_at: new Date(c.date).toISOString(),
+      delivered_at: deliveredAt,
       diff_stats_json: c.diff ? JSON.stringify(c.diff) : null,
-      tags: [repoName],
+      // Two-sided buckets: the repo's canonical tag + the mode that
+      // delivered it (crew merge within ±30 min of a crew merged event).
+      tags: [repoTag, modeTagFor(crewMerges, repoTag, deliveredAt)],
     });
     if (isNew) count += 1;
   }

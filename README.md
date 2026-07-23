@@ -72,8 +72,12 @@ immutable, so tags are always re-derivable (`npm run retag`). Precedence:
    - match: {model: "gemini-*"}
      tags: [lmstudio]
    ```
-3. **Defaults** — crew worktrees → `skeleton-crew`, oversight dirs →
-   `oversight`, transcripts else → `interactive`, no-cwd sources → source name.
+3. **Defaults** — every tag is a TWO-SIDED bucket (mode + repo, one lowercase
+   vocabulary shared with work units): crew worktrees → `[skeleton-crew,
+   <repo>]`, interactive sessions inside a repo → `[interactive, <repo>]`,
+   oversight dirs → `[oversight]`, no-cwd sources → source name. Git work
+   units carry `[<repo>, interactive|skeleton-crew]` (mode via crew-merge
+   proximity), so per-tag tokens/SP and $/SP are meaningful.
 
 ## Push API (localhost)
 

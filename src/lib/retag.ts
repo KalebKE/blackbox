@@ -1,14 +1,17 @@
 import { getSessionTags, insertEventTags, withStore } from "./store";
 import { resolve as resolveTags } from "./tags";
+import { canonicalRepoTag } from "./repo-tags";
+import { loadCrewMerges, modeTagFor } from "./ingest/crew-merges";
 
 /**
  * Re-derive the tag tables from immutable raw facts + the current vocabulary
  * (session_tags + rules file). Raw usage_events / work_units are never
  * touched. Per event: a session_tags match wins; else a present cwd
  * re-resolves via rules/defaults; else (NULL cwd, pre-v2 rows) the existing
- * migration-derived tags are KEPT. Work-unit tags rebuild from source (the
- * shipped default) — explicit push-API work tags are not re-derivable facts,
- * so a retag resets them (re-post to restore).
+ * migration-derived tags are KEPT. Work-unit tags re-derive per source: git
+ * units get [canonical repo tag, mode tag] (mode via crew-merge proximity);
+ * other sources get their source name. Explicit push-API work tags are not
+ * re-derivable facts, so a retag resets them (re-post to restore).
  */
 
 export interface RetagResult {
@@ -58,12 +61,23 @@ export function retag(storePath?: string): RetagResult {
 
     db.exec("DELETE FROM work_unit_tags");
     const wus = db
-      .prepare("SELECT id, source FROM work_units WHERE source IS NOT NULL")
-      .all() as { id: number; source: string }[];
+      .prepare(
+        "SELECT id, source, project, delivered_at AS at FROM work_units WHERE source IS NOT NULL",
+      )
+      .all() as { id: number; source: string; project: string | null; at: string | null }[];
     const ins = db.prepare(
       "INSERT OR IGNORE INTO work_unit_tags (work_unit_id, tag) VALUES (?,?)",
     );
-    for (const w of wus) ins.run(w.id, w.source);
+    const crewMerges = loadCrewMerges();
+    for (const w of wus) {
+      if (w.source === "git" && w.project) {
+        const repoTag = canonicalRepoTag(w.project);
+        ins.run(w.id, repoTag);
+        ins.run(w.id, modeTagFor(crewMerges, repoTag, w.at ?? ""));
+      } else {
+        ins.run(w.id, w.source);
+      }
+    }
 
     return { events_reresolved: reresolved, events_kept: kept, work_units_retagged: wus.length };
   }, storePath);

@@ -133,13 +133,15 @@ export default async function EfficiencyPage({
               <th>Tokens</th>
               <th>Cost</th>
               <th>SP</th>
+              <th>Tokens/SP</th>
+              <th>$/SP</th>
               <th>Cache Hit</th>
             </tr>
           </thead>
           <tbody>
             {tags.length === 0 && (
               <tr className="muted-row">
-                <td colSpan={5}>no data in window</td>
+                <td colSpan={7}>no data in window</td>
               </tr>
             )}
             {tags.map((t) => (
@@ -148,6 +150,8 @@ export default async function EfficiencyPage({
                 <td>{fmtTokens(t.tokens)}</td>
                 <td>{fmtMoney(t.cost_usd)}</td>
                 <td>{Math.round(t.sp)}</td>
+                <td>{t.sp > 0 && t.tokens > 0 ? fmtTokens(t.tokens / t.sp) : "—"}</td>
+                <td>{t.sp > 0 && t.cost_usd > 0 ? fmtMoney(t.cost_usd / t.sp) : "—"}</td>
                 <td className={t.cache_hit_ratio > 0 ? "cache-hit" : "cache-zero"}>
                   {fmtPct(t.cache_hit_ratio)}
                 </td>
@@ -156,8 +160,9 @@ export default async function EfficiencyPage({
           </tbody>
         </table>
         <div className="caption">
-          Tags are multi-valued — an event counts under each of its tags, so this column can sum past
-          the fleet total. Breakdowns are fleet-wide; the tag filter above scopes the KPIs and trend.
+          Every tag is a two-sided bucket: mode tags (interactive / skeleton-crew / oversight) and
+          repo tags each sum whatever usage AND deliveries carry them. Buckets overlap by design —
+          compare buckets, don&apos;t sum the column. The tag filter above scopes the KPIs and trend.
         </div>
         <div className="chart-grid">
           <div className="chart-card">

@@ -152,9 +152,10 @@ describe("retag", () => {
 
     withStore((db) => {
       const tags = db
-        .prepare("SELECT event_id, tag FROM usage_event_tags ORDER BY event_id")
+        .prepare("SELECT event_id, tag FROM usage_event_tags ORDER BY event_id, tag")
         .all() as { event_id: number; tag: string }[];
       expect(tags).toEqual([
+        { event_id: 1, tag: "billfold-backend" },
         { event_id: 1, tag: "skeleton-crew" },
         { event_id: 2, tag: "migrated" },
       ]);

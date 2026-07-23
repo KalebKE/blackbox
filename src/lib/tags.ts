@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import yaml from "js-yaml";
 import { config } from "./db";
+import { aliasRepoId, repoTagForCwd } from "./repo-tags";
 
 /**
  * Resolve the tag set for a usage event / work unit from raw facts.
@@ -110,12 +111,22 @@ export function resolve(facts: TagFacts, sessionTags?: string[] | null): string[
   return matched ?? defaultTags(facts);
 }
 
-/** Shipped-default tags (the historical lane attribution). */
+/**
+ * Shipped-default tags: MODE + REPO, so every tag is a two-sided bucket
+ * (usage and delivered SP share one lowercase vocabulary).
+ */
 export function defaultTags(facts: TagFacts): string[] {
   const cwd = facts.cwd;
+
+  // Crew worktree: .../worktrees/{repo_id}/{wi}-{node} → pipeline mode +
+  // the repo's canonical tag (crew repo_ids alias-mapped, e.g. billfold →
+  // billfold-backend).
   if (typeof cwd === "string" && cwd.includes("/.skeleton-crew/worktrees/")) {
-    return ["skeleton-crew"];
+    const rest = cwd.split("/.skeleton-crew/worktrees/").pop() ?? "";
+    const repoId = rest.split("/")[0];
+    return repoId ? ["skeleton-crew", aliasRepoId(repoId)] : ["skeleton-crew"];
   }
+
   if (typeof cwd === "string" && isOversight(cwd)) return ["oversight"];
 
   // Transcript harnesses outside crew dirs are the operator's own sessions.
@@ -128,7 +139,9 @@ export function defaultTags(facts: TagFacts): string[] {
   ) {
     return [source];
   }
-  return ["interactive"];
+
+  const repoTag = repoTagForCwd(cwd);
+  return repoTag ? ["interactive", repoTag] : ["interactive"];
 }
 
 function isOversight(cwd: string): boolean {
