@@ -196,6 +196,15 @@ every window/tag-scoped query on the page.)
   thresholds — they are semantic, not decorative.
 - **Responsive:** KPI and chart grids use `auto-fit minmax()` and reflow; charts scale
   via SVG `viewBox` + `width:100%`. Tables are full-width.
+- **Chart legibility (important):** because charts are SVG scaled to their container,
+  the health-signal charts must stay wide enough to read. Their grid is
+  `repeat(auto-fit, minmax(900px, 1fr))` — at most 2-up, and 1-up below ~1800px — so
+  each chart renders close to its native ~1240px viewBox width. The tag/model chart
+  pairs use `minmax(420px, 1fr)`. When reimplementing with a real charting library,
+  set a comparable min-width / max 2-column rule; don't let these charts drop below
+  ~600px wide or the labels become illegible. In-chart font sizes were raised for the
+  same reason (heatmap cells 17px, labels 15px, axis/point labels 13–14px within the
+  1240 viewBox).
 - No loading/error/empty states are designed yet except the matrix's "not yet
   tune-ready" banner and the greyed low-sample cells — carry both concepts through.
 

@@ -385,7 +385,7 @@ export function ReasoningHeatmap({ data }: { data: ReasoningByEffort }): JSX.Ele
           x={labelW + ci * colW + colW / 2}
           y={22}
           textAnchor="middle"
-          fontSize={12.5}
+          fontSize={16}
           fontWeight={700}
           fill="#c9c9d0"
         >
@@ -402,7 +402,7 @@ export function ReasoningHeatmap({ data }: { data: ReasoningByEffort }): JSX.Ele
         const cy = y + rowH / 2;
         return (
           <g key={ri}>
-            <text x={0} y={cy + 4} fontSize={12.5} fill="#c9c9d0">
+            <text x={0} y={cy + 4} fontSize={15} fill="#c9c9d0">
               {r.model}
             </text>
             {r.cells.map((cell, ci) => {
@@ -422,9 +422,9 @@ export function ReasoningHeatmap({ data }: { data: ReasoningByEffort }): JSX.Ele
                   />
                   <text
                     x={x + (colW - gap) / 2}
-                    y={cy + 1}
+                    y={cy}
                     textAnchor="middle"
-                    fontSize={13}
+                    fontSize={17}
                     fontWeight={700}
                     fill={st.fg}
                   >
@@ -432,9 +432,9 @@ export function ReasoningHeatmap({ data }: { data: ReasoningByEffort }): JSX.Ele
                   </text>
                   <text
                     x={x + (colW - gap) / 2}
-                    y={cy + 14}
+                    y={cy + 15}
                     textAnchor="middle"
-                    fontSize={9.5}
+                    fontSize={11}
                     fill={empty ? "#4a4a52" : "rgba(255,255,255,0.45)"}
                   >
                     n={cell.n}
@@ -476,32 +476,32 @@ export function ThinkingScatter({ points }: { points: ThinkingPoint[] }): JSX.El
       {[0, 600, 1000, 2000, 3000].map((gy, i) => (
         <g key={i}>
           <line x1={padL} x2={w - padR} y1={sy(gy)} y2={sy(gy)} stroke="#17171b" />
-          <text x={padL - 10} y={sy(gy) + 4} textAnchor="end" fontSize={11} fill="#5c5c64">
+          <text x={padL - 10} y={sy(gy) + 4} textAnchor="end" fontSize={13} fill="#5c5c64">
             {gy}
           </text>
         </g>
       ))}
       <line x1={padL} x2={w - padR} y1={sy(2000)} y2={sy(2000)} stroke="#34d399" strokeDasharray="3 3" opacity={0.5} />
       <line x1={padL} x2={w - padR} y1={sy(600)} y2={sy(600)} stroke="#f87171" strokeDasharray="3 3" opacity={0.5} />
-      <text x={padL + 6} y={sy(2000) - 6} fontSize={10.5} fill="#34d399">
+      <text x={padL + 6} y={sy(2000) - 6} fontSize={13} fill="#34d399">
         healthy ≥ 2000
       </text>
-      <text x={padL + 6} y={sy(600) + 14} fontSize={10.5} fill="#f4bcbc">
+      <text x={padL + 6} y={sy(600) + 14} fontSize={13} fill="#f4bcbc">
         critical &lt; 600
       </text>
       {[0, 25, 50, 75, 100].map((gx, i) => (
-        <text key={i} x={sx(gx)} y={h - 16} textAnchor="middle" fontSize={11} fill="#5c5c64">
+        <text key={i} x={sx(gx)} y={h - 16} textAnchor="middle" fontSize={13} fill="#5c5c64">
           {gx}%
         </text>
       ))}
-      <text x={padL + pw / 2} y={h - 2} textAnchor="middle" fontSize={10.5} fill="#66666e">
+      <text x={padL + pw / 2} y={h - 2} textAnchor="middle" fontSize={13} fill="#66666e">
         THINKING-TURN RATIO
       </text>
       <text
         x={18}
         y={padT + ph / 2}
         textAnchor="middle"
-        fontSize={10.5}
+        fontSize={13}
         fill="#66666e"
         transform={`rotate(-90 18 ${padT + ph / 2})`}
       >
@@ -525,7 +525,7 @@ export function ThinkingScatter({ points }: { points: ThinkingPoint[] }): JSX.El
               x={x + (flip ? -9 : 9)}
               y={y + 4}
               textAnchor={flip ? "end" : "start"}
-              fontSize={11}
+              fontSize={14}
               fill="#c9c9d0"
             >
               {p.model.replace(/^claude-/, "")}
@@ -575,7 +575,7 @@ export function EditsChart({
             strokeWidth={1}
             opacity={0.6}
           />
-          <text x={sxv(b.v)} y={padT + rows.length * rowH + 15} textAnchor="middle" fontSize={10.5} fill={b.c}>
+          <text x={sxv(b.v)} y={padT + rows.length * rowH + 15} textAnchor="middle" fontSize={13} fill={b.c}>
             {b.t}
           </text>
         </g>
@@ -590,7 +590,7 @@ export function EditsChart({
         const col = r.v < 10 ? "#34d399" : r.v <= 25 ? "#f59e0b" : "#f87171";
         return (
           <g key={i}>
-            <text x={0} y={cy + 4} fontSize={12.5} fill="#c9c9d0">
+            <text x={0} y={cy + 4} fontSize={15} fill="#c9c9d0">
               {r.label}
             </text>
             <rect x={x0} y={cy - 9} width={bw} height={18} fill="#131317" />
@@ -599,7 +599,7 @@ export function EditsChart({
               x={w}
               y={cy + 4}
               textAnchor="end"
-              fontSize={13}
+              fontSize={15}
               fontWeight={r.highlight ? 700 : 400}
               fill={r.highlight ? "#ededf0" : "#c9c9d0"}
             >
@@ -645,17 +645,17 @@ export function OutcomeChart({
         const ci = r.ci == null ? 0 : Math.round(r.ci * 100);
         return (
           <g key={i}>
-            <text x={0} y={y + rowH / 2 + 4} fontSize={12.5} fill="#c9c9d0">
+            <text x={0} y={y + rowH / 2 + 4} fontSize={15} fill="#c9c9d0">
               {r.label}
             </text>
             <rect x={x0} y={y + 6} width={bw} height={14} fill="#131317" />
             <rect x={x0} y={y + 6} width={sxv(review)} height={14} fill="#34d399" />
-            <text x={x1 + 10} y={y + 17} fontSize={11.5} fill="#8a8a92">
+            <text x={x1 + 10} y={y + 17} fontSize={14} fill="#8a8a92">
               review {r.review == null ? "—" : `${review}%`}
             </text>
             <rect x={x0} y={y + 28} width={bw} height={14} fill="#131317" />
             <rect x={x0} y={y + 28} width={sxv(ci)} height={14} fill="#3b82f6" />
-            <text x={x1 + 10} y={y + 39} fontSize={11.5} fill="#8a8a92">
+            <text x={x1 + 10} y={y + 39} fontSize={14} fill="#8a8a92">
               CI {r.ci == null ? "—" : `${ci}%`} · rework {r.rework}
             </text>
           </g>

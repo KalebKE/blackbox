@@ -131,7 +131,9 @@ svg text { font-family: var(--font-mono), "JetBrains Mono", ui-monospace, monosp
   gap: 16px;
   margin-top: 18px;
 }
-.signal-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(560px, 1fr)); gap: 16px; }
+/* Health-signal charts must stay wide enough to read: at most 2-up, 1-up
+   below ~1800px, so each renders close to its native 1240px viewBox. */
+.signal-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(900px, 1fr)); gap: 16px; }
 .card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
 .card-badge { font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; }
 .legend {
