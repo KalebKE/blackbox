@@ -24,6 +24,8 @@ export interface UnitShares {
   rework_ref: string | null;
   /** Distinct directories touched (structural complexity / dispersion). */
   dirs: number;
+  /** Dominant language of the touched files (stack axis). */
+  lang: string;
   /** model -> fraction of segment tokens (sums to 1 when usage exists). */
   shares: Map<string, number>;
 }
@@ -68,7 +70,12 @@ export function unitModelShares(db: Database.Database, window: QualityWindow): U
   const byRepo = new Map<string, UnitShares[]>();
   const out: UnitShares[] = [];
   for (const { diff, ...u } of units) {
-    const entry: UnitShares = { ...u, dirs: dirsOf(diff), shares: new Map() };
+    const entry: UnitShares = {
+      ...u,
+      dirs: dirsOf(diff),
+      lang: langOf(diff),
+      shares: new Map(),
+    };
     out.push(entry);
     const tag = u.project.toLowerCase();
     const list = byRepo.get(tag) ?? [];
@@ -128,6 +135,51 @@ function dirsOf(diffJson: string | null): number {
   }
 }
 
+const EXT_LANG: Record<string, string> = {
+  ts: "typescript",
+  tsx: "typescript",
+  js: "typescript",
+  mjs: "typescript",
+  kt: "kotlin",
+  kts: "kotlin",
+  swift: "swift",
+  ex: "elixir",
+  exs: "elixir",
+  heex: "elixir",
+  py: "python",
+  md: "docs/config",
+  yaml: "docs/config",
+  yml: "docs/config",
+  json: "docs/config",
+  toml: "docs/config",
+};
+
+// Stack axis: the dominant language among the touched files (by file count).
+function langOf(diffJson: string | null): string {
+  if (diffJson === null) return "other";
+  let files: string[] = [];
+  try {
+    files = (JSON.parse(diffJson) as { files?: string[] }).files ?? [];
+  } catch {
+    return "other";
+  }
+  const counts = new Map<string, number>();
+  for (const f of files) {
+    const ext = f.includes(".") ? f.slice(f.lastIndexOf(".") + 1).toLowerCase() : "";
+    const lang = EXT_LANG[ext] ?? "other";
+    counts.set(lang, (counts.get(lang) ?? 0) + 1);
+  }
+  let best = "other";
+  let bn = 0;
+  for (const [lang, n] of counts) {
+    if (n > bn) {
+      best = lang;
+      bn = n;
+    }
+  }
+  return best;
+}
+
 function dominantModel(u: UnitShares): string | null {
   let best: string | null = null;
   let bestShare = 0;
@@ -152,6 +204,16 @@ export const DISPERSION_BUCKETS = [
   { key: "Local", sub: "2–3 dirs" },
   { key: "Spread", sub: "4–7 dirs" },
   { key: "Cross-cutting", sub: "8+ dirs" },
+] as const;
+
+export const LANG_BUCKETS = [
+  { key: "typescript", sub: "" },
+  { key: "kotlin", sub: "" },
+  { key: "swift", sub: "" },
+  { key: "elixir", sub: "" },
+  { key: "python", sub: "" },
+  { key: "docs/config", sub: "" },
+  { key: "other", sub: "" },
 ] as const;
 
 export const TYPE_BUCKETS = [
@@ -206,7 +268,12 @@ export const MIN_RELIABLE_N = 5;
 export function reworkMatrices(
   window: QualityWindow = "all",
   dbPath?: string,
-): { bySize: RateMatrix; byType: RateMatrix; byDispersion: RateMatrix } {
+): {
+  bySize: RateMatrix;
+  byType: RateMatrix;
+  byDispersion: RateMatrix;
+  byLanguage: RateMatrix;
+} {
   return withStore((db) => {
     const units = unitModelShares(db, window);
 
@@ -253,6 +320,9 @@ export function reworkMatrices(
       bySize: build(SIZE_BUCKETS, (u) => sizeBucket(u.points)),
       byType: build(TYPE_BUCKETS, (u) => typeBucket(u.task_type)),
       byDispersion: build(DISPERSION_BUCKETS, (u) => dispersionBucket(u.dirs)),
+      byLanguage: build(LANG_BUCKETS, (u) =>
+        LANG_BUCKETS.some((b) => b.key === u.lang) ? u.lang : "other",
+      ),
     };
   }, dbPath);
 }

@@ -104,6 +104,24 @@ describe("reworkMatrices", () => {
     expect(row.cells.Local.n).toBe(0);
   });
 
+  it("language buckets by dominant extension of the diff", () => {
+    seedUsage("model-a", 1_000_000, "2026-07-10T10:00:00Z", "e1");
+    seedUnit("proj@kt", {
+      diff_stats_json: JSON.stringify({ files: ["app/A.kt", "app/B.kt", "README.md"] }),
+    });
+    seedUsage("model-a", 1_000_000, "2026-07-11T10:00:00Z", "e2");
+    seedUnit("proj@ex", {
+      delivered_at: "2026-07-11T12:00:00Z",
+      diff_stats_json: JSON.stringify({ files: ["lib/a.ex", "lib/b.exs"] }),
+    });
+
+    const { byLanguage } = reworkMatrices("all", store);
+    const row = byLanguage.rows.find((r) => r.model === "model-a")!;
+    expect(row.cells.kotlin.n).toBe(1);
+    expect(row.cells.elixir.n).toBe(1);
+    expect(row.cells.typescript.n).toBe(0);
+  });
+
   it("units without segment usage attribute to no model", () => {
     seedUnit("proj@ccc");
     const { bySize } = reworkMatrices("all", store);

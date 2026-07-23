@@ -300,6 +300,14 @@ export default async function EfficiencyPage({
               emptyNote="no attributed deliveries in window"
             />
           </div>
+          <div className="chart-card">
+            <div className="chart-label">By Language (dominant stack of the diff)</div>
+            <RateHeatmap
+              cols={rework.byLanguage.cols}
+              rows={rework.byLanguage.rows}
+              emptyNote="no attributed deliveries in window"
+            />
+          </div>
         </div>
       </section>
 
