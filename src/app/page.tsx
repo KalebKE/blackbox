@@ -222,9 +222,10 @@ export default async function EfficiencyPage({
           <div className="chart-label">Cache Hit Ratio by Harness</div>
           <HBars
             items={sources
-              // skeleton-crew is a pipeline — a composite of the models'
-              // traffic, not a cache domain of its own.
-              .filter((s) => s.key !== "skeleton-crew")
+              // Cache behavior belongs to token-burning harnesses only:
+              // skeleton-crew is a composite of the models' traffic, and
+              // SP-only sources (git) burn no tokens at all.
+              .filter((s) => s.key !== "skeleton-crew" && s.tokens > 0)
               .map((s) => ({ label: s.key, value: s.cache_hit_ratio * 100 }))}
             color="#34d399"
             fmt={(v) => `${Math.round(v)}%`}
