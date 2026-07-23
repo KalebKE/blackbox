@@ -126,8 +126,10 @@ function dominantModel(u: UnitShares): string | null {
 export const SIZE_BUCKETS = [
   { key: "XS", sub: "1 SP" },
   { key: "S", sub: "2 SP" },
-  { key: "M", sub: "3–4 SP" },
-  { key: "L/XL", sub: "5+ SP" },
+  { key: "M", sub: "3–5 SP" },
+  { key: "L", sub: "6–13 SP" },
+  { key: "XL", sub: "14–31 SP" },
+  { key: "XXL", sub: "32+ SP" },
 ] as const;
 
 export const TYPE_BUCKETS = [
@@ -143,8 +145,10 @@ export const TYPE_BUCKETS = [
 function sizeBucket(points: number): string {
   if (points <= 1) return "XS";
   if (points <= 2) return "S";
-  if (points <= 4) return "M";
-  return "L/XL";
+  if (points <= 5) return "M";
+  if (points <= 13) return "L";
+  if (points < 32) return "XL";
+  return "XXL";
 }
 
 function typeBucket(taskType: string | null): string {
