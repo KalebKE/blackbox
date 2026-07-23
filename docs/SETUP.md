@@ -1,0 +1,157 @@
+# Blackbox setup
+
+Blackbox turns local telemetry you already have — Claude Code transcripts,
+Codex rollouts, LM Studio server logs, a litellm proxy log, and your git
+history — into token-efficiency analytics: tokens per story point, $/SP,
+delivery health, and model discipline signals. Everything runs locally; the
+only network calls are `git fetch` (opt-in) and the optional rates audit.
+
+**Shortcut: let an agent do this.** If you use Claude Code, open this repo
+and say "configure blackbox for me" (the `configure-blackbox` skill walks the
+agent through it). Codex and other agents: point them at this file — every
+step below is deterministic and has a `--json` form.
+
+## Quick start
+
+```bash
+git clone <this repo> && cd blackbox
+npm install
+
+npx blackbox init            # probe sources, write ~/.blackbox/config.yaml
+npx blackbox scan --full --fetch   # backfill everything (fetches each repo)
+npx blackbox doctor          # verify: every enabled source landed events
+
+npm run dev                  # dashboard → http://localhost:4002
+```
+
+`npx blackbox <cmd>` and `npm run blackbox -- <cmd>` are equivalent — use the
+latter if your environment doesn't link package bins.
+
+The dashboard rescans on page load whenever data is older than 2 minutes
+(offset-tracked, incremental) — there is no daemon to run.
+
+## What init detects
+
+`blackbox init` probes the default location of each source and writes a
+commented `~/.blackbox/config.yaml`:
+
+| Source | Default location | What it yields |
+|---|---|---|
+| claude | `~/.claude/projects/**/*.jsonl` | tokens, thinking signals, cwd attribution |
+| codex | `~/.codex/sessions/**/rollout-*.jsonl` | tokens incl. reasoning, requested effort |
+| lmstudio | `~/.lmstudio/server-logs/**/*.log` | per-completion usage incl. reasoning (shadow-priced) |
+| litellm | `~/.omega/blackbox-usage.jsonl` | proxy spend log (needs a litellm CustomLogger writing it) |
+| git | auto-discovered from usage cwds + `repos.include` | deliveries: first-parent commits → pointed work units |
+
+Sources that aren't found are written with `enabled: false` — flip them on
+later if you install the tool. Anything else can push over the localhost API
+(`POST /api/v1/usage|work|tags`).
+
+## The config file
+
+One file: `~/.blackbox/config.yaml`. Every section is optional; a missing
+section falls back to the legacy split files (`repos.yaml`, `rules.yaml`,
+`points.yaml`) if you have them, else shipped defaults. Env vars always win.
+The full commented reference is [`data/config.example.yaml`](../data/config.example.yaml).
+
+| Section.key | Env override | Default | Notes |
+|---|---|---|---|
+| `store.db` | `BLACKBOX_STORE_DB` | `~/.blackbox/blackbox.db` | the only DB blackbox writes |
+| `store.session_tags` | `BLACKBOX_SESSION_TAGS` | `~/.blackbox/session-tags.jsonl` | session-tag file drop |
+| `sources.claude.root` | `BLACKBOX_CLAUDE_ROOT` | `~/.claude/projects` | |
+| `sources.codex.root` | `BLACKBOX_CODEX_ROOT` | `~/.codex/sessions` | |
+| `sources.litellm.log` | `BLACKBOX_LITELLM_LOG` | `~/.omega/blackbox-usage.jsonl` | |
+| `sources.lmstudio.logs` | `BLACKBOX_LMSTUDIO_LOGS` | `~/.lmstudio/server-logs` | |
+| `sources.<name>.enabled` | — | `true` | `false` skips the scanner |
+| `repos.include / exclude` | — | `[]` | pin/drop repos beyond cwd auto-discovery |
+| `repos.since` | — | oldest usage event | backfill floor (ISO date) |
+| `repos.authors` | — | `[]` (all authors) | commit-author email substring filter |
+| `repos.names` | — | dir basename | display name per repo path (fixes basename collisions) |
+| `repos.tag_aliases` | — | `{}` | pipeline repo_id → canonical repo tag |
+| `models.aliases` | — | `{}` | collapse local deployment names to one model |
+| `models.local_agents` | — | `[lmstudio, ollama]` | $0-in-reality agents (shadow-priced) |
+| `tags.rules` | `BLACKBOX_RULES` (legacy file) | `[]` | ordered first-match-wins tag overrides |
+| `points` | `BLACKBOX_POINTS` (file) | shipped ladder | normally lives in points.yaml via `blackbox tune --write`; an inline section SHADOWS it |
+| `pricing.path` | `BLACKBOX_PRICING` | `data/pricing.yaml` | per-model $/M rates + local shadow rates |
+| `judge.url / model` | `BLACKBOX_JUDGE_URL/KEY` | localhost:4000, `gemini-flash` | optional LLM-as-judge |
+| `integrations.skeleton_crew.root` | `BLACKBOX_EVENTS_DB` (db path) | `~/.skeleton-crew` | optional pipeline integration; absent = everything interactive |
+
+Config precedence everywhere: **env var > config.yaml section > legacy file >
+default**. Legacy fallback is per-section: once a `repos:` section exists in
+config.yaml, `repos.yaml` is ignored entirely (`doctor` lists shadowed files).
+Migrating from split files: `blackbox config migrate --dry-run`, then without
+`--dry-run`.
+
+## CLI reference
+
+```
+blackbox init [--force] [--authors a,b] [--json]   first-run detection + config write
+blackbox doctor [--json]                            health report; exit 1 on problems
+blackbox config [--json]                            effective settings + provenance
+blackbox config migrate [--dry-run] [--force]       consolidate legacy split files
+blackbox scan [--full] [--fetch]                    run every ingest adapter once
+blackbox retag                                      re-derive tags from stored facts
+blackbox tag --source S --session ID tag1 [tag2…]   register session tags (also: scripts/blackbox-tag)
+blackbox tune [--write]                             fit pointing buckets to labeled units
+blackbox judge [--window N|all] [--limit N] [--model M] [--force]   optional LLM-as-judge
+blackbox rates                                      audit local shadow rates vs LiteLLM's DB
+blackbox parity <file>                              compare vs the Elixir reference output
+```
+
+## Common configuration tasks
+
+**Two repos share a basename** (e.g. `~/work/app` and `~/mobile/app`): give
+them display names, then `blackbox scan --full` to re-point deliveries:
+
+```yaml
+repos:
+  names:
+    ~/work/app: app-backend
+    ~/mobile/app: app-ios
+```
+
+**Local model shows up under five names** (LM Studio deployment aliases):
+
+```yaml
+models:
+  aliases:
+    "9b": qwen/qwen3.5-9b     # "9b", "9b-1", "9b-test" → one row
+```
+
+`model:2`-style instance suffixes collapse automatically. After adding an
+alias, existing rows keep their stored name — re-run `blackbox scan --full`
+only ingests new events; a one-time
+`UPDATE usage_events SET model=… WHERE model LIKE …` normalizes history.
+
+**Price a local model at market rates** ("what would this cost hosted?"):
+add it to `data/pricing.yaml` under the local-models section. Unpriced local
+models cost $0 and contribute nothing to Would-Cost. `blackbox rates`
+cross-checks your entries against LiteLLM's community pricing DB.
+
+**Count only your commits** in shared repos:
+
+```yaml
+repos:
+  authors: [me@example.com]    # substring match on author email
+```
+
+**Custom tag buckets** (e.g. bucket all experiment work regardless of repo):
+
+```yaml
+tags:
+  rules:
+    - match: {cwd_glob: "*/experiments/*"}
+      tags: [experiments]
+```
+
+Then `blackbox retag` — tags re-derive from immutable facts at any time.
+
+## Verifying a setup
+
+`blackbox doctor --json` is the contract: `ok: true` means every enabled
+source's path exists, everything on disk has landed events in the store, and
+pricing isn't stale. After a backfill you want, per enabled source,
+`sources.<name>.events_in_store > 0`, and `store.work_units > 0` if any
+discovered repo has commits since the backfill floor.
+
+Windows note: paths and probing assume macOS/Linux (agent-host machines).
