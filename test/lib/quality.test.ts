@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import path from "node:path";
 import { tmpDir } from "../helpers/tmp";
-import { reworkMatrices } from "@/lib/quality";
+import { deliveryHealth, reworkMatrices } from "@/lib/quality";
 import { parseVerdict, runJudge, calibrate } from "@/lib/judge";
 import {
   insertEventTags,
@@ -126,6 +126,38 @@ describe("reworkMatrices", () => {
     seedUnit("proj@ccc");
     const { bySize } = reworkMatrices("all", store);
     expect(bySize.rows).toEqual([]);
+  });
+});
+
+describe("deliveryHealth", () => {
+  it("computes CFR, time-to-fix, waste shares, and $/delivery", () => {
+    seedUsage("model-a", 4_000_000, "2026-07-10T10:00:00Z", "e1");
+    seedUnit("proj@feat1", { task_type: "feat", points: 3 });
+    seedUsage("model-a", 1_000_000, "2026-07-11T10:00:00Z", "e2");
+    seedUnit("proj@fix1", {
+      task_type: "fix",
+      points: 1,
+      delivered_at: "2026-07-11T12:00:00Z",
+    });
+    withStore((db) => setWorkUnitRework(db, "git", "proj@feat1", "proj@fix1"), store);
+
+    const h = deliveryHealth("all", 100, store);
+    expect(h.deliveries).toBe(2);
+    expect(h.change_failure_rate).toBeCloseTo(0.5, 3);
+    // feat delivered 07-10T12:00, fix 07-11T12:00 → 24h
+    expect(h.median_time_to_fix_hours).toBeCloseTo(24, 1);
+    expect(h.waste_sp_share).toBeCloseTo(1 / 4, 3);
+    // fix segment carries 1M of 5M tokens
+    expect(h.waste_token_share).toBeCloseTo(0.2, 3);
+    expect(h.cost_per_delivery).toBe(50);
+  });
+
+  it("empty window is all zeros, not NaN", () => {
+    const h = deliveryHealth(30, null, store);
+    expect(h.deliveries).toBe(0);
+    expect(h.change_failure_rate).toBe(0);
+    expect(h.median_time_to_fix_hours).toBeNull();
+    expect(h.cost_per_delivery).toBeNull();
   });
 });
 

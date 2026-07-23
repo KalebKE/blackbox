@@ -28,6 +28,8 @@ export interface UnitShares {
   lang: string;
   /** model -> fraction of segment tokens (sums to 1 when usage exists). */
   shares: Map<string, number>;
+  /** total tokens in this unit's delivery segment. */
+  segTokens: number;
 }
 
 function windowClause(col: string, window: QualityWindow): { clause: string; binds: string[] } {
@@ -75,6 +77,7 @@ export function unitModelShares(db: Database.Database, window: QualityWindow): U
       dirs: dirsOf(diff),
       lang: langOf(diff),
       shares: new Map(),
+      segTokens: 0,
     };
     out.push(entry);
     const tag = u.project.toLowerCase();
@@ -114,6 +117,7 @@ export function unitModelShares(db: Database.Database, window: QualityWindow): U
         segTotal += evs[i].tok;
         i += 1;
       }
+      unit.segTokens = segTotal;
       if (segTotal > 0) {
         for (const [model, tok] of seg) unit.shares.set(model, tok / segTotal);
       }
@@ -323,6 +327,75 @@ export function reworkMatrices(
       byLanguage: build(LANG_BUCKETS, (u) =>
         LANG_BUCKETS.some((b) => b.key === u.lang) ? u.lang : "other",
       ),
+    };
+  }, dbPath);
+}
+
+export interface DeliveryHealth {
+  deliveries: number;
+  deliveries_per_day: number;
+  /** DORA-style change failure rate: reworked ÷ deliveries. Stricter than
+   * DORA's production-incident definition (any same-file fix ≤7d) — track
+   * the trend, don't benchmark the absolute. */
+  change_failure_rate: number;
+  /** Median hours from a delivery to the fix that reworked it (MTTR-ish). */
+  median_time_to_fix_hours: number | null;
+  /** Cost-of-poor-quality: fix/revert deliveries' share of SP. */
+  waste_sp_share: number;
+  /** ...and their share of segment tokens (spend proxy). */
+  waste_token_share: number;
+  cost_per_delivery: number | null;
+}
+
+/** DORA-style delivery health over git deliveries (window-scoped). */
+export function deliveryHealth(
+  window: QualityWindow = "all",
+  fleetCostUsd: number | null = null,
+  dbPath?: string,
+): DeliveryHealth {
+  return withStore((db) => {
+    const units = unitModelShares(db, window);
+    const deliveries = units.length;
+
+    const reworked = units.filter((u) => u.rework_ref !== null);
+    const waste = units.filter((u) => u.task_type === "fix" || u.task_type === "revert");
+
+    const totalSp = units.reduce((s, u) => s + u.points, 0);
+    const wasteSp = waste.reduce((s, u) => s + u.points, 0);
+    const totalTok = units.reduce((s, u) => s + u.segTokens, 0);
+    const wasteTok = waste.reduce((s, u) => s + u.segTokens, 0);
+
+    // Median delivery → fix interval.
+    const fixAt = new Map(units.map((u) => [u.ref, u.at]));
+    const hours = reworked
+      .map((u) => {
+        const fix = u.rework_ref === null ? undefined : fixAt.get(u.rework_ref);
+        if (fix === undefined) return null;
+        const h = (Date.parse(fix) - Date.parse(u.at)) / 3_600_000;
+        return Number.isFinite(h) && h >= 0 ? h : null;
+      })
+      .filter((h): h is number => h !== null)
+      .sort((a, b) => a - b);
+
+    const days =
+      window === "all"
+        ? Math.max(
+            (Date.parse(units[units.length - 1]?.at ?? "") - Date.parse(units[0]?.at ?? "")) /
+              86_400_000,
+            1,
+          )
+        : window;
+
+    return {
+      deliveries,
+      deliveries_per_day: deliveries / Math.max(days, 1),
+      change_failure_rate: deliveries > 0 ? reworked.length / deliveries : 0,
+      median_time_to_fix_hours:
+        hours.length > 0 ? hours[Math.floor(hours.length / 2)] : null,
+      waste_sp_share: totalSp > 0 ? wasteSp / totalSp : 0,
+      waste_token_share: totalTok > 0 ? wasteTok / totalTok : 0,
+      cost_per_delivery:
+        fleetCostUsd !== null && deliveries > 0 ? fleetCostUsd / deliveries : null,
     };
   }, dbPath);
 }

@@ -25,7 +25,7 @@ import {
   outcomeRows,
   reasoningIntensity,
 } from "@/lib/discipline";
-import { reworkMatrices } from "@/lib/quality";
+import { deliveryHealth, reworkMatrices } from "@/lib/quality";
 import { fmtMoney, fmtPct, fmtTokens } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
@@ -58,6 +58,7 @@ export default async function EfficiencyPage({
   const models = byModel(window);
   const allTags = distinctTags();
   const rework = reworkMatrices(window);
+  const health = deliveryHealth(window, summary.cost_usd);
   const intensity = reasoningIntensity(window);
   const edits = editsRows(window);
   const outcomes = outcomeRows(windowDays);
@@ -111,6 +112,51 @@ export default async function EfficiencyPage({
           </div>
           <div className="chart-label">Efficiency Trend</div>
           <HeroChart rows={daily} />
+        </div>
+      </section>
+
+      {/* DELIVERY HEALTH */}
+      <section className="section">
+        <div className="section-header">Delivery Health ({windowLabel})</div>
+        <div className="kpi-grid">
+          <div className="kpi-card">
+            <div className="kpi-label">Deliveries</div>
+            <div className="kpi-value">{health.deliveries}</div>
+          </div>
+          <div className="kpi-card">
+            <div className="kpi-label">Deliveries/Day</div>
+            <div className="kpi-value">{health.deliveries_per_day.toFixed(1)}</div>
+          </div>
+          <div className="kpi-card kpi-accent">
+            <div className="kpi-label">Change Failure Rate</div>
+            <div className="kpi-value">{fmtPct(health.change_failure_rate)}</div>
+          </div>
+          <div className="kpi-card">
+            <div className="kpi-label">Median Time-to-Fix</div>
+            <div className="kpi-value">
+              {health.median_time_to_fix_hours === null
+                ? "—"
+                : `${health.median_time_to_fix_hours.toFixed(1)}h`}
+            </div>
+          </div>
+          <div className="kpi-card kpi-accent">
+            <div className="kpi-label">Waste (SP)</div>
+            <div className="kpi-value">{fmtPct(health.waste_sp_share)}</div>
+          </div>
+          <div className="kpi-card">
+            <div className="kpi-label">Waste (Tokens)</div>
+            <div className="kpi-value">{fmtPct(health.waste_token_share)}</div>
+          </div>
+          <div className="kpi-card kpi-accent">
+            <div className="kpi-label">$/Delivery</div>
+            <div className="kpi-value">
+              {health.cost_per_delivery === null ? "—" : fmtMoney(health.cost_per_delivery)}
+            </div>
+          </div>
+        </div>
+        <div className="caption">
+          Failure = reworked within 7 days (stricter than DORA&apos;s incident definition — track
+          the trend). Waste = fix/revert deliveries&apos; share.
         </div>
       </section>
 
