@@ -4,6 +4,7 @@ import path from "node:path";
 import type Database from "better-sqlite3";
 import { insertUsageEvents, putOffset, withStore, type UsageEventRow } from "../store";
 import { resolve as resolveTags } from "../tags";
+import { normalizeModel } from "../model-aliases";
 import { readFrom, savedOffset, stampScan, type ScanSummary } from "./util";
 
 /**
@@ -172,7 +173,7 @@ function toRow(
     source: SOURCE,
     lane: null,
     agent: SOURCE,
-    model: p.model ?? logModel,
+    model: normalizeModel(p.model ?? logModel),
     session_id: null,
     project: null,
     input_tokens: Math.max((usage.prompt_tokens ?? 0) - cached, 0),

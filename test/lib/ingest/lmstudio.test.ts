@@ -5,6 +5,7 @@ import { tmpDir } from "../../helpers/tmp";
 import { scan } from "@/lib/ingest/lmstudio";
 import { countUsageEvents, withStore } from "@/lib/store";
 import { clearCache } from "@/lib/tags";
+import { clearModelAliasCache, normalizeModel } from "@/lib/model-aliases";
 
 let tmp: { dir: string; cleanup: () => void };
 let store: string;
@@ -16,11 +17,13 @@ beforeEach(() => {
   root = path.join(tmp.dir, "server-logs");
   fs.mkdirSync(path.join(root, "2026-07"), { recursive: true });
   clearCache();
+  clearModelAliasCache();
 });
 
 afterEach(() => {
   tmp.cleanup();
   clearCache();
+  clearModelAliasCache();
 });
 
 function prediction(id: string, prompt: number, completion: number, reasoning = 0): string {
@@ -108,6 +111,14 @@ describe("lmstudio scanner", () => {
     const rest = prediction("chatcmpl-part", 30, 9).split("\n").slice(8).join("\n");
     fs.appendFileSync(p, rest + "\n" + noise + "\n");
     expect(scan({ root, storePath: store }).count).toBe(1);
+  });
+
+  it("normalizes deployment aliases and instance suffixes to one model", () => {
+    expect(normalizeModel("9b-1")).toBe("qwen/qwen3.5-9b");
+    expect(normalizeModel("9b-test")).toBe("qwen/qwen3.5-9b");
+    expect(normalizeModel("qwen3-14b-mlx:3")).toBe("qwen3-14b-mlx");
+    expect(normalizeModel("qwen/qwen3.5-9b:7")).toBe("qwen/qwen3.5-9b");
+    expect(normalizeModel("gemma-4-31b-it")).toBe("gemma-4-31b-it");
   });
 
   it("missing root is a zero-count scan", () => {
