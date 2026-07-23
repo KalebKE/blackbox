@@ -7,7 +7,6 @@ import {
   HeroChart,
   OutcomeChart,
   StackedChart,
-  CoverageMatrixChart,
   RateHeatmap,
 } from "@/components/charts";
 import { ensureFresh } from "@/lib/ingest";
@@ -22,7 +21,6 @@ import {
   type MetricsWindow,
 } from "@/lib/metrics";
 import {
-  coverageMatrix,
   editsRows,
   outcomeRows,
   reasoningIntensity,
@@ -63,7 +61,6 @@ export default async function EfficiencyPage({
   const intensity = reasoningIntensity(window);
   const edits = editsRows(window);
   const outcomes = outcomeRows(windowDays);
-  const signalCoverage = coverageMatrix();
   const chips = coverage();
   const storeTotals = totals();
 
@@ -347,11 +344,6 @@ export default async function EfficiencyPage({
           </div>
         </div>
 
-        <div className="chart-card" style={{ marginTop: 16 }}>
-          <div className="chart-label">Signal Coverage by Source</div>
-
-          <CoverageMatrixChart entries={signalCoverage} />
-        </div>
       </section>
 
       {/* SOURCE COVERAGE */}
