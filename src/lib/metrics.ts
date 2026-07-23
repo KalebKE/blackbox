@@ -22,7 +22,10 @@ export interface FleetSummary {
   tokens_total: number;
   sp_delivered: number;
   tokens_per_sp: number;
+  /** REAL money only — local shadow dollars are excluded. */
   cost_usd: number;
+  /** What local-model usage WOULD have cost at market rates ($0 actually paid). */
+  shadow_cost_usd: number;
   cost_per_sp: number;
   sp_per_day: number;
   spend_per_day: number;
@@ -55,6 +58,8 @@ interface Group {
   key: string;
   tokens: number;
   cost: number;
+  /** Portion of cost from LOCAL agents priced at market SHADOW rates. */
+  shadow: number;
   input: number;
   cache_read: number;
 }
@@ -70,6 +75,9 @@ function joinWhere(clause: string, pred: string): string {
   return `WHERE ${pred} AND ${clause.slice("WHERE ".length)}`;
 }
 
+// Agents whose usage costs $0 in reality — priced dollars are shadow.
+const LOCAL_AGENTS = "('lmstudio', 'ollama')";
+
 // Column expression (parameterized by table alias) shared by every aggregate.
 function sumCols(a: string): string {
   return `
@@ -81,13 +89,15 @@ function sumCols(a: string): string {
     COALESCE(SUM(${a}cost_usd_reported), 0) AS reported,
     SUM(${a}input_tokens + ${a}output_tokens + ${a}cache_read_tokens + ${a}cache_write_tokens + ${a}reasoning_tokens) AS tokens_all,
     SUM(${a}input_tokens) AS input_all,
-    SUM(${a}cache_read_tokens) AS cache_read_all
+    SUM(${a}cache_read_tokens) AS cache_read_all,
+    (${a}agent IN ${LOCAL_AGENTS}) AS is_local
   `;
 }
 
 interface AggRow {
   grp: string | null;
   model: string | null;
+  is_local: number | null;
   p_input: number | null;
   p_output: number | null;
   p_cache_read: number | null;
@@ -116,11 +126,13 @@ function foldRows(
       reasoning_tokens: r.p_reasoning ?? 0,
     });
     const cost = priced + (r.reported ?? 0);
+    const shadow = r.is_local ? cost : 0;
     const key = r.grp ?? "unknown";
     const g = acc.get(key);
     if (g) {
       g.tokens += r.tokens_all ?? 0;
       g.cost += cost;
+      g.shadow += shadow;
       g.input += r.input_all ?? 0;
       g.cache_read += r.cache_read_all ?? 0;
     } else {
@@ -128,6 +140,7 @@ function foldRows(
         key,
         tokens: r.tokens_all ?? 0,
         cost,
+        shadow,
         input: r.input_all ?? 0,
         cache_read: r.cache_read_all ?? 0,
       });
@@ -162,7 +175,7 @@ export function fleetSummary(
       const { clause, binds } = windowClause("ts", window);
       groups = foldRows(
         db,
-        `SELECT 'all' AS grp, model, ${sumCols("")} FROM usage_events ${clause} GROUP BY grp, model`,
+        `SELECT 'all' AS grp, model, ${sumCols("")} FROM usage_events ${clause} GROUP BY grp, model, is_local`,
         binds,
         rates,
       );
@@ -173,25 +186,34 @@ export function fleetSummary(
         `SELECT 'all' AS grp, e.model AS model, ${sumCols("e.")}
          FROM usage_events e JOIN usage_event_tags t ON t.event_id = e.id
          ${joinWhere(clause, "t.tag = ?")}
-         GROUP BY grp, e.model`,
+         GROUP BY grp, e.model, is_local`,
         [tag, ...binds],
         rates,
       );
     }
 
-    const total = groups[0] ?? { key: "all", tokens: 0, cost: 0, input: 0, cache_read: 0 };
+    const total = groups[0] ?? {
+      key: "all",
+      tokens: 0,
+      cost: 0,
+      shadow: 0,
+      input: 0,
+      cache_read: 0,
+    };
     const { sp, deliveredDays } = spDelivered(db, window, tag);
     const days = effectiveDays(db, window, tag);
+    const realCost = total.cost - total.shadow;
 
     return {
       window,
       tokens_total: total.tokens,
       sp_delivered: round(sp, 1),
       tokens_per_sp: Math.round(safeDiv(total.tokens, sp)),
-      cost_usd: round(total.cost, 2),
-      cost_per_sp: round(safeDiv(total.cost, sp), 2),
+      cost_usd: round(realCost, 2),
+      shadow_cost_usd: round(total.shadow, 2),
+      cost_per_sp: round(safeDiv(realCost, sp), 2),
       sp_per_day: round(safeDiv(sp, days), 2),
-      spend_per_day: round(safeDiv(total.cost, days), 2),
+      spend_per_day: round(safeDiv(realCost, days), 2),
       cache_hit_ratio: round(cacheRatio(total), 4),
       delivered_days: deliveredDays,
       tag,
@@ -309,7 +331,7 @@ export function byTag(window: MetricsWindow = "all", dbPath?: string): Breakdown
       `SELECT t.tag AS grp, e.model AS model, ${sumCols("e.")}
        FROM usage_events e JOIN usage_event_tags t ON t.event_id = e.id
        ${clause}
-       GROUP BY grp, e.model`,
+       GROUP BY grp, e.model, is_local`,
       binds,
       rates,
     )
@@ -335,7 +357,7 @@ function breakdown(
   const { clause, binds } = windowClause("ts", window);
   return foldRows(
     db,
-    `SELECT ${groupCol} AS grp, model, ${sumCols("")} FROM usage_events ${clause} GROUP BY grp, model`,
+    `SELECT ${groupCol} AS grp, model, ${sumCols("")} FROM usage_events ${clause} GROUP BY grp, model, is_local`,
     binds,
     rates,
   )
@@ -404,7 +426,7 @@ export function dailySeries(
       const { clause, binds } = windowClause("ts", window);
       usage = foldRows(
         db,
-        `SELECT substr(ts, 1, 10) AS grp, model, ${sumCols("")} FROM usage_events ${clause} GROUP BY grp, model`,
+        `SELECT substr(ts, 1, 10) AS grp, model, ${sumCols("")} FROM usage_events ${clause} GROUP BY grp, model, is_local`,
         binds,
         rates,
       );
@@ -415,7 +437,7 @@ export function dailySeries(
         `SELECT substr(e.ts, 1, 10) AS grp, e.model AS model, ${sumCols("e.")}
          FROM usage_events e JOIN usage_event_tags t ON t.event_id = e.id
          ${joinWhere(clause, "t.tag = ?")}
-         GROUP BY grp, e.model`,
+         GROUP BY grp, e.model, is_local`,
         [tag, ...binds],
         rates,
       );
@@ -432,7 +454,7 @@ export function dailySeries(
       return {
         date,
         tokens: u?.tokens ?? 0,
-        cost: round(u?.cost ?? 0, 2),
+        cost: round((u?.cost ?? 0) - (u?.shadow ?? 0), 2),
         sp: spByDay.get(date) ?? 0,
         billable: (u?.tokens ?? 0) - (u?.cache_read ?? 0),
         cached: u?.cache_read ?? 0,

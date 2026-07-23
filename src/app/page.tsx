@@ -75,6 +75,7 @@ export default async function EfficiencyPage({
     { label: "SP Delivered", value: summary.sp_delivered.toFixed(2) },
     { label: "Fleet Tokens", value: fmtTokens(summary.tokens_total), accent: true },
     { label: "Fleet Spend", value: fmtMoney(summary.cost_usd), accent: true },
+    { label: "Local Would-Cost", value: fmtMoney(summary.shadow_cost_usd) },
     { label: "Cache Hit Ratio", value: fmtPct(summary.cache_hit_ratio) },
   ];
 

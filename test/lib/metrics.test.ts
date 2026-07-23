@@ -301,6 +301,46 @@ describe("dailySeries", () => {
   });
 });
 
+describe("shadow pricing (local would-cost)", () => {
+  it("prices local-agent usage at market rates but excludes it from real spend", () => {
+    withStore((db) => {
+      upsertModelRate(db, {
+        model: "gemma-4",
+        input_per_m: 0.12,
+        output_per_m: 0.36,
+        cache_read_per_m: 0.12,
+        cache_write_per_m: 0.12,
+      });
+      insertUsageEvents(db, [
+        {
+          ts: "2026-07-01T03:00:00Z",
+          source: "lmstudio",
+          agent: "lmstudio",
+          model: "gemma-4-31b-it",
+          input_tokens: 10_000_000,
+          output_tokens: 1_000_000,
+          dedup_key: "lm1",
+          tags: ["lmstudio"],
+        },
+      ]);
+    }, dbPath);
+
+    const s = fleetSummary("all", null, dbPath);
+    // Real spend unchanged (32.5); shadow = 10M*0.12/M + 1M*0.36/M = 1.56
+    expect(s.cost_usd).toBeCloseTo(32.5, 2);
+    expect(s.shadow_cost_usd).toBeCloseTo(1.56, 2);
+    expect(s.cost_per_sp).toBeCloseTo(6.5, 2); // real only
+
+    // Per-tag row SHOWS the would-cost.
+    const lm = byTag("all", dbPath).find((t) => t.key === "lmstudio");
+    expect(lm?.cost_usd).toBeCloseTo(1.56, 2);
+
+    // Daily cost stays real.
+    const day = dailySeries("all", null, dbPath).find((d) => d.date === "2026-07-01");
+    expect(day?.cost).toBeCloseTo(32.5, 2);
+  });
+});
+
 describe("coverage", () => {
   it("reports the live adapters (crew scanner retired — git-only deliveries)", () => {
     const cov = new Map(coverage(dbPath).map((r) => [r.source, r]));
