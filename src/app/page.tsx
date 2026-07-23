@@ -2,12 +2,11 @@ import type { JSX } from "react";
 import { FilterBar } from "@/components/filter-bar";
 import {
   EditsChart,
+  IntensityBars,
   HBars,
   HeroChart,
   OutcomeChart,
-  ReasoningHeatmap,
   StackedChart,
-  ThinkingScatter,
   CoverageMatrixChart,
   RateHeatmap,
 } from "@/components/charts";
@@ -26,8 +25,7 @@ import {
   coverageMatrix,
   editsRows,
   outcomeRows,
-  reasoningByEffort,
-  thinkingPoints,
+  reasoningIntensity,
 } from "@/lib/discipline";
 import { reworkMatrices } from "@/lib/quality";
 import { fmtMoney, fmtPct, fmtTokens } from "@/lib/format";
@@ -62,8 +60,7 @@ export default async function EfficiencyPage({
   const models = byModel(window);
   const allTags = distinctTags();
   const rework = reworkMatrices(window);
-  const reasoning = reasoningByEffort(window);
-  const thinking = thinkingPoints(window);
+  const intensity = reasoningIntensity(window);
   const edits = editsRows(window);
   const outcomes = outcomeRows(windowDays);
   const signalCoverage = coverageMatrix();
@@ -301,34 +298,22 @@ export default async function EfficiencyPage({
           <div className="chart-card">
             <div className="card-head">
               <span className="chart-label" style={{ marginBottom: 0 }}>
-                1 · Reasoning Token Share × Effort
+                1 · Reasoning Intensity
               </span>
               <span className="card-badge" style={{ color: "#8a8a92" }}>
-                codex
+                codex + claude
               </span>
             </div>
-            <div className="chart-sub">reasoning tokens ÷ output, by requested effort</div>
-            <ReasoningHeatmap data={reasoning} />
+            <div className="chart-sub">
+              reasoning tokens ÷ output · solid = measured · hollow = estimated
+            </div>
+            <IntensityBars rows={intensity.filter((r) => r.n >= 20)} />
           </div>
 
           <div className="chart-card">
             <div className="card-head">
               <span className="chart-label" style={{ marginBottom: 0 }}>
-                2 · Thinking Depth vs Turn Ratio
-              </span>
-              <span className="card-badge" style={{ color: "#8a8a92" }}>
-                claude
-              </span>
-            </div>
-            <div className="chart-sub">solid = measured · hollow = estimated</div>
-            <ThinkingScatter points={thinking} />
-
-          </div>
-
-          <div className="chart-card">
-            <div className="card-head">
-              <span className="chart-label" style={{ marginBottom: 0 }}>
-                3 · Edits Without Prior Read
+                2 · Edits Without Prior Read
               </span>
               <span className="card-badge" style={{ color: "#8a8a92" }}>
                 claude + codex
@@ -345,7 +330,7 @@ export default async function EfficiencyPage({
           <div className="chart-card">
             <div className="card-head">
               <span className="chart-label" style={{ marginBottom: 0 }}>
-                4 · Outcome Anchors
+                3 · Outcome Anchors
               </span>
               <span className="card-badge" style={{ color: "#8a8a92" }}>
                 crew

@@ -579,6 +579,75 @@ export function ThinkingScatter({ points }: { points: ThinkingPoint[] }): JSX.El
 }
 
 // -------------------------------------------------------------------
+// Unified reasoning-intensity bars (solid = measured, hollow = estimated)
+// -------------------------------------------------------------------
+
+function intensityColor(pct: number): string {
+  if (pct >= 45) return "#34d399";
+  if (pct >= 25) return "#f59e0b";
+  return "#f87171";
+}
+
+export function IntensityBars({
+  rows,
+}: {
+  rows: { model: string; share: number; estimated: boolean; n: number }[];
+}): JSX.Element {
+  const w = 1240;
+  const labelW = 260;
+  const valW = 110;
+  const padT = 8;
+  const rowH = 42;
+  const x0 = labelW;
+  const x1 = w - valW;
+  const bw = x1 - x0;
+  const mx = Math.max(0.5, ...rows.map((r) => r.share));
+  const h = padT * 2 + Math.max(rows.length, 1) * rowH;
+
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} style={svgStyle}>
+      {rows.length === 0 && (
+        <text x={0} y={padT + 20} fontSize={13} fill="#5c5c64">
+          no usage in window
+        </text>
+      )}
+      {rows.map((r, i) => {
+        const cy = padT + i * rowH + rowH / 2;
+        const pct = r.share * 100;
+        const col = intensityColor(pct);
+        const bl = Math.max((bw * r.share) / mx, 1.5);
+        return (
+          <g key={i}>
+            <text x={0} y={cy + 4} fontSize={14} fill="#c9c9d0">
+              {r.model.replace(/^claude-/, "")}
+            </text>
+            <rect x={x0} y={cy - 9} width={bw} height={18} fill="#131317" />
+            {r.estimated ? (
+              <rect
+                x={x0}
+                y={cy - 9}
+                width={bl}
+                height={18}
+                fill="none"
+                stroke={col}
+                strokeWidth={2}
+                strokeDasharray="4 3"
+              />
+            ) : (
+              <rect x={x0} y={cy - 9} width={bl} height={18} fill={col} />
+            )}
+            <text x={w} y={cy + 4} textAnchor="end" fontSize={15} fill="#ededf0">
+              {r.estimated ? "~" : ""}
+              {pct.toFixed(0)}%
+            </text>
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+// -------------------------------------------------------------------
 // Edits without prior read hbars with band markers
 // -------------------------------------------------------------------
 

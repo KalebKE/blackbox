@@ -177,6 +177,88 @@ export function thinkingPoints(window: DisciplineWindow = "all", dbPath?: string
   }, dbPath);
 }
 
+export interface IntensityRow {
+  model: string;
+  harness: "codex" | "claude";
+  /** reasoning tokens ÷ all output tokens (thinking included), 0..1. */
+  share: number;
+  /** claude rows: share reconstructed from the output-token differential. */
+  estimated: boolean;
+  n: number;
+}
+
+/**
+ * Unified reasoning-intensity scale across harnesses. Codex: exact
+ * (reasoning ÷ (reasoning + output), billed token counts). Claude: ESTIMATED
+ * — thinking is billed inside output_tokens, so per-turn thinking ≈
+ * avg(output | thinking turn) − avg(output | plain turn); share =
+ * (delta × thinking turns) ÷ total output. Same denominator semantics, so
+ * the two are commensurable — but estimates stay marked.
+ */
+export function reasoningIntensity(
+  window: DisciplineWindow = "all",
+  dbPath?: string,
+): IntensityRow[] {
+  return withStore((db) => {
+    const { clause, binds } = windowClause("ts", window);
+    const out: IntensityRow[] = [];
+
+    const codex = db
+      .prepare(
+        `SELECT model, COUNT(*) AS n,
+                COALESCE(SUM(reasoning_tokens), 0) AS r,
+                COALESCE(SUM(output_tokens), 0) AS o
+         FROM usage_events
+         ${andWhere(clause, "agent = 'codex' AND model IS NOT NULL")}
+         GROUP BY model`,
+      )
+      .all(...binds) as { model: string; n: number; r: number; o: number }[];
+    for (const c of codex) {
+      if (c.r + c.o === 0) continue;
+      out.push({
+        model: c.model,
+        harness: "codex",
+        share: c.r / (c.r + c.o),
+        estimated: false,
+        n: c.n,
+      });
+    }
+
+    const claude = db
+      .prepare(
+        `SELECT model, COUNT(*) AS n,
+                COALESCE(SUM(thinking_turns), 0) AS turns,
+                COALESCE(SUM(output_tokens), 0) AS o,
+                AVG(CASE WHEN thinking_turns = 1 THEN output_tokens END) AS think_out,
+                AVG(CASE WHEN thinking_turns = 0 THEN output_tokens END) AS plain_out
+         FROM usage_events
+         ${andWhere(clause, "agent = 'claude-code' AND thinking_turns IS NOT NULL AND model IS NOT NULL")}
+         GROUP BY model`,
+      )
+      .all(...binds) as {
+      model: string;
+      n: number;
+      turns: number;
+      o: number;
+      think_out: number | null;
+      plain_out: number | null;
+    }[];
+    for (const c of claude) {
+      if (c.o === 0 || c.turns === 0) continue;
+      const delta = Math.max((c.think_out ?? 0) - (c.plain_out ?? 0), 0);
+      out.push({
+        model: c.model,
+        harness: "claude",
+        share: Math.min((delta * c.turns) / c.o, 1),
+        estimated: true,
+        n: c.n,
+      });
+    }
+
+    return out.sort((a, b) => b.share - a.share);
+  }, dbPath);
+}
+
 export interface EditsRow {
   model: string;
   source: string;
