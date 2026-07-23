@@ -10,6 +10,42 @@ Next.js 16 / TypeScript / better-sqlite3. Single page at
 on the `elixir-reference` branch; the canonical store schema is
 byte-compatible, so the data carried over with zero migration.
 
+ccusage/tokscale tell you what you burned. Blackbox adds the **value
+dimension**: every delivery (git commit) is a pointed work unit, so spend
+divides by output — per fleet, per tag, per model.
+
+## What the dashboard shows
+
+- **Fleet Efficiency** — tokens, spend, SP delivered, tokens/SP, $/SP,
+  cache-hit ratio, and **Local Would-Cost** (what your $0 local-model usage
+  would cost at market rates — never mixed into real spend).
+- **Delivery Health** (DORA-style) — deliveries/day, change-failure rate
+  (share of deliveries later needing a fix/revert touching the same files),
+  median time-to-fix, waste share (SP and tokens sunk into rework), and
+  $/delivery.
+- **Per Tag / Per Model** — the same efficiency cut by your tag buckets
+  (mode, repo, anything you define) and by model, with SP attributed to
+  models by token share within each delivery's time segment.
+- **Model × Complexity — Rework-Free Rate** — four heatmaps: by delivery
+  size (SP), task type (conventional-commit prefix), dispersion (directories
+  touched), and language. Shows where each model's work survives contact.
+- **Model Health Signals** — unified **reasoning intensity** per model
+  (reasoning tokens ÷ output; measured where the harness reports it, hollow
+  markers where it's estimated from output-token differentials),
+  edits-without-read rate, and pipeline outcome anchors.
+
+## Story points
+
+The deliverable IS the commit: every first-parent commit on a repo's default
+branch becomes a work unit. Points resolve in order: an explicit `**N SP**`
+marker in the commit message → a label (`points`/`label` via the push API) →
+the **diff-size heuristic** (files-changed and lines-changed bucket ladders,
+shipped defaults in `src/lib/points.ts`). The heuristic is configurable
+(`~/.blackbox/points.yaml` or config.yaml `points:`) and tunable against
+your own labeled units (`blackbox tune --write`, needs ≥20 samples).
+Rework detection then stamps any delivery that a later fix/revert touches —
+that single verifier drives Delivery Health and all four matrices.
+
 ## Setup
 
 ```bash
@@ -36,6 +72,24 @@ setting: **env var > config.yaml > legacy split file > shipped default**.
 `blackbox config` prints the effective settings with per-key provenance;
 `blackbox config migrate` consolidates legacy `repos.yaml`/`rules.yaml`.
 
+## CLI
+
+```
+blackbox init [--force] [--authors a,b] [--json]   detect sources → write config.yaml
+blackbox doctor [--json]                            health report; exit 1 on problems
+blackbox config [--json] | config migrate           settings + provenance | consolidate legacy
+blackbox scan [--full] [--fetch]                    run every ingest adapter once
+blackbox retag                                      re-derive all tags from stored facts
+blackbox tag --source S --session ID tag1…          register session tags
+blackbox tune [--write]                             fit pointing buckets to labeled units
+blackbox judge [--window N|all] [--model M]         optional LLM-as-judge (calibration-gated)
+blackbox rates                                      audit local shadow rates vs LiteLLM's DB
+blackbox parity <file>                              compare vs the Elixir reference
+```
+
+`npx blackbox <cmd>` ≡ `npm run blackbox -- <cmd>`. Old `npm run backfill`
+style names remain as aliases.
+
 ## Databases
 
 | DB | Access | Purpose |
@@ -61,9 +115,9 @@ double-count by construction). Pointing is configurable
 (`~/.blackbox/points.yaml`) and tunable (`blackbox tune --write`).
 
 ¹ Newer harness versions redact thinking text (signature only) — presence
-still counts; depth is only measurable for clear-text-era transcripts. The
-dashboard's coverage matrix states exactly which signal each source can
-report.
+still counts; depth is estimated from output-token differentials and drawn
+hollow on the dashboard. `GET /api/v1/discipline` reports exactly which
+signal each source can measure vs estimate.
 
 ## Tagging
 
@@ -112,14 +166,18 @@ model-discipline structure as JSON.
 
 Hard telemetry only (thresholds documented in `src/lib/discipline.ts`):
 
-1. **Reasoning share × requested effort** (codex) — the refusal detector:
-   asked for xhigh, delivered the same share as low.
+1. **Reasoning intensity** — one scale across harnesses: reasoning tokens ÷
+   output tokens. Measured for sources that report reasoning tokens (codex,
+   lmstudio); estimated for claude via output-token differential (hollow on
+   the dashboard). Cross-referenced with **requested effort** (codex) — the
+   refusal detector: asked for xhigh, delivered the same share as low.
 2. **Thinking depth vs turn ratio** (claude) — presence + chars/turn
    (claude-code#42796 thresholds: ≥2000 healthy, <600 critical).
-3. **Edits without prior read** (both) — 20-read-path window; 6% healthy /
-   34% guessing anchors.
-4. **Outcome anchors** (crew) — review/CI pass + rework; the calibration
-   target for everything above.
+3. **Edits without prior read** (claude + codex) — 20-read-path window;
+   6% healthy / 34% guessing anchors.
+4. **Outcome anchors** (pipeline) — review/CI pass + rework; the calibration
+   target for everything above. The optional LLM-as-judge (`blackbox judge`)
+   is gated on agreeing with this ground truth before it may surface.
 
 ## Tests & verification
 
