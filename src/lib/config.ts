@@ -1,0 +1,523 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import yaml from "js-yaml";
+import { z } from "zod";
+
+/**
+ * Unified configuration — the single reader of `~/.blackbox/config.yaml`
+ * (override: BLACKBOX_CONFIG) and the precedence chain every setting follows:
+ *
+ *   env var  >  config.yaml section  >  legacy split file  >  shipped default
+ *
+ * Legacy fallback is SECTION-level, not field-level: a `repos:` section in
+ * config.yaml shadows repos.yaml entirely; an absent section falls back to
+ * the legacy file exactly as before config.yaml existed. (`blackbox doctor`
+ * reports shadowed legacy files.)
+ *
+ * Config must never crash the dashboard: a missing file is the normal state,
+ * an invalid file warns once and behaves as absent.
+ */
+
+// -------------------------------------------------------------------
+// Schema
+// -------------------------------------------------------------------
+
+const sourceSchema = z
+  .object({
+    root: z.string().optional(),
+    log: z.string().optional(),
+    logs: z.string().optional(),
+    enabled: z.boolean().optional(),
+  })
+  .passthrough();
+
+const configSchema = z
+  .object({
+    store: z
+      .object({ db: z.string().optional(), session_tags: z.string().optional() })
+      .passthrough()
+      .optional(),
+    sources: z
+      .object({
+        claude: sourceSchema.optional(),
+        codex: sourceSchema.optional(),
+        litellm: sourceSchema.optional(),
+        lmstudio: sourceSchema.optional(),
+      })
+      .passthrough()
+      .optional(),
+    repos: z
+      .object({
+        include: z.array(z.string()).optional(),
+        exclude: z.array(z.string()).optional(),
+        since: z.string().optional(),
+        authors: z.array(z.string()).optional(),
+        names: z.record(z.string(), z.string()).optional(),
+        tag_aliases: z.record(z.string(), z.string()).optional(),
+      })
+      .passthrough()
+      .optional(),
+    models: z
+      .object({
+        aliases: z.record(z.string(), z.string()).optional(),
+        local_agents: z.array(z.string()).optional(),
+      })
+      .passthrough()
+      .optional(),
+    tags: z
+      .object({
+        rules: z
+          .array(
+            z.object({
+              match: z.record(z.string(), z.string()),
+              tags: z.array(z.string()),
+            }),
+          )
+          .optional(),
+      })
+      .passthrough()
+      .optional(),
+    points: z.record(z.string(), z.unknown()).optional(),
+    pricing: z.object({ path: z.string().optional() }).passthrough().optional(),
+    judge: z
+      .object({
+        url: z.string().optional(),
+        key: z.string().optional(),
+        model: z.string().optional(),
+      })
+      .passthrough()
+      .optional(),
+    integrations: z
+      .object({
+        skeleton_crew: z.object({ root: z.string().optional() }).passthrough().optional(),
+      })
+      .passthrough()
+      .optional(),
+  })
+  .passthrough();
+
+export type BlackboxConfig = z.infer<typeof configSchema>;
+
+// -------------------------------------------------------------------
+// Loading (mtime-cached; invalid → warn once + {})
+// -------------------------------------------------------------------
+
+let cache: { path: string; mtimeMs: number; config: BlackboxConfig } | null = null;
+let warned = false;
+
+export function configPath(): string {
+  return process.env.BLACKBOX_CONFIG ?? path.join(os.homedir(), ".blackbox", "config.yaml");
+}
+
+/** Tests only. */
+export function clearConfigCache(): void {
+  cache = null;
+  warned = false;
+}
+
+function warnOnce(msg: string): void {
+  if (!warned) {
+    warned = true;
+    console.warn(`Blackbox config: ${msg}`);
+  }
+}
+
+export function loadConfig(): BlackboxConfig {
+  const p = configPath();
+  let mtimeMs: number;
+  try {
+    mtimeMs = fs.statSync(p).mtimeMs;
+  } catch {
+    return {}; // no config.yaml — the normal pre-init state
+  }
+  if (cache && cache.path === p && cache.mtimeMs === mtimeMs) return cache.config;
+
+  let config: BlackboxConfig = {};
+  try {
+    const doc = yaml.load(fs.readFileSync(p, "utf8"));
+    const parsed = configSchema.safeParse(doc ?? {});
+    if (parsed.success) {
+      config = parsed.data;
+    } else {
+      warnOnce(`${p} failed validation — ignoring it: ${parsed.error.issues[0]?.message}`);
+    }
+  } catch (e) {
+    warnOnce(`failed to parse ${p} — ignoring it: ${e}`);
+  }
+  cache = { path: p, mtimeMs, config };
+  return config;
+}
+
+// -------------------------------------------------------------------
+// Shared path helpers (canonical home for these — previously duplicated)
+// -------------------------------------------------------------------
+
+export function expandHome(p: string): string {
+  return p.startsWith("~/") ? path.join(os.homedir(), p.slice(2)) : p;
+}
+
+export function realOrSelf(p: string): string {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return p;
+  }
+}
+
+// -------------------------------------------------------------------
+// Path accessors: env > config.yaml > default
+// -------------------------------------------------------------------
+
+const home = os.homedir();
+
+function resolvePath(env: string | undefined, cfg: string | undefined, dflt: string): string {
+  return env ?? (cfg !== undefined ? expandHome(cfg) : dflt);
+}
+
+export const paths = {
+  storeDb: (): string =>
+    resolvePath(
+      process.env.BLACKBOX_STORE_DB,
+      loadConfig().store?.db,
+      path.join(home, ".blackbox", "blackbox.db"),
+    ),
+  sessionTags: (): string =>
+    resolvePath(
+      process.env.BLACKBOX_SESSION_TAGS,
+      loadConfig().store?.session_tags,
+      path.join(home, ".blackbox", "session-tags.jsonl"),
+    ),
+  eventsDb: (): string =>
+    resolvePath(
+      process.env.BLACKBOX_EVENTS_DB,
+      loadConfig().integrations?.skeleton_crew?.root !== undefined
+        ? path.join(expandHome(loadConfig().integrations!.skeleton_crew!.root!), "events.db")
+        : undefined,
+      path.join(home, ".skeleton-crew", "events.db"),
+    ),
+  claudeRoot: (): string =>
+    resolvePath(
+      process.env.BLACKBOX_CLAUDE_ROOT,
+      loadConfig().sources?.claude?.root,
+      path.join(home, ".claude", "projects"),
+    ),
+  codexRoot: (): string =>
+    resolvePath(
+      process.env.BLACKBOX_CODEX_ROOT,
+      loadConfig().sources?.codex?.root,
+      path.join(home, ".codex", "sessions"),
+    ),
+  litellmLog: (): string =>
+    resolvePath(
+      process.env.BLACKBOX_LITELLM_LOG,
+      loadConfig().sources?.litellm?.log,
+      path.join(home, ".omega", "blackbox-usage.jsonl"),
+    ),
+  lmstudioLogs: (): string =>
+    resolvePath(
+      process.env.BLACKBOX_LMSTUDIO_LOGS,
+      loadConfig().sources?.lmstudio?.logs,
+      path.join(home, ".lmstudio", "server-logs"),
+    ),
+  rulesFile: (): string =>
+    process.env.BLACKBOX_RULES ?? path.join(home, ".blackbox", "rules.yaml"),
+  pointsFile: (): string =>
+    process.env.BLACKBOX_POINTS ?? path.join(home, ".blackbox", "points.yaml"),
+  reposFile: (): string =>
+    process.env.BLACKBOX_REPOS ?? path.join(home, ".blackbox", "repos.yaml"),
+  pricingFile: (): string =>
+    resolvePath(
+      process.env.BLACKBOX_PRICING,
+      loadConfig().pricing?.path !== undefined
+        ? path.resolve(process.cwd(), expandHome(loadConfig().pricing!.path!))
+        : undefined,
+      path.join(process.cwd(), "data", "pricing.yaml"),
+    ),
+};
+
+// -------------------------------------------------------------------
+// Section accessors (with section-level legacy fallback)
+// -------------------------------------------------------------------
+
+export interface ReposSection {
+  include: string[];
+  exclude: string[];
+  since: string | null;
+  authors: string[];
+  names: Map<string, string>; // realpath -> display name
+  tagAliases: Record<string, string>; // lowercase crew repo_id -> canonical tag
+}
+
+function legacyReposDoc(): Record<string, unknown> | null {
+  try {
+    const doc = yaml.load(fs.readFileSync(paths.reposFile(), "utf8"));
+    return typeof doc === "object" && doc !== null ? (doc as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+function namesMap(raw: unknown): Map<string, string> {
+  const names = new Map<string, string>();
+  if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      names.set(realOrSelf(expandHome(k)), String(v));
+    }
+  }
+  return names;
+}
+
+function aliasMap(raw: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      out[k.toLowerCase()] = String(v).toLowerCase();
+    }
+  }
+  return out;
+}
+
+/** Repo config: config.yaml `repos:` section, else legacy repos.yaml. */
+export function reposSection(): ReposSection {
+  const cfg = loadConfig().repos;
+  if (cfg !== undefined) {
+    return {
+      include: (cfg.include ?? []).map(expandHome),
+      exclude: (cfg.exclude ?? []).map(expandHome),
+      since: cfg.since ?? null,
+      authors: cfg.authors ?? [],
+      names: namesMap(cfg.names),
+      tagAliases: aliasMap(cfg.tag_aliases),
+    };
+  }
+  const legacy = legacyReposDoc();
+  const list = (v: unknown): string[] =>
+    Array.isArray(v) ? v.map((x) => expandHome(String(x))) : [];
+  return {
+    include: list(legacy?.include),
+    exclude: list(legacy?.exclude),
+    since: typeof legacy?.since === "string" ? legacy.since : null,
+    authors: Array.isArray(legacy?.authors) ? legacy.authors.map(String) : [],
+    names: namesMap(legacy?.names),
+    tagAliases: aliasMap(legacy?.tag_aliases),
+  };
+}
+
+/** Model alias map: config.yaml `models:` section, else legacy repos.yaml `model_aliases:`. */
+export function modelAliases(): Record<string, string> {
+  const cfg = loadConfig().models;
+  if (cfg !== undefined) {
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(cfg.aliases ?? {})) out[k] = String(v);
+    return out;
+  }
+  const legacy = legacyReposDoc();
+  const out: Record<string, string> = {};
+  if (typeof legacy?.model_aliases === "object" && legacy.model_aliases !== null) {
+    for (const [k, v] of Object.entries(legacy.model_aliases as Record<string, unknown>)) {
+      out[k] = String(v);
+    }
+  }
+  return out;
+}
+
+const AGENT_NAME = /^[a-z0-9._-]+$/;
+const DEFAULT_LOCAL_AGENTS = ["lmstudio", "ollama"];
+
+/**
+ * Agents whose usage costs $0 in reality (priced dollars are shadow).
+ * Names are interpolated into SQL literals, so they're strictly validated.
+ */
+export function localAgents(): string[] {
+  const cfg = loadConfig().models?.local_agents;
+  const list = cfg ?? DEFAULT_LOCAL_AGENTS;
+  const valid = list.filter((a) => AGENT_NAME.test(a));
+  if (valid.length !== list.length) {
+    warnOnce(`models.local_agents entries must match ${AGENT_NAME} — invalid ones ignored`);
+  }
+  return valid.length > 0 ? valid : DEFAULT_LOCAL_AGENTS;
+}
+
+export interface ConfigTagRule {
+  match: Record<string, string>;
+  tags: string[];
+}
+
+/** Tag rules from config.yaml `tags:` section, or null → caller falls back to rules.yaml. */
+export function tagRules(): ConfigTagRule[] | null {
+  const cfg = loadConfig().tags;
+  if (cfg === undefined) return null;
+  return cfg.rules ?? [];
+}
+
+/** Inline `points:` section (raw, caller validates), or null. */
+export function pointsSection(): Record<string, unknown> | null {
+  return loadConfig().points ?? null;
+}
+
+export function judgeConfig(): { url: string; key: string | null; model: string } {
+  const cfg = loadConfig().judge;
+  return {
+    url:
+      process.env.BLACKBOX_JUDGE_URL ??
+      cfg?.url ??
+      "http://localhost:4000/v1/chat/completions",
+    key: process.env.BLACKBOX_JUDGE_KEY ?? cfg?.key ?? null,
+    model: cfg?.model ?? "gemini-flash",
+  };
+}
+
+export type SourceName = "claude" | "codex" | "litellm" | "lmstudio";
+
+/** Whether a scanner should run. Default true; config.yaml can disable. */
+export function sourceEnabled(name: SourceName): boolean {
+  return loadConfig().sources?.[name]?.enabled ?? true;
+}
+
+export interface CrewIntegration {
+  root: string;
+  worktreeFragment: string; // "/<basename>/worktrees/" — substring match on cwd
+  oversightFragments: string[];
+}
+
+/**
+ * Skeleton-crew integration paths. Matching uses "/<basename>/…" fragments
+ * (not full prefixes) to stay robust under symlinked homedirs, preserving the
+ * original literal behavior for the default root.
+ */
+export function crew(): CrewIntegration {
+  const root = expandHome(
+    loadConfig().integrations?.skeleton_crew?.root ?? path.join(home, ".skeleton-crew"),
+  );
+  const base = path.basename(root);
+  return {
+    root,
+    worktreeFragment: `/${base}/worktrees/`,
+    oversightFragments: [`/${base}/agents`, `/${base}/admiral`, `/${base}/monitor`],
+  };
+}
+
+// -------------------------------------------------------------------
+// Provenance (for `blackbox config`)
+// -------------------------------------------------------------------
+
+export interface ResolvedKey {
+  key: string;
+  value: string;
+  source: "env" | "config" | "legacy" | "default";
+}
+
+/** Effective settings with where each came from — the `blackbox config` payload. */
+export function resolvedConfig(): ResolvedKey[] {
+  const cfg = loadConfig();
+  const legacyRepos = legacyReposDoc();
+  const pathKey = (
+    key: string,
+    env: string,
+    cfgVal: string | undefined,
+    value: string,
+  ): ResolvedKey => ({
+    key,
+    value,
+    source: process.env[env] !== undefined ? "env" : cfgVal !== undefined ? "config" : "default",
+  });
+
+  const out: ResolvedKey[] = [
+    pathKey("store.db", "BLACKBOX_STORE_DB", cfg.store?.db, paths.storeDb()),
+    pathKey("store.session_tags", "BLACKBOX_SESSION_TAGS", cfg.store?.session_tags, paths.sessionTags()),
+    pathKey("sources.claude.root", "BLACKBOX_CLAUDE_ROOT", cfg.sources?.claude?.root, paths.claudeRoot()),
+    pathKey("sources.codex.root", "BLACKBOX_CODEX_ROOT", cfg.sources?.codex?.root, paths.codexRoot()),
+    pathKey("sources.litellm.log", "BLACKBOX_LITELLM_LOG", cfg.sources?.litellm?.log, paths.litellmLog()),
+    pathKey("sources.lmstudio.logs", "BLACKBOX_LMSTUDIO_LOGS", cfg.sources?.lmstudio?.logs, paths.lmstudioLogs()),
+    pathKey("integrations.skeleton_crew.root", "BLACKBOX_EVENTS_DB", cfg.integrations?.skeleton_crew?.root, crew().root),
+    pathKey("pricing.path", "BLACKBOX_PRICING", cfg.pricing?.path, paths.pricingFile()),
+  ];
+  for (const name of ["claude", "codex", "litellm", "lmstudio"] as SourceName[]) {
+    out.push({
+      key: `sources.${name}.enabled`,
+      value: String(sourceEnabled(name)),
+      source: cfg.sources?.[name]?.enabled !== undefined ? "config" : "default",
+    });
+  }
+  out.push({
+    key: "repos",
+    value: `${reposSection().include.length} include, ${reposSection().names.size} names`,
+    source: cfg.repos !== undefined ? "config" : legacyRepos !== null ? "legacy" : "default",
+  });
+  out.push({
+    key: "models.aliases",
+    value: `${Object.keys(modelAliases()).length} aliases`,
+    source:
+      cfg.models !== undefined
+        ? "config"
+        : legacyRepos?.model_aliases !== undefined
+          ? "legacy"
+          : "default",
+  });
+  out.push({
+    key: "models.local_agents",
+    value: localAgents().join(","),
+    source: cfg.models?.local_agents !== undefined ? "config" : "default",
+  });
+  out.push({
+    key: "tags.rules",
+    value:
+      tagRules() !== null
+        ? `${tagRules()!.length} rules (config)`
+        : fs.existsSync(paths.rulesFile())
+          ? "rules.yaml (legacy)"
+          : "defaults only",
+    source: cfg.tags !== undefined ? "config" : fs.existsSync(paths.rulesFile()) ? "legacy" : "default",
+  });
+  out.push({
+    key: "points",
+    value:
+      process.env.BLACKBOX_POINTS !== undefined
+        ? paths.pointsFile()
+        : cfg.points !== undefined
+          ? "inline (config)"
+          : fs.existsSync(paths.pointsFile())
+            ? "points.yaml (legacy)"
+            : "shipped defaults",
+    source:
+      process.env.BLACKBOX_POINTS !== undefined
+        ? "env"
+        : cfg.points !== undefined
+          ? "config"
+          : fs.existsSync(paths.pointsFile())
+            ? "legacy"
+            : "default",
+  });
+  const j = judgeConfig();
+  out.push({
+    key: "judge.url",
+    value: j.url,
+    source:
+      process.env.BLACKBOX_JUDGE_URL !== undefined
+        ? "env"
+        : cfg.judge?.url !== undefined
+          ? "config"
+          : "default",
+  });
+  return out;
+}
+
+/** Legacy files shadowed by config.yaml sections (for doctor). */
+export function shadowedLegacyFiles(): string[] {
+  const cfg = loadConfig();
+  const out: string[] = [];
+  const reposLegacy = fs.existsSync(paths.reposFile());
+  if (reposLegacy && (cfg.repos !== undefined || cfg.models !== undefined)) {
+    out.push(paths.reposFile());
+  }
+  if (fs.existsSync(paths.rulesFile()) && cfg.tags !== undefined) out.push(paths.rulesFile());
+  if (
+    fs.existsSync(paths.pointsFile()) &&
+    cfg.points !== undefined &&
+    process.env.BLACKBOX_POINTS === undefined
+  ) {
+    out.push(paths.pointsFile());
+  }
+  return out;
+}
