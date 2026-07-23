@@ -125,11 +125,16 @@ svg text { font-family: var(--font-mono), "JetBrains Mono", ui-monospace, monosp
   margin-bottom: 12px;
 }
 .chart-sub { font-size: 11px; color: var(--text-faint); margin-bottom: 12px; line-height: 1.5; }
+/* Always exactly 2 columns (1 below 900px) — a lone chart takes half the
+   row instead of blowing up to full width on wide screens. */
 .chart-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
   margin-top: 18px;
+}
+@media (max-width: 900px) {
+  .chart-grid { grid-template-columns: 1fr; }
 }
 /* Health-signal charts must stay wide enough to read: HARD 2×2 (never more
    columns, even on ultrawide), 1-up when a pair can't fit ~900px each. */

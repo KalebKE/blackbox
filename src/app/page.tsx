@@ -217,9 +217,13 @@ export default async function EfficiencyPage({
         </div>
         <div className="chart-grid">
           <div className="chart-card">
-            <div className="chart-label">Cache Hit Ratio by Source</div>
+            <div className="chart-label">Cache Hit Ratio by Harness</div>
             <HBars
-              items={sources.map((s) => ({ label: s.key, value: s.cache_hit_ratio * 100 }))}
+              items={sources
+                // skeleton-crew is a pipeline — a composite of the models'
+                // traffic, not a cache domain of its own.
+                .filter((s) => s.key !== "skeleton-crew")
+                .map((s) => ({ label: s.key, value: s.cache_hit_ratio * 100 }))}
               color="#34d399"
               fmt={(v) => `${Math.round(v)}%`}
               max={100}
