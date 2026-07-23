@@ -82,6 +82,28 @@ describe("reworkMatrices", () => {
     expect(typeRow!.cells.feat.reliable).toBe(false); // n < 5
   });
 
+  it("dispersion buckets by distinct directories touched", () => {
+    seedUsage("model-a", 1_000_000, "2026-07-10T10:00:00Z", "e1");
+    seedUnit("proj@one", {
+      diff_stats_json: JSON.stringify({ files: ["src/a.ts", "src/b.ts"] }), // 1 dir
+    });
+    seedUsage("model-a", 1_000_000, "2026-07-11T10:00:00Z", "e2");
+    seedUnit("proj@many", {
+      delivered_at: "2026-07-11T12:00:00Z",
+      diff_stats_json: JSON.stringify({
+        files: Array.from({ length: 9 }, (_, i) => `d${i}/f.ts`), // 9 dirs
+      }),
+    });
+    seedUsage("model-a", 1_000_000, "2026-07-12T10:00:00Z", "e3");
+    seedUnit("proj@nofiles", { delivered_at: "2026-07-12T12:00:00Z" }); // no list → Focused
+
+    const { byDispersion } = reworkMatrices("all", store);
+    const row = byDispersion.rows.find((r) => r.model === "model-a")!;
+    expect(row.cells.Focused.n).toBe(2); // 1-dir unit + no-file-list unit
+    expect(row.cells["Cross-cutting"].n).toBe(1);
+    expect(row.cells.Local.n).toBe(0);
+  });
+
   it("units without segment usage attribute to no model", () => {
     seedUnit("proj@ccc");
     const { bySize } = reworkMatrices("all", store);

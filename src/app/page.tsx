@@ -270,8 +270,10 @@ export default async function EfficiencyPage({
           All work, not just pipeline runs. Rows: each delivery attributed to the model with the
           largest token share in its segment. Cell = share of deliveries NOT reworked — rework
           means a fix/revert commit touched the same files within 7 days, the implicit operator
-          verdict git already records. n&lt;5 greyed as low-sample. Crew review/CI anchors remain
-          in Model Health Signals below.
+          verdict git already records. n&lt;5 greyed as low-sample. Dispersion is the structural
+          complexity axis — how many distinct directories a delivery touches (cross-cutting
+          changes are hard regardless of line count). Crew review/CI anchors remain in Model
+          Health Signals below.
         </div>
         <div className="chart-grid">
           <div className="chart-card">
@@ -287,6 +289,14 @@ export default async function EfficiencyPage({
             <RateHeatmap
               cols={rework.byType.cols}
               rows={rework.byType.rows}
+              emptyNote="no attributed deliveries in window"
+            />
+          </div>
+          <div className="chart-card">
+            <div className="chart-label">By Dispersion (directories touched)</div>
+            <RateHeatmap
+              cols={rework.byDispersion.cols}
+              rows={rework.byDispersion.rows}
               emptyNote="no attributed deliveries in window"
             />
           </div>

@@ -22,6 +22,8 @@ export interface UnitShares {
   at: string;
   task_type: string | null;
   rework_ref: string | null;
+  /** Distinct directories touched (structural complexity / dispersion). */
+  dirs: number;
   /** model -> fraction of segment tokens (sums to 1 when usage exists). */
   shares: Map<string, number>;
 }
@@ -46,7 +48,8 @@ export function unitModelShares(db: Database.Database, window: QualityWindow): U
   const { clause, binds } = windowClause("delivered_at", window);
   const units = db
     .prepare(
-      `SELECT ref, project, points, delivered_at AS at, task_type, rework_ref
+      `SELECT ref, project, points, delivered_at AS at, task_type, rework_ref,
+              diff_stats_json AS diff
        FROM work_units
        ${joinWhere(clause, "project IS NOT NULL AND points > 0 AND delivered_at IS NOT NULL")}
        ORDER BY delivered_at`,
@@ -58,13 +61,14 @@ export function unitModelShares(db: Database.Database, window: QualityWindow): U
     at: string;
     task_type: string | null;
     rework_ref: string | null;
+    diff: string | null;
   }[];
   if (units.length === 0) return [];
 
   const byRepo = new Map<string, UnitShares[]>();
   const out: UnitShares[] = [];
-  for (const u of units) {
-    const entry: UnitShares = { ...u, shares: new Map() };
+  for (const { diff, ...u } of units) {
+    const entry: UnitShares = { ...u, dirs: dirsOf(diff), shares: new Map() };
     out.push(entry);
     const tag = u.project.toLowerCase();
     const list = byRepo.get(tag) ?? [];
@@ -111,6 +115,19 @@ export function unitModelShares(db: Database.Database, window: QualityWindow): U
   return out;
 }
 
+// Structural complexity: distinct directories among the touched files.
+function dirsOf(diffJson: string | null): number {
+  if (diffJson === null) return 0;
+  try {
+    const files = (JSON.parse(diffJson) as { files?: string[] }).files ?? [];
+    return new Set(
+      files.map((f) => (f.includes("/") ? f.slice(0, f.lastIndexOf("/")) : ".")),
+    ).size;
+  } catch {
+    return 0;
+  }
+}
+
 function dominantModel(u: UnitShares): string | null {
   let best: string | null = null;
   let bestShare = 0;
@@ -130,6 +147,13 @@ export const SIZE_BUCKETS = [
   { key: "L/XL", sub: "5+ SP" },
 ] as const;
 
+export const DISPERSION_BUCKETS = [
+  { key: "Focused", sub: "1 dir" },
+  { key: "Local", sub: "2–3 dirs" },
+  { key: "Spread", sub: "4–7 dirs" },
+  { key: "Cross-cutting", sub: "8+ dirs" },
+] as const;
+
 export const TYPE_BUCKETS = [
   { key: "feat", sub: "" },
   { key: "fix", sub: "" },
@@ -145,6 +169,13 @@ function sizeBucket(points: number): string {
   if (points <= 2) return "S";
   if (points <= 4) return "M";
   return "L/XL";
+}
+
+function dispersionBucket(dirs: number): string {
+  if (dirs <= 1) return "Focused"; // incl. 0 (no file list)
+  if (dirs <= 3) return "Local";
+  if (dirs <= 7) return "Spread";
+  return "Cross-cutting";
 }
 
 function typeBucket(taskType: string | null): string {
@@ -167,13 +198,15 @@ export interface RateMatrix {
 export const MIN_RELIABLE_N = 5;
 
 /**
- * Rework-free rate per model × bucket. `bySize` buckets by SP, `byType` by
- * conventional-commit task type. Rows sorted by total n desc.
+ * Rework-free rate per model × bucket. `bySize` buckets by SP (volume),
+ * `byType` by conventional-commit task type, `byDispersion` by distinct
+ * directories touched (structural complexity — the sharpest predictor of
+ * rework on real data). Rows sorted by total n desc.
  */
 export function reworkMatrices(
   window: QualityWindow = "all",
   dbPath?: string,
-): { bySize: RateMatrix; byType: RateMatrix } {
+): { bySize: RateMatrix; byType: RateMatrix; byDispersion: RateMatrix } {
   return withStore((db) => {
     const units = unitModelShares(db, window);
 
@@ -219,6 +252,7 @@ export function reworkMatrices(
     return {
       bySize: build(SIZE_BUCKETS, (u) => sizeBucket(u.points)),
       byType: build(TYPE_BUCKETS, (u) => typeBucket(u.task_type)),
+      byDispersion: build(DISPERSION_BUCKETS, (u) => dispersionBucket(u.dirs)),
     };
   }, dbPath);
 }
