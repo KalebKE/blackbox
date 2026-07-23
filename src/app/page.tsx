@@ -14,7 +14,6 @@ import {
 import { ensureFresh } from "@/lib/ingest";
 import {
   byModel,
-  bySource,
   byTag,
   coverage,
   dailySeries,
@@ -60,7 +59,6 @@ export default async function EfficiencyPage({
   const daily = dailySeries(window, tagParam);
   const stacked = dailySeries(14, tagParam).slice(-14);
   const tags = byTag(window);
-  const sources = bySource(window);
   const models = byModel(window);
   const allTags = distinctTags();
   const matrix = modelComplexityMatrix(windowDays);
@@ -181,61 +179,6 @@ export default async function EfficiencyPage({
               fmt={(v) => `${v.toFixed(0)} SP`}
             />
           </div>
-        </div>
-      </section>
-
-      {/* PER SOURCE */}
-      <section className="section">
-        <div className="section-header">Per Source ({windowLabel})</div>
-        <table className="data-table">
-          <thead>
-            <tr>
-              <th>Source</th>
-              <th>Tokens</th>
-              <th>Cost</th>
-              <th>SP</th>
-              <th>Cache Hit</th>
-            </tr>
-          </thead>
-          <tbody>
-            {sources.length === 0 && (
-              <tr className="muted-row">
-                <td colSpan={5}>no data in window</td>
-              </tr>
-            )}
-            {sources.map((s) => (
-              <tr key={s.key}>
-                <td>{s.key}</td>
-                <td>{fmtTokens(s.tokens)}</td>
-                <td>{fmtMoney(s.cost_usd)}</td>
-                <td>{Math.round(s.sp)}</td>
-                <td className={s.cache_hit_ratio > 0 ? "cache-hit" : "cache-zero"}>
-                  {fmtPct(s.cache_hit_ratio)}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        <div className="caption">
-          Git history is the sole delivery record: every first-parent commit on a repo&apos;s
-          default branch is a work unit (source <span style={{ color: "#c9c9d0" }}>git</span>),
-          pointed by `**N SP**` markers or the diff-size heuristic — regardless of whether claude,
-          codex, or the crew produced it. Harness/pipeline sources show their tokens; SP lands
-          under git and the per-repo tags.
-        </div>
-        <div className="chart-card" style={{ marginTop: 18 }}>
-          <div className="chart-label">Cache Hit Ratio by Harness</div>
-          <HBars
-            items={sources
-              // Cache behavior belongs to token-burning harnesses only:
-              // skeleton-crew is a composite of the models' traffic, and
-              // SP-only sources (git) burn no tokens at all.
-              .filter((s) => s.key !== "skeleton-crew" && s.tokens > 0)
-              .map((s) => ({ label: s.key, value: s.cache_hit_ratio * 100 }))}
-            color="#34d399"
-            fmt={(v) => `${Math.round(v)}%`}
-            max={100}
-          />
         </div>
       </section>
 
