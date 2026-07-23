@@ -137,10 +137,6 @@ svg text { font-family: var(--font-mono), "JetBrains Mono", ui-monospace, monosp
 @media (max-width: 1860px) {
   .signal-grid { grid-template-columns: 1fr; }
 }
-
-/* SVG charts scale with their container — cap the upscale so ultrawide
-   monitors don't blow the 1240px-viewBox type up to poster size. */
-.chart-card svg { max-width: 1550px; margin-inline: auto; }
 .card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
 .card-badge { font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; }
 .legend {
