@@ -1,4 +1,5 @@
 import { getOffset, withStore } from "../store";
+import { seedModelRates } from "../rates";
 import * as sessionTags from "./session-tags";
 import * as claude from "./claude";
 import * as codex from "./codex";
@@ -32,6 +33,13 @@ export function runAll(
     () =>
       gitDeliveries.scan({ full: opts.full, fetch: opts.fetch, storePath: opts.storePath }),
   ];
+  // Rates first: pricing.yaml edits reach model_rates on the next pass,
+  // not only on manual backfills.
+  try {
+    withStore((db) => seedModelRates(db), opts.storePath);
+  } catch (e) {
+    console.warn(`Blackbox rate seed failed: ${e}`);
+  }
   const summaries: ScanSummary[] = [];
   for (const scan of scanners) {
     try {
