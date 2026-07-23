@@ -215,20 +215,18 @@ export default async function EfficiencyPage({
           SP is attributed by work-unit source, not harness — interactive claude/codex sessions show
           0 SP until they start registering work units (push API).
         </div>
-        <div className="chart-grid">
-          <div className="chart-card">
-            <div className="chart-label">Cache Hit Ratio by Harness</div>
-            <HBars
-              items={sources
-                // skeleton-crew is a pipeline — a composite of the models'
-                // traffic, not a cache domain of its own.
-                .filter((s) => s.key !== "skeleton-crew")
-                .map((s) => ({ label: s.key, value: s.cache_hit_ratio * 100 }))}
-              color="#34d399"
-              fmt={(v) => `${Math.round(v)}%`}
-              max={100}
-            />
-          </div>
+        <div className="chart-card" style={{ marginTop: 18 }}>
+          <div className="chart-label">Cache Hit Ratio by Harness</div>
+          <HBars
+            items={sources
+              // skeleton-crew is a pipeline — a composite of the models'
+              // traffic, not a cache domain of its own.
+              .filter((s) => s.key !== "skeleton-crew")
+              .map((s) => ({ label: s.key, value: s.cache_hit_ratio * 100 }))}
+            color="#34d399"
+            fmt={(v) => `${Math.round(v)}%`}
+            max={100}
+          />
         </div>
       </section>
 
