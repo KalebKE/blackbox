@@ -185,12 +185,50 @@ describe("breakdowns", () => {
     expect(tag).toMatchObject({ tokens: 0, sp: 3 });
   });
 
-  it("byModel: SP to the max-token model per work unit + $/SP", () => {
+  it("byModel: SP splits across models by token share within delivery segments", () => {
+    // Tag both events with the repo tag 'billfold' and add a second model's
+    // usage in the same segment: opus 3M tokens vs gemini 500k → 5 SP splits
+    // 6:1.
+    tagFixtures();
+    withStore((db) => {
+      const u2 = (db.prepare("SELECT id FROM usage_events WHERE dedup_key='u2'").get() as {
+        id: number;
+      }).id;
+      insertEventTags(db, u2, ["billfold"]);
+      upsertWorkUnit(db, {
+        source: "git",
+        project: "billfold",
+        ref: "billfold@abc",
+        points: 5,
+        points_method: "estimated",
+        delivered_at: "2026-07-01T02:00:00Z", // after both events
+        tags: ["billfold"],
+      });
+      db.exec("DELETE FROM work_units WHERE ref = 'bf1-auto'"); // keep one unit
+    }, dbPath);
+
     const models = new Map(byModel("all", dbPath).map((r) => [r.key, r]));
-    expect(models.get("claude-opus-4-8")?.sp).toBe(5);
-    expect(models.get("claude-opus-4-8")?.cost_per_sp).toBeCloseTo(30.5 / 5, 3);
-    expect(models.get("gemini-x")?.sp).toBe(0);
-    expect(models.get("gemini-x")?.cost_per_sp).toBeNull();
+    // opus: 3M of 3.5M tagged tokens → 5 * 6/7; gemini: 5 * 1/7.
+    expect(models.get("claude-opus-4-8")?.sp).toBeCloseTo((5 * 6) / 7, 3);
+    expect(models.get("gemini-x")?.sp).toBeCloseTo(5 / 7, 3);
+    expect(models.get("claude-opus-4-8")?.cost_per_sp).toBeCloseTo(30.5 / ((5 * 6) / 7), 2);
+  });
+
+  it("byModel: segments without tagged usage leave SP unattributed", () => {
+    withStore((db) => {
+      upsertWorkUnit(db, {
+        source: "git",
+        project: "lonely-repo",
+        ref: "lonely-repo@abc",
+        points: 3,
+        points_method: "estimated",
+        delivered_at: "2026-07-01T05:00:00Z",
+        tags: ["lonely-repo"],
+      });
+    }, dbPath);
+
+    const spSum = byModel("all", dbPath).reduce((s, m) => s + m.sp, 0);
+    expect(spSum).toBe(0); // no events carry the lonely-repo tag
   });
 
   it("distinctTags lists the vocabulary", () => {
