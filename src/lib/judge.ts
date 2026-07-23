@@ -186,10 +186,8 @@ function spBucket(points: number | null): string {
   if (points == null) return "?";
   if (points <= 1) return "XS";
   if (points <= 2) return "S";
-  if (points <= 5) return "M";
-  if (points <= 13) return "L";
-  if (points < 32) return "XL";
-  return "XXL";
+  if (points <= 4) return "M";
+  return "L/XL";
 }
 
 /** Calibration over ALL judged units (the gate before dashboard surfacing). */
