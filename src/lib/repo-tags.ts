@@ -83,6 +83,11 @@ export function canonicalRepoTag(name: string): string {
   return name.toLowerCase();
 }
 
+/** Display name for a repo root (repos.yaml names entry or dir basename). */
+export function repoNameForRoot(root: string): string {
+  return config().names.get(realOrSelf(root)) ?? path.basename(root);
+}
+
 /** Canonical tag for a crew repo_id (lowercase + alias map). */
 export function aliasRepoId(repoId: string): string {
   const lower = repoId.toLowerCase();

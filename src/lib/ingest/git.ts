@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import yaml from "js-yaml";
 import type Database from "better-sqlite3";
-import { getOffset, putOffset, upsertWorkUnit, withStore } from "../store";
+import { getOffset, putOffset, setWorkUnitRework, upsertWorkUnit, withStore } from "../store";
 import { estimated, explicit, type DiffStats } from "../points";
 import { canonicalRepoTag, primaryRepoRoot } from "../repo-tags";
 import { loadCrewMerges, modeTagFor, type CrewMerge } from "./crew-merges";
@@ -251,29 +251,61 @@ interface Commit {
   authorEmail: string;
   message: string;
   diff: DiffStats | null;
+  files: string[];
+  taskType: string;
 }
 
-const SHORTSTAT =
-  /(\d+) files? changed(?:, (\d+) insertions?\(\+\))?(?:, (\d+) deletions?\(-\))?/;
+// --numstat lines: "<insertions>\t<deletions>\t<path>" ("-" for binary).
+const NUMSTAT = /^(\d+|-)\t(\d+|-)\t(.+)$/;
+
+const MAX_FILES = 100;
+
+// Conventional-commit task-type buckets (the complexity TYPE axis).
+export function taskTypeOf(subject: string): string {
+  if (/^revert\b/i.test(subject)) return "revert";
+  const m = subject.match(/^(feat|fix|refactor|perf|test|docs|chore|style|build|ci)[(:!]/i);
+  if (!m) return "other";
+  const t = m[1].toLowerCase();
+  if (t === "style" || t === "build" || t === "ci") return "chore";
+  return t;
+}
 
 export function parseLog(raw: string): Commit[] {
   const out: Commit[] = [];
   for (const record of raw.split(RS)) {
     if (record.trim() === "") continue;
-    const [sha, date, authorEmail, rest] = record.split(FS, 4);
-    if (!sha || !date || rest === undefined) continue;
+    // Format ends %B with a trailing FS, so the numstat tail is unambiguously
+    // separated from the message.
+    const parts = record.split(FS);
+    if (parts.length < 5) continue;
+    const [sha, date, authorEmail, message] = parts;
+    const tail = parts.slice(4).join(FS);
+    if (!sha.trim() || !date) continue;
 
-    // rest = full message (%B) followed by the shortstat line(s).
-    const stat = rest.match(SHORTSTAT);
-    const message = stat ? rest.slice(0, stat.index).trim() : rest.trim();
-    const diff: DiffStats | null = stat
-      ? {
-          files_changed: parseInt(stat[1], 10),
-          insertions: stat[2] ? parseInt(stat[2], 10) : 0,
-          deletions: stat[3] ? parseInt(stat[3], 10) : 0,
-        }
-      : null;
-    out.push({ sha: sha.trim(), date, authorEmail, message, diff });
+    const files: string[] = [];
+    let insertions = 0;
+    let deletions = 0;
+    for (const line of tail.split("\n")) {
+      const m = line.trim().match(NUMSTAT);
+      if (!m) continue;
+      if (files.length < MAX_FILES) files.push(m[3]);
+      if (m[1] !== "-") insertions += parseInt(m[1], 10);
+      if (m[2] !== "-") deletions += parseInt(m[2], 10);
+    }
+    const filesChanged = tail.split("\n").filter((l) => NUMSTAT.test(l.trim())).length;
+    const diff: DiffStats | null =
+      filesChanged > 0 ? { files_changed: filesChanged, insertions, deletions } : null;
+
+    const msg = message.trim();
+    out.push({
+      sha: sha.trim(),
+      date,
+      authorEmail,
+      message: msg,
+      diff,
+      files,
+      taskType: taskTypeOf(msg.split("\n")[0] ?? ""),
+    });
   }
   return out;
 }
@@ -303,8 +335,8 @@ function scanRepo(
         "--first-parent",
         "-m",
         `--since=${since}`,
-        `--format=${RS}%H${FS}%cI${FS}%aE${FS}%B`,
-        "--shortstat",
+        `--format=${RS}%H${FS}%cI${FS}%aE${FS}%B${FS}`,
+        "--numstat",
         target,
       ]);
     } catch {
@@ -342,7 +374,8 @@ function scanRepo(
       points: resolved.points,
       points_method: resolved.method,
       delivered_at: deliveredAt,
-      diff_stats_json: c.diff ? JSON.stringify(c.diff) : null,
+      diff_stats_json: JSON.stringify({ ...(c.diff ?? {}), files: c.files }),
+      task_type: c.taskType,
       // Two-sided buckets: the repo's canonical tag + the mode that
       // delivered it (crew merge within ±30 min of a crew merged event).
       tags: [repoTag, modeTagFor(crewMerges, repoTag, deliveredAt)],
@@ -350,8 +383,56 @@ function scanRepo(
     if (isNew) count += 1;
   }
 
+  stampRework(db, repoName, commits);
+
   putOffset(db, SOURCE, cursorKey, newestDate);
   return count;
+}
+
+const REWORK_WINDOW_MS = 7 * 24 * 3600 * 1000;
+
+// The verifier signal: a fix/revert commit F reworks earlier deliveries in
+// the same repo that share ≥1 file, within 7 days. Implicit operator
+// feedback — "the rate at which users edit the generated text", recorded by
+// git itself. First stamp wins; accumulates as history arrives.
+function stampRework(db: Database.Database, repoName: string, commits: Commit[]): void {
+  const fixes = commits.filter(
+    (c) => (c.taskType === "fix" || c.taskType === "revert") && c.files.length > 0,
+  );
+  if (fixes.length === 0) return;
+
+  const candidates = db
+    .prepare(
+      `SELECT ref, delivered_at AS at, diff_stats_json AS diff FROM work_units
+       WHERE source = ? AND project = ? AND rework_ref IS NULL AND delivered_at >= ?`,
+    )
+    .all(
+      SOURCE,
+      repoName,
+      new Date(
+        Math.min(...fixes.map((f) => Date.parse(f.date))) - REWORK_WINDOW_MS,
+      ).toISOString(),
+    ) as { ref: string; at: string; diff: string | null }[];
+
+  for (const fix of fixes) {
+    const fixRef = `${repoName}@${fix.sha.slice(0, 12)}`;
+    const fixT = Date.parse(fix.date);
+    const fixFiles = new Set(fix.files);
+    for (const cand of candidates) {
+      if (cand.ref === fixRef) continue;
+      const t = Date.parse(cand.at);
+      if (Number.isNaN(t) || t >= fixT || fixT - t > REWORK_WINDOW_MS) continue;
+      let files: string[] = [];
+      try {
+        files = (JSON.parse(cand.diff ?? "{}") as { files?: string[] }).files ?? [];
+      } catch {
+        continue;
+      }
+      if (files.some((f) => fixFiles.has(f))) {
+        setWorkUnitRework(db, SOURCE, cand.ref, fixRef);
+      }
+    }
+  }
 }
 
 // -------------------------------------------------------------------

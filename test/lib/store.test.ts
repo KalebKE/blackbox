@@ -93,7 +93,7 @@ describe("schema", () => {
     db.close();
 
     withStore((s) => {
-      expect(schemaVersion(s)).toBe(3);
+      expect(schemaVersion(s)).toBe(4);
       const row = s
         .prepare("SELECT model, input_tokens AS n FROM usage_events WHERE dedup_key='keep-me'")
         .get() as { model: string; n: number };

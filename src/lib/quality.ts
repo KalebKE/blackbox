@@ -1,0 +1,224 @@
+import type Database from "better-sqlite3";
+import { withStore } from "./store";
+
+/**
+ * Task complexity × agent performance over ALL work (git-only deliveries).
+ *
+ * Performance = the REWORK VERIFIER: a delivery is "clean" until a
+ * fix/revert commit touches its files within 7 days (stamped by the git
+ * scanner). Objective, verifier-class signal — implicit operator feedback
+ * recorded by git itself. Complexity = two axes: SIZE (SP buckets) and TASK
+ * TYPE (conventional-commit bucket). Rows attribute each unit to the model
+ * with the largest token share in its delivery segment (same segmentation as
+ * per-model SP in metrics.ts).
+ */
+
+export type QualityWindow = number | "all";
+
+export interface UnitShares {
+  ref: string;
+  project: string;
+  points: number;
+  at: string;
+  task_type: string | null;
+  rework_ref: string | null;
+  /** model -> fraction of segment tokens (sums to 1 when usage exists). */
+  shares: Map<string, number>;
+}
+
+function windowClause(col: string, window: QualityWindow): { clause: string; binds: string[] } {
+  if (window === "all") return { clause: "", binds: [] };
+  const cutoff = new Date(Date.now() - window * 86_400_000).toISOString();
+  return { clause: `WHERE ${col} >= ?`, binds: [cutoff] };
+}
+
+function joinWhere(clause: string, pred: string): string {
+  if (clause === "") return `WHERE ${pred}`;
+  return `WHERE ${pred} AND ${clause.slice("WHERE ".length)}`;
+}
+
+/**
+ * Segment attribution shared with metrics.spByModelAttributed: partition each
+ * repo's timeline by its deliveries; each unit's segment is the usage (by
+ * repo tag) since the previous delivery, split proportionally by model.
+ */
+export function unitModelShares(db: Database.Database, window: QualityWindow): UnitShares[] {
+  const { clause, binds } = windowClause("delivered_at", window);
+  const units = db
+    .prepare(
+      `SELECT ref, project, points, delivered_at AS at, task_type, rework_ref
+       FROM work_units
+       ${joinWhere(clause, "project IS NOT NULL AND points > 0 AND delivered_at IS NOT NULL")}
+       ORDER BY delivered_at`,
+    )
+    .all(...binds) as {
+    ref: string;
+    project: string;
+    points: number;
+    at: string;
+    task_type: string | null;
+    rework_ref: string | null;
+  }[];
+  if (units.length === 0) return [];
+
+  const byRepo = new Map<string, UnitShares[]>();
+  const out: UnitShares[] = [];
+  for (const u of units) {
+    const entry: UnitShares = { ...u, shares: new Map() };
+    out.push(entry);
+    const tag = u.project.toLowerCase();
+    const list = byRepo.get(tag) ?? [];
+    list.push(entry);
+    byRepo.set(tag, list);
+  }
+
+  const tags = [...byRepo.keys()];
+  const placeholders = tags.map(() => "?").join(",");
+  const events = db
+    .prepare(
+      `SELECT t.tag AS tag, e.model AS model, e.ts AS ts,
+              (e.input_tokens + e.output_tokens + e.cache_read_tokens +
+               e.cache_write_tokens + e.reasoning_tokens) AS tok
+       FROM usage_events e JOIN usage_event_tags t ON t.event_id = e.id
+       WHERE t.tag IN (${placeholders}) AND e.model IS NOT NULL AND e.ts IS NOT NULL
+       ORDER BY t.tag, e.ts`,
+    )
+    .all(...tags) as { tag: string; model: string; ts: string; tok: number }[];
+
+  const eventsByTag = new Map<string, typeof events>();
+  for (const e of events) {
+    const list = eventsByTag.get(e.tag) ?? [];
+    list.push(e);
+    eventsByTag.set(e.tag, list);
+  }
+
+  for (const [tag, unitList] of byRepo) {
+    const evs = eventsByTag.get(tag) ?? [];
+    let i = 0;
+    for (const unit of unitList) {
+      const seg = new Map<string, number>();
+      let segTotal = 0;
+      while (i < evs.length && evs[i].ts <= unit.at) {
+        seg.set(evs[i].model, (seg.get(evs[i].model) ?? 0) + evs[i].tok);
+        segTotal += evs[i].tok;
+        i += 1;
+      }
+      if (segTotal > 0) {
+        for (const [model, tok] of seg) unit.shares.set(model, tok / segTotal);
+      }
+    }
+  }
+  return out;
+}
+
+function dominantModel(u: UnitShares): string | null {
+  let best: string | null = null;
+  let bestShare = 0;
+  for (const [model, share] of u.shares) {
+    if (share > bestShare) {
+      best = model;
+      bestShare = share;
+    }
+  }
+  return best;
+}
+
+export const SIZE_BUCKETS = [
+  { key: "XS", sub: "1 SP" },
+  { key: "S", sub: "2 SP" },
+  { key: "M", sub: "3–4 SP" },
+  { key: "L/XL", sub: "5+ SP" },
+] as const;
+
+export const TYPE_BUCKETS = [
+  { key: "feat", sub: "" },
+  { key: "fix", sub: "" },
+  { key: "refactor", sub: "" },
+  { key: "test", sub: "" },
+  { key: "docs", sub: "" },
+  { key: "chore", sub: "" },
+  { key: "other", sub: "" },
+] as const;
+
+function sizeBucket(points: number): string {
+  if (points <= 1) return "XS";
+  if (points <= 2) return "S";
+  if (points <= 4) return "M";
+  return "L/XL";
+}
+
+function typeBucket(taskType: string | null): string {
+  const known = new Set(["feat", "fix", "refactor", "test", "docs", "chore"]);
+  if (taskType && known.has(taskType)) return taskType;
+  return "other"; // incl. perf/revert/null — small populations fold here
+}
+
+export interface RateCell {
+  rate: number;
+  n: number;
+  reliable: boolean;
+}
+
+export interface RateMatrix {
+  cols: { key: string; sub: string }[];
+  rows: { model: string; cells: Record<string, RateCell> }[];
+}
+
+export const MIN_RELIABLE_N = 5;
+
+/**
+ * Rework-free rate per model × bucket. `bySize` buckets by SP, `byType` by
+ * conventional-commit task type. Rows sorted by total n desc.
+ */
+export function reworkMatrices(
+  window: QualityWindow = "all",
+  dbPath?: string,
+): { bySize: RateMatrix; byType: RateMatrix } {
+  return withStore((db) => {
+    const units = unitModelShares(db, window);
+
+    const build = (
+      cols: readonly { key: string; sub: string }[],
+      bucketOf: (u: UnitShares) => string,
+    ): RateMatrix => {
+      const byModel = new Map<string, Map<string, { clean: number; n: number }>>();
+      for (const u of units) {
+        const model = dominantModel(u);
+        if (model === null) continue;
+        const bucket = bucketOf(u);
+        const buckets = byModel.get(model) ?? new Map();
+        const cell = buckets.get(bucket) ?? { clean: 0, n: 0 };
+        cell.n += 1;
+        if (u.rework_ref === null) cell.clean += 1;
+        buckets.set(bucket, cell);
+        byModel.set(model, buckets);
+      }
+
+      const rows = [...byModel.entries()]
+        .map(([model, buckets]) => {
+          const cells: Record<string, RateCell> = {};
+          let total = 0;
+          for (const c of cols) {
+            const cell = buckets.get(c.key);
+            const n = cell?.n ?? 0;
+            total += n;
+            cells[c.key] = {
+              rate: n > 0 ? (cell!.clean / n) : 0,
+              n,
+              reliable: n >= MIN_RELIABLE_N,
+            };
+          }
+          return { model, cells, total };
+        })
+        .sort((a, b) => b.total - a.total)
+        .map(({ model, cells }) => ({ model, cells }));
+
+      return { cols: [...cols], rows };
+    };
+
+    return {
+      bySize: build(SIZE_BUCKETS, (u) => sizeBucket(u.points)),
+      byType: build(TYPE_BUCKETS, (u) => typeBucket(u.task_type)),
+    };
+  }, dbPath);
+}

@@ -1,6 +1,7 @@
 import type Database from "better-sqlite3";
 import { allModelRates, countUsageEvents, countWorkUnits, offsetsFor, withStore } from "./store";
 import { costFromRates, match, type Rate } from "./rates";
+import { unitModelShares } from "./quality";
 
 /**
  * Efficiency metrics computed over blackbox's canonical store ONLY.
@@ -373,69 +374,13 @@ function spByGroup(
   return new Map(rows.map((r) => [r.k, r.sp]));
 }
 
-// Model SP attribution: partition each repo's timeline by its deliveries
-// (work units, matched to usage through the shared repo TAG), then split each
-// unit's points across models proportionally to the tokens they contributed
-// in that segment. Segments with no tagged usage leave their points
-// unattributed (per-model SP sums ≤ fleet SP — honest, not forced).
+// Model SP attribution: shared segment logic in quality.ts — each unit's
+// points split across models by token share within its delivery segment.
 function spByModelAttributed(db: Database.Database, window: MetricsWindow): Map<string, number> {
-  const { clause, binds } = windowClause("delivered_at", window);
-  const units = db
-    .prepare(
-      `SELECT project, points, delivered_at AS at FROM work_units
-       ${joinWhere(clause, "project IS NOT NULL AND points > 0 AND delivered_at IS NOT NULL")}
-       ORDER BY delivered_at`,
-    )
-    .all(...binds) as { project: string; points: number; at: string }[];
-  if (units.length === 0) return new Map();
-
-  const byRepo = new Map<string, { points: number; at: string }[]>();
-  for (const u of units) {
-    const tag = u.project.toLowerCase();
-    const list = byRepo.get(tag) ?? [];
-    list.push({ points: u.points, at: u.at });
-    byRepo.set(tag, list);
-  }
-
-  const tags = [...byRepo.keys()];
-  const placeholders = tags.map(() => "?").join(",");
-  // Full-history usage per repo tag: segments may start before the window.
-  const events = db
-    .prepare(
-      `SELECT t.tag AS tag, e.model AS model, e.ts AS ts,
-              (e.input_tokens + e.output_tokens + e.cache_read_tokens +
-               e.cache_write_tokens + e.reasoning_tokens) AS tok
-       FROM usage_events e JOIN usage_event_tags t ON t.event_id = e.id
-       WHERE t.tag IN (${placeholders}) AND e.model IS NOT NULL AND e.ts IS NOT NULL
-       ORDER BY t.tag, e.ts`,
-    )
-    .all(...tags) as { tag: string; model: string; ts: string; tok: number }[];
-
-  const eventsByTag = new Map<string, typeof events>();
-  for (const e of events) {
-    const list = eventsByTag.get(e.tag) ?? [];
-    list.push(e);
-    eventsByTag.set(e.tag, list);
-  }
-
   const acc = new Map<string, number>();
-  for (const [tag, unitList] of byRepo) {
-    const evs = eventsByTag.get(tag) ?? [];
-    let i = 0;
-    for (const unit of unitList) {
-      // Segment: events up to this delivery (since the previous one).
-      const seg = new Map<string, number>();
-      let segTotal = 0;
-      while (i < evs.length && evs[i].ts <= unit.at) {
-        seg.set(evs[i].model, (seg.get(evs[i].model) ?? 0) + evs[i].tok);
-        segTotal += evs[i].tok;
-        i += 1;
-      }
-      if (segTotal > 0) {
-        for (const [model, tok] of seg) {
-          acc.set(model, (acc.get(model) ?? 0) + unit.points * (tok / segTotal));
-        }
-      }
+  for (const u of unitModelShares(db, window)) {
+    for (const [model, share] of u.shares) {
+      acc.set(model, (acc.get(model) ?? 0) + u.points * share);
     }
   }
   return acc;

@@ -270,6 +270,61 @@ describe("git scanner", () => {
     expect(found).toEqual([fs.realpathSync(repo)]);
   });
 
+  it("task types + file lists are captured; fix commits stamp rework on earlier units", () => {
+    const repo = makeRepo("reworked");
+    commit(repo, "core.ts", 60, "feat: build the thing");
+    commit(repo, "other.ts", 30, "docs(readme): unrelated");
+    commit(repo, "core.ts", 10, "fix: the thing was broken");
+
+    expect(scan({ storePath: store, repos: [repo], sinceFloor: "2026-07-01" }).count).toBe(3);
+
+    const units = withStore(
+      (db) =>
+        db
+          .prepare(
+            "SELECT title, task_type AS tt, rework_ref AS rw, diff_stats_json AS d FROM work_units WHERE source='git' ORDER BY delivered_at",
+          )
+          .all() as { title: string; tt: string; rw: string | null; d: string }[],
+      store,
+    );
+
+    expect(units.map((u) => u.tt)).toEqual(["feat", "docs", "fix"]);
+    // The feat touched core.ts and got fixed within 7 days → reworked.
+    expect(units[0].rw).toMatch(/^reworked@[0-9a-f]{12}$/);
+    // The docs commit touched a different file → clean.
+    expect(units[1].rw).toBeNull();
+    expect(JSON.parse(units[0].d).files).toEqual(["core.ts"]);
+  });
+
+  it("rework respects the 7-day window and survives rescans", () => {
+    const repo = makeRepo("windowed");
+    // Commit at a controlled date, then a fix 10 days later — no stamp.
+    fs.writeFileSync(path.join(repo, "a.ts"), "x");
+    sh(repo, ["add", "."]);
+    sh(repo, ["commit", "-q", "-m", "feat: old work"], {
+      GIT_AUTHOR_DATE: "2026-07-01T00:00:00Z",
+      GIT_COMMITTER_DATE: "2026-07-01T00:00:00Z",
+    });
+    fs.writeFileSync(path.join(repo, "a.ts"), "y");
+    sh(repo, ["add", "."]);
+    sh(repo, ["commit", "-q", "-m", "fix: late fix"], {
+      GIT_AUTHOR_DATE: "2026-07-11T00:00:00Z",
+      GIT_COMMITTER_DATE: "2026-07-11T00:00:00Z",
+    });
+
+    scan({ storePath: store, repos: [repo], sinceFloor: "2026-06-01" });
+    const rework = withStore(
+      (db) =>
+        (db
+          .prepare(
+            "SELECT rework_ref AS rw FROM work_units WHERE source='git' AND title LIKE 'feat%'",
+          )
+          .get() as { rw: string | null }).rw,
+      store,
+    );
+    expect(rework).toBeNull(); // 10 days > window
+  });
+
   it("empty-diff commits are skipped", () => {
     const repo = makeRepo("empty");
     commit(repo, "a.ts", 10, "real");

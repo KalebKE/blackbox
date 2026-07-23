@@ -13,7 +13,7 @@ import { config, openWritable } from "./db";
  * usage_event_tags / session_tags / work_unit_tags (v2), session_behavior (v3).
  */
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 const DDL = [
   `CREATE TABLE IF NOT EXISTS usage_events (
@@ -152,6 +152,9 @@ export interface WorkUnitRow {
   started_at?: string | null;
   delivered_at?: string | null;
   diff_stats_json?: string | object | null;
+  task_type?: string | null;
+  rework_ref?: string | null;
+  judged_json?: string | null;
   tags?: string[] | null;
 }
 
@@ -182,6 +185,7 @@ export function ensureSchema(db: Database.Database): void {
   const v = schemaVersion(db);
   if (v < 2 || !columnExists(db, "usage_events", "cwd")) migrateV2(db);
   if (v < 3 || !columnExists(db, "usage_events", "thinking_chars")) migrateV3(db);
+  if (v < 4 || !columnExists(db, "work_units", "task_type")) migrateV4(db);
   if (v < SCHEMA_VERSION) db.pragma(`user_version = ${SCHEMA_VERSION}`);
 }
 
@@ -220,6 +224,19 @@ function migrateV3(db: Database.Database): void {
     }
   }
   for (const stmt of V3_DDL) db.exec(stmt);
+}
+
+// v3 → v4: task complexity × performance facts on work units — task_type
+// (conventional-commit bucket), rework_ref (the fix/revert that reworked
+// this delivery — the verifier signal), judged_json (LLM-judge verdict,
+// calibration-gated).
+function migrateV4(db: Database.Database): void {
+  for (const col of ["task_type TEXT", "rework_ref TEXT", "judged_json TEXT"]) {
+    const name = col.split(" ")[0];
+    if (!columnExists(db, "work_units", name)) {
+      db.exec(`ALTER TABLE work_units ADD COLUMN ${col}`);
+    }
+  }
 }
 
 /** Open the canonical store (creating it on first use) with schema ensured. */
@@ -374,6 +391,9 @@ export function upsertSessionBehavior(db: Database.Database, b: SessionBehaviorR
 /**
  * Upsert a work unit keyed on (source, ref). INSERT OR REPLACE so a rescan
  * refreshes points/diff stats; a :tags list is written for the upserted row.
+ * `rework_ref` and `judged_json` CARRY FORWARD from the existing row when
+ * the incoming one doesn't set them — a rescan must never wipe the rework
+ * verifier stamp or a paid-for judge verdict.
  */
 export function upsertWorkUnit(db: Database.Database, u: WorkUnitRow): void {
   const diff =
@@ -383,11 +403,19 @@ export function upsertWorkUnit(db: Database.Database, u: WorkUnitRow): void {
         ? u.diff_stats_json
         : JSON.stringify(u.diff_stats_json);
 
+  const existing = db
+    .prepare(
+      "SELECT task_type, rework_ref, judged_json FROM work_units WHERE source = ? AND ref = ?",
+    )
+    .get(u.source ?? null, u.ref ?? null) as
+    | { task_type: string | null; rework_ref: string | null; judged_json: string | null }
+    | undefined;
+
   db.prepare(`
     INSERT OR REPLACE INTO work_units
       (source, project, ref, title, points, points_method, started_at,
-       delivered_at, diff_stats_json)
-    VALUES (?,?,?,?,?,?,?,?,?)
+       delivered_at, diff_stats_json, task_type, rework_ref, judged_json)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
   `).run(
     u.source ?? null,
     u.project ?? null,
@@ -398,6 +426,9 @@ export function upsertWorkUnit(db: Database.Database, u: WorkUnitRow): void {
     u.started_at ?? null,
     u.delivered_at ?? null,
     diff,
+    u.task_type ?? existing?.task_type ?? null,
+    u.rework_ref ?? existing?.rework_ref ?? null,
+    u.judged_json ?? existing?.judged_json ?? null,
   );
 
   if (u.tags && u.tags.length > 0) {
@@ -411,6 +442,32 @@ export function upsertWorkUnit(db: Database.Database, u: WorkUnitRow): void {
       for (const tag of u.tags) stmt.run(row.id, tag);
     }
   }
+}
+
+/** Stamp the rework verifier: `ref` was reworked by `reworkRef`. */
+export function setWorkUnitRework(
+  db: Database.Database,
+  source: string,
+  ref: string,
+  reworkRef: string,
+): void {
+  db.prepare(
+    "UPDATE work_units SET rework_ref = ? WHERE source = ? AND ref = ? AND rework_ref IS NULL",
+  ).run(reworkRef, source, ref);
+}
+
+/** Store an LLM-judge verdict (cached; overwritten only by an explicit re-judge). */
+export function setWorkUnitJudged(
+  db: Database.Database,
+  source: string,
+  ref: string,
+  judgedJson: string,
+): void {
+  db.prepare("UPDATE work_units SET judged_json = ? WHERE source = ? AND ref = ?").run(
+    judgedJson,
+    source,
+    ref,
+  );
 }
 
 export function countWorkUnits(db: Database.Database): number {

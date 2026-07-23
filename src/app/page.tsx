@@ -1,7 +1,6 @@
 import type { JSX } from "react";
 import { FilterBar } from "@/components/filter-bar";
 import {
-  ComplexityHeatmap,
   EditsChart,
   HBars,
   HeroChart,
@@ -10,6 +9,7 @@ import {
   StackedChart,
   ThinkingScatter,
   CoverageMatrixChart,
+  RateHeatmap,
 } from "@/components/charts";
 import { ensureFresh } from "@/lib/ingest";
 import {
@@ -29,7 +29,7 @@ import {
   reasoningByEffort,
   thinkingPoints,
 } from "@/lib/discipline";
-import { modelComplexityMatrix } from "@/lib/crew-queries";
+import { reworkMatrices } from "@/lib/quality";
 import { fmtMoney, fmtPct, fmtTokens } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
@@ -61,7 +61,7 @@ export default async function EfficiencyPage({
   const tags = byTag(window);
   const models = byModel(window);
   const allTags = distinctTags();
-  const matrix = modelComplexityMatrix(windowDays);
+  const rework = reworkMatrices(window);
   const reasoning = reasoningByEffort(window);
   const thinking = thinkingPoints(window);
   const edits = editsRows(window);
@@ -263,47 +263,32 @@ export default async function EfficiencyPage({
         </div>
       </section>
 
-      {/* MODEL × COMPLEXITY */}
+      {/* MODEL × COMPLEXITY — REWORK-FREE RATE */}
       <section className="section">
-        <div className="section-header">Model × Complexity Success Rate</div>
-        <div className="warn-banner">
-          ⚠ Not yet tune-ready. Cells below n=5 are greyed as low-sample noise.
-        </div>
+        <div className="section-header">Model × Complexity — Rework-Free Rate ({windowLabel})</div>
         <div className="section-note">
-          Rows: every model that ran implementing in the window. Cols: complexity bucketed by story
-          points. Cell = success rate with sample size n; success = outcome merged; operator-shaped
-          endings (human_required, watch kills, non-pipeline runs) are excluded rather than counted
-          as failures.
+          All work, not just pipeline runs. Rows: each delivery attributed to the model with the
+          largest token share in its segment. Cell = share of deliveries NOT reworked — rework
+          means a fix/revert commit touched the same files within 7 days, the implicit operator
+          verdict git already records. n&lt;5 greyed as low-sample. Crew review/CI anchors remain
+          in Model Health Signals below.
         </div>
-        <div className="chart-card">
-          <div className="card-head">
-            <span className="chart-label" style={{ marginBottom: 0 }}>
-              Post-fix · since {matrix.since_iso.slice(0, 16).replace("T", " ")} UTC
-            </span>
-            <div className="legend" style={{ marginBottom: 0 }}>
-              <span>
-                <span className="legend-swatch" style={{ background: "rgba(52,211,153,0.55)" }} />
-                ≥75%
-              </span>
-              <span>
-                <span className="legend-swatch" style={{ background: "rgba(245,158,11,0.4)" }} />
-                55–74%
-              </span>
-              <span>
-                <span className="legend-swatch" style={{ background: "rgba(248,113,113,0.4)" }} />
-                &lt;55%
-              </span>
-              <span>
-                <span
-                  className="legend-swatch"
-                  style={{ background: "#111114", border: "1px solid #1c1c20" }}
-                />
-                n&lt;5
-              </span>
-            </div>
+        <div className="chart-grid">
+          <div className="chart-card">
+            <div className="chart-label">By Size (story points)</div>
+            <RateHeatmap
+              cols={rework.bySize.cols}
+              rows={rework.bySize.rows}
+              emptyNote="no attributed deliveries in window"
+            />
           </div>
-          <div style={{ marginTop: 12 }}>
-            <ComplexityHeatmap matrix={matrix} />
+          <div className="chart-card">
+            <div className="chart-label">By Task Type (conventional commits)</div>
+            <RateHeatmap
+              cols={rework.byType.cols}
+              rows={rework.byType.rows}
+              emptyNote="no attributed deliveries in window"
+            />
           </div>
         </div>
       </section>

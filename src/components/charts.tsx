@@ -2,7 +2,6 @@ import type { JSX } from "react";
 import { fmtDay } from "@/lib/format";
 import type { DailyRow } from "@/lib/metrics";
 import type { CoverageEntry, ReasoningByEffort, ThinkingPoint } from "@/lib/discipline";
-import type { ComplexityMatrix } from "@/lib/crew-queries";
 
 /**
  * Server-rendered SVG charts, ported 1:1 from the design reference
@@ -259,42 +258,54 @@ function successCellStyle(rate: number | null, n: number): { bg: string; fg: str
   return { bg: `rgba(248,113,113,${0.14 + 0.34 * t})`, fg: "#f4bcbc", low: false };
 }
 
-const CX_COLS: { key: string; sp: string; bucket: keyof ComplexityMatrix["rows"][0]["by_bucket"] }[] = [
-  { key: "XS", sp: "1", bucket: "trivial" },
-  { key: "S", sp: "2", bucket: "small" },
-  { key: "M", sp: "3–4", bucket: "medium" },
-  { key: "L/XL", sp: "5+", bucket: "large" },
-  { key: "?", sp: "n/a", bucket: "unknown" },
-];
+export interface RateHeatmapCol {
+  key: string;
+  sub: string;
+}
 
-export function ComplexityHeatmap({ matrix }: { matrix: ComplexityMatrix }): JSX.Element {
-  const rows = matrix.rows;
+export interface RateHeatmapRow {
+  model: string;
+  cells: Record<string, { rate: number; n: number; reliable: boolean }>;
+}
+
+/** Generic model × bucket rate heatmap (rework-free rate, etc.). */
+export function RateHeatmap({
+  cols,
+  rows,
+  emptyNote,
+}: {
+  cols: RateHeatmapCol[];
+  rows: RateHeatmapRow[];
+  emptyNote: string;
+}): JSX.Element {
   const w = 1240;
   const labelW = 236;
   const headerH = 46;
   const rowH = 54;
   const gap = 5;
-  const colW = (w - labelW) / CX_COLS.length;
+  const colW = (w - labelW) / cols.length;
   const h = headerH + Math.max(rows.length, 1) * rowH;
 
   return (
     <svg viewBox={`0 0 ${w} ${h}`} style={svgStyle}>
-      {CX_COLS.map((c, ci) => {
+      {cols.map((c, ci) => {
         const cx = labelW + ci * colW + colW / 2;
         return (
           <g key={ci}>
-            <text x={cx} y={22} textAnchor="middle" fontSize={14} fontWeight={700} fill="#c9c9d0">
+            <text x={cx} y={22} textAnchor="middle" fontSize={16} fontWeight={700} fill="#c9c9d0">
               {c.key}
             </text>
-            <text x={cx} y={38} textAnchor="middle" fontSize={11} fill="#5c5c64">
-              {c.sp} SP
-            </text>
+            {c.sub && (
+              <text x={cx} y={38} textAnchor="middle" fontSize={12} fill="#5c5c64">
+                {c.sub}
+              </text>
+            )}
           </g>
         );
       })}
       {rows.length === 0 && (
-        <text x={0} y={headerH + 20} fontSize={12} fill="#5c5c64">
-          no merged pipeline runs in window
+        <text x={0} y={headerH + 20} fontSize={13} fill="#5c5c64">
+          {emptyNote}
         </text>
       )}
       {rows.map((r, ri) => {
@@ -302,11 +313,11 @@ export function ComplexityHeatmap({ matrix }: { matrix: ComplexityMatrix }): JSX
         const cy = y + rowH / 2;
         return (
           <g key={ri}>
-            <text x={0} y={cy + 4} fontSize={12.5} fill="#c9c9d0">
+            <text x={0} y={cy + 4} fontSize={14} fill="#c9c9d0">
               {r.model}
             </text>
-            {CX_COLS.map((c, ci) => {
-              const cell = r.by_bucket[c.bucket];
+            {cols.map((c, ci) => {
+              const cell = r.cells[c.key] ?? { rate: 0, n: 0, reliable: false };
               const st = successCellStyle(cell.n > 0 ? cell.rate : null, cell.n);
               const x = labelW + ci * colW + gap / 2;
               const label = cell.n === 0 ? "—" : `${Math.round(cell.rate * 100)}%`;
