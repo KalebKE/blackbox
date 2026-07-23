@@ -43,5 +43,6 @@
   },
   "bin": {
     "blackbox": "bin/blackbox.js"
-  }
+  },
+  "license": "Apache-2.0"
 }

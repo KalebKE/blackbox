@@ -203,3 +203,7 @@ real store (fleet + per-tag/source/model totals byte-equal; see
 `docs/design/efficiency-handoff.md` + `efficiency-reference.dc.html` — the
 dashboard is a pixel-faithful implementation of that handoff; the SVG chart
 components in `src/components/charts.tsx` are direct ports of its renderers.
+
+## License
+
+Apache-2.0.
