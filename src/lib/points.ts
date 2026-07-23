@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import yaml from "js-yaml";
-import { pointsSection } from "./config";
+import { pointsMode, pointsSection, type PointsMode } from "./config";
 
 /**
  * Deterministic, layered story-point resolver.
@@ -11,9 +11,15 @@ import { pointsSection } from "./config";
  *
  *  1. explicit  — markdown markers `**N SP**` / `**Points:** N` in a body
  *  2. label     — effort labels (low/xs→1 … xhigh/xl→8)
- *  3. estimated — diff-size buckets over {files_changed, insertions+deletions};
- *                 the point value is the MAX of the two dimensions' buckets
- *                 (growing a diff never lowers the estimate — monotonic).
+ *  3. fallback  — governed by `points.mode` (config.yaml):
+ *       estimate (default) — diff-size buckets over {files_changed,
+ *                 insertions+deletions}; point value is the MAX of the two
+ *                 dimensions' buckets (growing a diff never lowers the
+ *                 estimate — monotonic)
+ *       constant — every delivery with a non-empty diff = 1 point
+ *                 (tokens/SP degenerates to tokens-per-delivery)
+ *       strict   — 0 points, method "none" (delivery tracked, contributes
+ *                 nothing to /SP math)
  *
  * Label map and diff buckets are CONFIGURABLE via `~/.blackbox/points.yaml`
  * (env `BLACKBOX_POINTS`), typically written by `npm run points:tune`.
@@ -24,7 +30,7 @@ import { pointsSection } from "./config";
  * Pure resolution core; config loading is the only I/O.
  */
 
-export type PointsMethod = "explicit" | "label" | "estimated";
+export type PointsMethod = "explicit" | "label" | "estimated" | "constant" | "none";
 
 export interface DiffStats {
   files_changed?: number;
@@ -95,18 +101,27 @@ export function clearPointsCache(): void {
   warned = false;
 }
 
+const LADDER_KEYS = ["effort_labels", "files_buckets", "lines_buckets", "max_bucket"];
+
+/** Whether an inline `points:` section carries ladder config (vs only `mode`). */
+export function hasLadderKeys(section: Record<string, unknown> | null): boolean {
+  return section !== null && LADDER_KEYS.some((k) => section[k] !== undefined);
+}
+
 /**
- * Active config. Precedence: BLACKBOX_POINTS file > config.yaml `points:`
- * section > legacy points.yaml > shipped defaults. Note `tune --write` emits
- * points.yaml — a hand-written `points:` section in config.yaml shadows it.
+ * Active LADDER config. Precedence: BLACKBOX_POINTS file > config.yaml
+ * `points:` section (only when it has ladder keys — a `mode:`-only section
+ * is policy, not tuning) > legacy points.yaml > shipped defaults. Note
+ * `tune --write` emits points.yaml — inline ladder keys shadow it.
  */
 export function pointsConfig(): PointsConfig {
   const p = pointsConfigPath();
   const envSet = process.env.BLACKBOX_POINTS !== undefined;
   if (!envSet) {
     const inline = pointsSection();
-    if (inline !== null) {
-      const cfg = normalizeConfig(inline);
+    if (hasLadderKeys(inline)) {
+      const { mode: _mode, ...ladder } = inline!;
+      const cfg = normalizeConfig(ladder);
       if (cfg !== null) return cfg;
       warnOnce("config.yaml points: section is invalid or non-monotonic — using defaults");
       return DEFAULT_POINTS_CONFIG;
@@ -215,8 +230,44 @@ function warnOnce(msg: string): void {
 // Resolution
 // -------------------------------------------------------------------
 
-export function resolve(input: PointsInput, config?: PointsConfig): PointsResult {
-  return explicit(input.body) ?? label(input.label, config) ?? estimated(input.diff, config);
+/**
+ * Full resolution for push producers: explicit marker → label → the
+ * mode-dependent fallback layer. Explicit and label ALWAYS win — the mode
+ * only decides what happens when the producer said nothing.
+ */
+export function resolve(input: PointsInput, config?: PointsConfig, mode?: PointsMode): PointsResult {
+  return (
+    explicit(input.body) ?? label(input.label, config) ?? fallbackLayer(input.diff, config, mode)
+  );
+}
+
+/**
+ * Policy-aware resolution for git deliveries (no label channel): explicit
+ * marker in the commit message → mode fallback. An empty diff is never a
+ * delivery in any mode.
+ */
+export function resolveDelivery(
+  message: string | null | undefined,
+  diff: DiffStats | null | undefined,
+  mode?: PointsMode,
+): PointsResult {
+  return explicit(message) ?? fallbackLayer(diff, undefined, mode);
+}
+
+function fallbackLayer(
+  diff: DiffStats | null | undefined,
+  config?: PointsConfig,
+  mode?: PointsMode,
+): PointsResult {
+  const m = mode ?? pointsMode();
+  if (m === "estimate") return estimated(diff, config);
+  if (!diffPresent(diff)) return null; // no deliverable diff → overhead, every mode
+  return m === "constant" ? { points: 1, method: "constant" } : { points: 0, method: "none" };
+}
+
+function diffPresent(diff: DiffStats | null | undefined): boolean {
+  if (!diff || typeof diff !== "object") return false;
+  return nn(diff.files_changed) > 0 || nn(diff.insertions) + nn(diff.deletions) > 0;
 }
 
 export function explicit(body: string | null | undefined): PointsResult {

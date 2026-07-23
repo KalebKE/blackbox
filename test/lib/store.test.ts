@@ -93,7 +93,7 @@ describe("schema", () => {
     db.close();
 
     withStore((s) => {
-      expect(schemaVersion(s)).toBe(4);
+      expect(schemaVersion(s)).toBe(5);
       const row = s
         .prepare("SELECT model, input_tokens AS n FROM usage_events WHERE dedup_key='keep-me'")
         .get() as { model: string; n: number };
@@ -336,6 +336,39 @@ describe("work_units / rates / offsets / session_tags", () => {
       upsertSessionTags(db, "claude", "s9", ["oncall", "billfold"]);
       expect(getSessionTags(db, "claude", "s9")).toEqual(["oncall", "billfold"]);
       expect(getSessionTags(db, null, "s9")).toBeNull();
+    }, dbPath);
+  });
+});
+
+describe("v5 migration (points_method CHECK widening)", () => {
+  it("rebuilds a pre-v5 work_units table preserving rows and ids", () => {
+    const t = tmpDir("v5");
+    const dbPath = path.join(t.dir, "store.db");
+    const raw = new Database(dbPath);
+    raw.exec(`
+      CREATE TABLE work_units (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        source TEXT, project TEXT, ref TEXT, title TEXT,
+        points REAL,
+        points_method TEXT CHECK (points_method IN ('explicit','label','estimated')),
+        started_at TEXT, delivered_at TEXT, diff_stats_json TEXT,
+        task_type TEXT, rework_ref TEXT, judged_json TEXT,
+        UNIQUE(source, ref)
+      );
+      INSERT INTO work_units (id, source, ref, points, points_method, task_type)
+        VALUES (7, 'git', 'r@abc', 3, 'estimated', 'feat');
+    `);
+    raw.pragma("user_version = 4");
+    raw.close();
+
+    withStore((db) => {
+      // old row survived with its id; new methods are now insertable
+      const row = db.prepare("SELECT id, points, points_method, task_type FROM work_units").get() as Record<string, unknown>;
+      expect(row).toEqual({ id: 7, points: 3, points_method: "estimated", task_type: "feat" });
+      db.prepare(
+        "INSERT INTO work_units (source, ref, points, points_method) VALUES ('git', 'r@def', 1, 'constant'), ('git', 'r@ghi', 0, 'none')",
+      ).run();
+      expect((db.prepare("SELECT COUNT(*) c FROM work_units").get() as { c: number }).c).toBe(3);
     }, dbPath);
   });
 });

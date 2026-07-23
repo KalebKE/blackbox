@@ -36,13 +36,20 @@ divides by output — per fleet, per tag, per model.
 
 ## Story points
 
-The deliverable IS the commit: every first-parent commit on a repo's default
-branch becomes a work unit. Points resolve in order: an explicit `**N SP**`
-marker in the commit message → a label (`points`/`label` via the push API) →
-the **diff-size heuristic** (files-changed and lines-changed bucket ladders,
-shipped defaults in `src/lib/points.ts`). The heuristic is configurable
-(`~/.blackbox/points.yaml` or config.yaml `points:`) and tunable against
-your own labeled units (`blackbox tune --write`, needs ≥20 samples).
+Points are **unitless** — blackbox never interprets them, it only divides
+tokens/$ by them. The deliverable IS the commit: every first-parent commit on
+a repo's default branch becomes a work unit. Explicit `**N SP**` markers and
+labels (push API) always win; what happens when you said nothing is **your
+policy** (`points.mode` in config.yaml, or `blackbox init --points-mode …`):
+
+- **estimate** (default) — the diff-size heuristic (files/lines bucket
+  ladders, tunable against your own labeled units via `blackbox tune
+  --write`, ≥20 samples).
+- **constant** — every delivery = 1 point; tokens/SP is pure
+  tokens-per-delivery, assumption-free for teams that don't point.
+- **strict** — no fallback; unpointed commits stay visible as 0-SP
+  deliveries and contribute nothing to /SP math.
+
 Rework detection then stamps any delivery that a later fix/revert touches —
 that single verifier drives Delivery Health and all four matrices.
 

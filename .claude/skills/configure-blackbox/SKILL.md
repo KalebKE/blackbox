@@ -33,6 +33,13 @@ bins aren't linked). Human-readable reference: `docs/SETUP.md`.
      email). Ask the user whether delivery tracking should count ALL commit
      authors (default) or only theirs; if only theirs, re-run
      `init --force --authors <email>`.
+   - Ask which pointing policy fits their workflow (points are unitless;
+     explicit `**N SP**` markers/labels always win — this is the fallback):
+     `estimate` (default; diff-size heuristic) for "just give me a size
+     signal", `constant` (1 point per delivery — pure tokens-per-delivery)
+     for teams that don't point, `strict` (explicit only, else 0 SP) for
+     teams with a real pointing discipline. Pass `--points-mode <m>` when
+     not estimate.
 
 4. **Machine-specific config** (edit `~/.blackbox/config.yaml`; full
    reference `data/config.example.yaml`):

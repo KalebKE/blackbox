@@ -60,7 +60,7 @@ const workSchema = z.object({
   project: z.string().optional(),
   title: z.string().optional(),
   points: z.number().optional(),
-  points_method: z.enum(["explicit", "label", "estimated"]).optional(),
+  points_method: z.enum(["explicit", "label", "estimated", "constant", "none"]).optional(),
   body: z.string().optional(),
   label: z.string().optional(),
   started_at: z.string().optional(),

@@ -5,7 +5,7 @@ import path from "node:path";
 import type Database from "better-sqlite3";
 import { getOffset, putOffset, setWorkUnitRework, upsertWorkUnit, withStore } from "../store";
 import { crew, legacyReposSection, realOrSelf, reposSection, type ReposSection } from "../config";
-import { estimated, explicit, type DiffStats } from "../points";
+import { resolveDelivery, type DiffStats } from "../points";
 import { canonicalRepoTag, primaryRepoRoot } from "../repo-tags";
 import { loadCrewMerges, modeTagFor, type CrewMerge } from "./crew-merges";
 import { stampScan, type ScanSummary } from "./util";
@@ -306,7 +306,7 @@ function scanRepo(
     if (c.date > newestDate) newestDate = c.date;
     if (authors.length > 0 && !authors.some((a) => c.authorEmail.includes(a))) continue;
 
-    const resolved = explicit(c.message) ?? estimated(c.diff);
+    const resolved = resolveDelivery(c.message, c.diff);
     if (resolved === null) continue; // empty diff, no marker → not a delivery
 
     const ref = `${repoName}@${c.sha.slice(0, 12)}`;

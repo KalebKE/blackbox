@@ -13,7 +13,7 @@ import { config, openWritable } from "./db";
  * usage_event_tags / session_tags / work_unit_tags (v2), session_behavior (v3).
  */
 
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 const DDL = [
   `CREATE TABLE IF NOT EXISTS usage_events (
@@ -45,7 +45,7 @@ const DDL = [
     ref TEXT,
     title TEXT,
     points REAL,
-    points_method TEXT CHECK (points_method IN ('explicit','label','estimated')),
+    points_method TEXT CHECK (points_method IN ('explicit','label','estimated','constant','none')),
     started_at TEXT,
     delivered_at TEXT,
     diff_stats_json TEXT,
@@ -148,7 +148,7 @@ export interface WorkUnitRow {
   ref?: string | null;
   title?: string | null;
   points?: number | null;
-  points_method?: "explicit" | "label" | "estimated" | null;
+  points_method?: "explicit" | "label" | "estimated" | "constant" | "none" | null;
   started_at?: string | null;
   delivered_at?: string | null;
   diff_stats_json?: string | object | null;
@@ -186,6 +186,7 @@ export function ensureSchema(db: Database.Database): void {
   if (v < 2 || !columnExists(db, "usage_events", "cwd")) migrateV2(db);
   if (v < 3 || !columnExists(db, "usage_events", "thinking_chars")) migrateV3(db);
   if (v < 4 || !columnExists(db, "work_units", "task_type")) migrateV4(db);
+  if (v < 5 || staleMethodCheck(db)) migrateV5(db);
   if (v < SCHEMA_VERSION) db.pragma(`user_version = ${SCHEMA_VERSION}`);
 }
 
@@ -237,6 +238,48 @@ function migrateV4(db: Database.Database): void {
       db.exec(`ALTER TABLE work_units ADD COLUMN ${col}`);
     }
   }
+}
+
+/** Pre-v5 stores carry a CHECK that rejects the constant/none methods. */
+function staleMethodCheck(db: Database.Database): boolean {
+  const row = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'work_units'")
+    .get() as { sql: string } | undefined;
+  return row !== undefined && !row.sql.includes("'constant'");
+}
+
+// v5: widen the points_method CHECK for points.mode (constant / strict).
+// SQLite can't alter a CHECK — rebuild the table preserving ids (tag joins
+// reference work_units.id).
+function migrateV5(db: Database.Database): void {
+  if (!staleMethodCheck(db)) return;
+  db.exec(`
+    BEGIN;
+    CREATE TABLE work_units_v5 (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      source TEXT,
+      project TEXT,
+      ref TEXT,
+      title TEXT,
+      points REAL,
+      points_method TEXT CHECK (points_method IN ('explicit','label','estimated','constant','none')),
+      started_at TEXT,
+      delivered_at TEXT,
+      diff_stats_json TEXT,
+      task_type TEXT,
+      rework_ref TEXT,
+      judged_json TEXT,
+      UNIQUE(source, ref)
+    );
+    INSERT INTO work_units_v5
+      SELECT id, source, project, ref, title, points, points_method, started_at,
+             delivered_at, diff_stats_json, task_type, rework_ref, judged_json
+      FROM work_units;
+    DROP TABLE work_units;
+    ALTER TABLE work_units_v5 RENAME TO work_units;
+    CREATE INDEX IF NOT EXISTS idx_work_units_delivered_at ON work_units(delivered_at);
+    COMMIT;
+  `);
 }
 
 /** Open the canonical store (creating it on first use) with schema ensured. */

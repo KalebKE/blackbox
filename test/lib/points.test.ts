@@ -6,16 +6,34 @@ import {
   clearPointsCache,
   estimated,
   explicit,
+  hasLadderKeys,
   label,
   pointsConfig,
   resolve,
+  resolveDelivery,
   DEFAULT_POINTS_CONFIG,
 } from "@/lib/points";
+import { clearConfigCache } from "@/lib/config";
+
+// Pinned-nonexistent defaults from vitest.setup — restore, never delete.
+const NO_POINTS = process.env.BLACKBOX_POINTS;
+const NO_CONFIG = process.env.BLACKBOX_CONFIG;
 
 afterEach(() => {
-  delete process.env.BLACKBOX_POINTS;
+  process.env.BLACKBOX_POINTS = NO_POINTS;
+  process.env.BLACKBOX_CONFIG = NO_CONFIG;
   clearPointsCache();
+  clearConfigCache();
 });
+
+function writeMode(mode: string): void {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "points-mode-"));
+  const cfg = path.join(dir, "config.yaml");
+  fs.writeFileSync(cfg, `points:\n  mode: ${mode}\n`);
+  process.env.BLACKBOX_CONFIG = cfg;
+  clearConfigCache();
+  clearPointsCache();
+}
 
 function writeConfig(content: string): string {
   const p = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "points-")), "points.yaml");
@@ -155,5 +173,45 @@ describe("resolve precedence", () => {
       method: "estimated",
     });
     expect(resolve({})).toBeNull();
+  });
+});
+
+describe("pointing policy (points.mode)", () => {
+  const diff = { files_changed: 4, insertions: 120, deletions: 10 };
+  const emptyDiff = { files_changed: 0, insertions: 0, deletions: 0 };
+
+  it("estimate (default): heuristic fills in", () => {
+    expect(resolveDelivery("fix: something", diff)).toEqual({ points: 2, method: "estimated" });
+  });
+
+  it("constant: 1 point per delivery; explicit still wins; empty diff still null", () => {
+    writeMode("constant");
+    expect(resolveDelivery("fix: something", diff)).toEqual({ points: 1, method: "constant" });
+    expect(resolveDelivery("feat: big **5 SP**", diff)).toEqual({ points: 5, method: "explicit" });
+    expect(resolveDelivery("chore: empty", emptyDiff)).toBeNull();
+    expect(resolveDelivery("chore: no diff", null)).toBeNull();
+  });
+
+  it("strict: no fallback — 0 points, method none; labels still win via resolve()", () => {
+    writeMode("strict");
+    expect(resolveDelivery("fix: something", diff)).toEqual({ points: 0, method: "none" });
+    expect(resolve({ body: "x", label: "medium", diff })).toEqual({ points: 3, method: "label" });
+    expect(resolve({ body: "x", diff })).toEqual({ points: 0, method: "none" });
+  });
+
+  it("invalid mode warns and falls back to estimate", () => {
+    writeMode("vibes");
+    expect(resolveDelivery("fix: x", diff)).toEqual({ points: 2, method: "estimated" });
+  });
+
+  it("a mode-only points section does not shadow the tuned ladder", () => {
+    expect(hasLadderKeys({ mode: "constant" })).toBe(false);
+    expect(hasLadderKeys({ mode: "estimate", max_bucket: 13 })).toBe(true);
+    expect(hasLadderKeys(null)).toBe(false);
+
+    writeMode("estimate");
+    // With only mode set inline, the ladder resolves to defaults (no warning
+    // about invalid/non-monotonic section).
+    expect(pointsConfig()).toEqual(DEFAULT_POINTS_CONFIG);
   });
 });

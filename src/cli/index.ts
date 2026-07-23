@@ -12,7 +12,7 @@
 const COMMANDS: Record<string, { load: () => Promise<{ run: (argv: string[]) => Promise<number> }>; help: string }> = {
   init: {
     load: () => import("./commands/init"),
-    help: "detect sources and write ~/.blackbox/config.yaml  [--force] [--authors a,b] [--json]",
+    help: "detect sources and write ~/.blackbox/config.yaml  [--force] [--authors a,b] [--points-mode m] [--json]",
   },
   doctor: {
     load: () => import("./commands/doctor"),

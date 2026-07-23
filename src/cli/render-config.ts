@@ -25,6 +25,8 @@ export interface RenderInput {
   crewRoot?: string | null;
   /** Commented suggestion only (e.g. detected git email). */
   suggestedAuthor?: string | null;
+  /** Non-default pointing policy renders an active points.mode. */
+  pointsMode?: "estimate" | "constant" | "strict";
 }
 
 function inline(v: unknown): string {
@@ -140,12 +142,22 @@ export function renderConfigYaml(input: RenderInput = {}): string {
   }
   push();
   push("# --- Story points ------------------------------------------------------");
-  push("# The pointing heuristic normally lives in ~/.blackbox/points.yaml");
-  push("# (written by `blackbox tune --write`). An inline points: section here");
-  push("# SHADOWS that file — leave this commented unless you mean it.");
-  push("# points:");
-  push("#   files_buckets: [[1, 1], [3, 2], [8, 3], [20, 5]]");
-  push("#   lines_buckets: [[20, 1], [80, 2], [250, 3], [800, 5]]");
+  push("# Points are unitless — blackbox only divides tokens/$ by them. Explicit");
+  push("# `**N SP**` markers and labels always win; `mode` decides the fallback:");
+  push("#   estimate (default) — diff-size heuristic buckets");
+  push("#   constant           — 1 point per delivery (pure tokens-per-delivery)");
+  push("#   strict             — no fallback (0 SP, still tracked as a delivery)");
+  push("# Ladder keys normally live in ~/.blackbox/points.yaml (written by");
+  push("# `blackbox tune --write`); inline ladder keys here SHADOW that file.");
+  if (input.pointsMode !== undefined && input.pointsMode !== "estimate") {
+    push("points:");
+    push(`  mode: ${input.pointsMode}`);
+  } else {
+    push("# points:");
+    push("#   mode: estimate");
+  }
+  push("#   files_buckets: [[2, 1], [5, 2], [10, 3], [20, 5]]");
+  push("#   lines_buckets: [[50, 1], [200, 2], [600, 3], [2000, 5]]");
   push("#   max_bucket: 8");
   push();
   push("# --- Integrations ------------------------------------------------------");

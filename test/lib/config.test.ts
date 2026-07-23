@@ -4,6 +4,7 @@ import path from "node:path";
 import { tmpDir } from "../helpers/tmp";
 import {
   clearConfigCache,
+  pointsMode,
   crew,
   judgeConfig,
   loadConfig,
@@ -160,6 +161,20 @@ describe("tagRules / points / judge / sourceEnabled", () => {
 
     writeConfig("tags:\n  rules:\n    - match: {source: litellm}\n      tags: [proxy]\n");
     expect(tagRules()).toEqual([{ match: { source: "litellm" }, tags: ["proxy"] }]);
+  });
+
+  it("pointsMode: default estimate; valid values pass; invalid warns to estimate", () => {
+    process.env.BLACKBOX_CONFIG = path.join(tmp.dir, "nope.yaml");
+    clearConfigCache();
+    expect(pointsMode()).toBe("estimate");
+
+    writeConfig("points:\n  mode: constant\n");
+    expect(pointsMode()).toBe("constant");
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    writeConfig("points:\n  mode: vibes\n");
+    expect(pointsMode()).toBe("estimate");
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 
   it("points section round-trips raw; judge merges env over config over default", () => {

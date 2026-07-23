@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 import { tmpDir } from "../../helpers/tmp";
-import { clearConfigCache, loadConfig } from "@/lib/config";
+import { clearConfigCache, loadConfig, pointsMode } from "@/lib/config";
 import { run as init } from "@/cli/commands/init";
 
 let tmp: { dir: string; cleanup: () => void };
@@ -84,6 +84,13 @@ describe("blackbox init", () => {
 
     clearConfigCache();
     expect(loadConfig().repos?.authors).toEqual(["a@x", "b@y"]);
+  });
+
+  it("--points-mode round-trips through loadConfig; invalid value errors", async () => {
+    expect(await init(["--points-mode", "vibes"])).toBe(1);
+    expect(await init(["--points-mode", "constant"])).toBe(0);
+    clearConfigCache();
+    expect(pointsMode()).toBe("constant");
   });
 
   it("refuses to overwrite without --force", async () => {

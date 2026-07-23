@@ -71,7 +71,8 @@ The full commented reference is [`data/config.example.yaml`](../data/config.exam
 | `models.aliases` | — | `{}` | collapse local deployment names to one model |
 | `models.local_agents` | — | `[lmstudio, ollama]` | $0-in-reality agents (shadow-priced) |
 | `tags.rules` | `BLACKBOX_RULES` (legacy file) | `[]` | ordered first-match-wins tag overrides |
-| `points` | `BLACKBOX_POINTS` (file) | shipped ladder | normally lives in points.yaml via `blackbox tune --write`; an inline section SHADOWS it |
+| `points.mode` | — | `estimate` | pointing policy: `estimate` (diff heuristic) / `constant` (1/delivery) / `strict` (explicit only, else 0 SP) |
+| `points` (ladder keys) | `BLACKBOX_POINTS` (file) | shipped ladder | normally lives in points.yaml via `blackbox tune --write`; inline ladder keys SHADOW it (`mode` alone doesn't) |
 | `pricing.path` | `BLACKBOX_PRICING` | `data/pricing.yaml` | per-model $/M rates + local shadow rates |
 | `judge.url / model` | `BLACKBOX_JUDGE_URL/KEY` | localhost:4000, `gemini-flash` | optional LLM-as-judge |
 | `integrations.skeleton_crew.root` | `BLACKBOX_EVENTS_DB` (db path) | `~/.skeleton-crew` | optional pipeline integration; absent = everything interactive |
@@ -85,7 +86,7 @@ Migrating from split files: `blackbox config migrate --dry-run`, then without
 ## CLI reference
 
 ```
-blackbox init [--force] [--authors a,b] [--json]   first-run detection + config write
+blackbox init [--force] [--authors a,b] [--points-mode m] [--json]   first-run detection + config write
 blackbox doctor [--json]                            health report; exit 1 on problems
 blackbox config [--json]                            effective settings + provenance
 blackbox config migrate [--dry-run] [--force]       consolidate legacy split files
@@ -127,6 +128,21 @@ only ingests new events; a one-time
 add it to `data/pricing.yaml` under the local-models section. Unpriced local
 models cost $0 and contribute nothing to Would-Cost. `blackbox rates`
 cross-checks your entries against LiteLLM's community pricing DB.
+
+**Choose your pointing policy** — points are unitless; explicit `**N SP**`
+markers and labels always win, the mode is only the fallback:
+
+```yaml
+points:
+  mode: constant     # estimate (default) | constant (1/delivery) | strict (0 SP)
+```
+
+`estimate` trusts the diff-size heuristic (tunable); `constant` gives every
+delivery 1 point (tokens/SP = tokens-per-delivery); `strict` refuses to
+invent points — unpointed commits show as 0-SP deliveries. Changing mode
+re-points only newly scanned commits; `blackbox scan --full` re-stamps
+history. Strict-mode caveat: the by-size rework matrix degenerates (all
+0-SP units land in the smallest bucket).
 
 **Count only your commits** in shared repos:
 

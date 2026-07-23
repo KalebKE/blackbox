@@ -3,6 +3,8 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { tmpDir } from "../../helpers/tmp";
+import { clearConfigCache } from "@/lib/config";
+import { clearPointsCache } from "@/lib/points";
 import { discoverRepos, scan } from "@/lib/ingest/git";
 import { insertUsageEvents, openStore, withStore } from "@/lib/store";
 
@@ -337,5 +339,44 @@ describe("git scanner", () => {
     });
 
     expect(scan({ storePath: store, repos: [repo], sinceFloor: "2026-07-01" }).count).toBe(1);
+  });
+});
+
+describe("pointing policy modes", () => {
+  const NO_CONFIG = process.env.BLACKBOX_CONFIG;
+
+  afterEach(() => {
+    process.env.BLACKBOX_CONFIG = NO_CONFIG;
+    clearConfigCache();
+    clearPointsCache();
+  });
+
+  function setMode(mode: string): void {
+    const cfg = path.join(tmp.dir, "config.yaml");
+    fs.writeFileSync(cfg, `points:\n  mode: ${mode}\n`);
+    process.env.BLACKBOX_CONFIG = cfg;
+    clearConfigCache();
+    clearPointsCache();
+  }
+
+  it("constant: every delivery = 1 point unless an explicit marker wins", () => {
+    setMode("constant");
+    const repo = makeRepo("modes");
+    commit(repo, "a.ts", 300, "feat: big refactor");
+    commit(repo, "b.ts", 10, "feat: pointed anyway **5 SP**");
+
+    expect(scan({ storePath: store, repos: [repo], sinceFloor: "2026-07-01" }).count).toBe(2);
+    const methods = workUnits().map((u) => [u.points, u.m]);
+    expect(methods).toContainEqual([1, "constant"]);
+    expect(methods).toContainEqual([5, "explicit"]);
+  });
+
+  it("strict: unpointed deliveries land with 0 SP, method none", () => {
+    setMode("strict");
+    const repo = makeRepo("strictly");
+    commit(repo, "a.ts", 300, "feat: unpointed work");
+
+    expect(scan({ storePath: store, repos: [repo], sinceFloor: "2026-07-01" }).count).toBe(1);
+    expect(workUnits()[0]).toMatchObject({ points: 0, m: "none" });
   });
 });

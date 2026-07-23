@@ -41,6 +41,14 @@ export async function run(argv: string[]): Promise<number> {
     .split(",")
     .map((a) => a.trim())
     .filter((a) => a !== "");
+  const pointsModeArg = argValue(argv, "--points-mode") ?? "estimate";
+  if (!["estimate", "constant", "strict"].includes(pointsModeArg)) {
+    const msg = `--points-mode must be estimate|constant|strict (got ${JSON.stringify(pointsModeArg)})`;
+    if (json) printJson({ ok: false, error: msg });
+    else console.error(msg);
+    return 1;
+  }
+  const pointsMode = pointsModeArg as "estimate" | "constant" | "strict";
 
   if (fs.existsSync(target) && !force) {
     const msg = `${target} already exists — re-run with --force to overwrite`;
@@ -63,6 +71,7 @@ export async function run(argv: string[]): Promise<number> {
     repos: { authors },
     crewRoot,
     suggestedAuthor: email,
+    pointsMode,
   });
 
   fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -75,6 +84,7 @@ export async function run(argv: string[]): Promise<number> {
     skeleton_crew: { detected: crewRoot !== null, root: crewRoot },
     suggested_author: email,
     authors_active: authors,
+    points_mode: pointsMode,
     store: paths.storeDb(),
     next_steps: [
       "blackbox scan --full --fetch   # backfill everything (git-fetches each repo)",
@@ -102,6 +112,12 @@ export async function run(argv: string[]): Promise<number> {
       `\nnote: commit-author filter left OFF (counting all authors). To count only\nyour commits: blackbox init --force --authors ${email}`,
     );
   }
+  console.log(
+    `\npointing policy: ${pointsMode}` +
+      (pointsMode === "estimate"
+        ? " (diff-size heuristic; --points-mode constant|strict for other policies)"
+        : ""),
+  );
   console.log(`\nnext steps:`);
   for (const step of report.next_steps) console.log(`  ${step}`);
   return 0;

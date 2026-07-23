@@ -382,6 +382,23 @@ export function pointsSection(): Record<string, unknown> | null {
   return loadConfig().points ?? null;
 }
 
+export type PointsMode = "estimate" | "constant" | "strict";
+const POINTS_MODES: PointsMode[] = ["estimate", "constant", "strict"];
+
+/**
+ * Pointing policy — what happens when a delivery has no explicit marker or
+ * label: estimate (diff-size heuristic), constant (1 point per delivery),
+ * or strict (0 points, method "none"). Config-only (`points.mode`); the
+ * BLACKBOX_POINTS env var is a ladder-file path and does not carry mode.
+ */
+export function pointsMode(): PointsMode {
+  const raw = loadConfig().points?.mode;
+  if (raw === undefined) return "estimate";
+  if (POINTS_MODES.includes(raw as PointsMode)) return raw as PointsMode;
+  warnOnce(`points.mode ${JSON.stringify(raw)} is not one of ${POINTS_MODES.join("/")} — using estimate`);
+  return "estimate";
+}
+
 export function judgeConfig(): { url: string; key: string | null; model: string } {
   const cfg = loadConfig().judge;
   return {

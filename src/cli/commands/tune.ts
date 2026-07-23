@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { withStore } from "../../lib/store";
-import { pointsConfig, pointsConfigPath } from "../../lib/points";
+import { hasLadderKeys, pointsConfig, pointsConfigPath } from "../../lib/points";
 import { pointsSection } from "../../lib/config";
 import { renderYaml, tunePoints, type TuneSample } from "../../lib/points-tune";
 import { hasFlag } from "../args";
@@ -74,7 +74,7 @@ export async function run(argv: string[]): Promise<number> {
     fs.mkdirSync(path.dirname(p), { recursive: true });
     fs.writeFileSync(p, renderYaml(result, new Date().toISOString()));
     console.log(`\nwrote ${p}`);
-    if (pointsSection() !== null && process.env.BLACKBOX_POINTS === undefined) {
+    if (hasLadderKeys(pointsSection()) && process.env.BLACKBOX_POINTS === undefined) {
       console.warn(
         `⚠ config.yaml has a points: section that SHADOWS ${p} — remove it (or move the tuned values into it) for the tuned buckets to take effect`,
       );
