@@ -3,7 +3,7 @@
  * ground-truth JSON produced by the Elixir reference implementation
  * (branch `elixir-reference`) on the SAME canonical store.
  *
- *   npm run parity -- /path/to/elixir-parity.json
+ *   blackbox parity /path/to/elixir-parity.json
  *
  * Tokens/SP must match exactly; costs within a cent-level tolerance (both
  * implementations round per-model folds at 6 decimals, but fold order across
@@ -11,13 +11,18 @@
  */
 
 import fs from "node:fs";
-import { byModel, bySource, byTag, fleetSummary } from "../src/lib/metrics";
+import { byModel, bySource, byTag, fleetSummary } from "../../lib/metrics";
 
-const refPath = process.argv[2];
-if (!refPath) {
-  console.error("usage: npm run parity -- <elixir-parity.json>");
-  process.exit(2);
+export async function run(argv: string[]): Promise<number> {
+  const refPath = argv[0];
+  if (!refPath) {
+    console.error("usage: blackbox parity <elixir-parity.json>");
+    return 2;
+  }
+  return runParity(refPath);
 }
+
+function runParity(refPath: string): number {
 
 interface RefSummary {
   tokens_total: number;
@@ -104,8 +109,10 @@ for (const m of ref.top_models_30) {
   check(`${m.key}.cost_per_sp`, row?.cost_per_sp, m.cost_per_sp, 0.02);
 }
 
-if (failures > 0) {
-  console.error(`\nPARITY FAILED: ${failures} mismatches`);
-  process.exit(1);
+  if (failures > 0) {
+    console.error(`\nPARITY FAILED: ${failures} mismatches`);
+    return 1;
+  }
+  console.log("\nPARITY OK");
+  return 0;
 }
-console.log("\nPARITY OK");

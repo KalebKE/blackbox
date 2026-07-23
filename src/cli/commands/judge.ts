@@ -1,36 +1,34 @@
+import { judgeConfig } from "../../lib/config";
+import { defaultJudgeClient, defaultRepoRootOf, runJudge } from "../../lib/judge";
+import { argValue, hasFlag } from "../args";
+
 /**
  * LLM-as-judge over recent deliveries (offline, cached, explicit spend).
  *
- *   npm run judge                        # 30d window, limit 200
- *   npm run judge -- --window all --limit 50
- *   npm run judge -- --model gemini-2.5-flash --force
+ *   blackbox judge                          # 30d window, limit 200
+ *   blackbox judge --window all --limit 50
+ *   blackbox judge --model my-judge --force
  *
  * Verdicts cache per commit; the calibration report (judge vs the rework
  * verifier) gates any dashboard surfacing — per arXiv 2508.05469, judge
  * scores are not trusted until they agree with ground truth.
  */
+export async function run(argv: string[]): Promise<number> {
+  const windowArg = argValue(argv, "--window");
+  const window = windowArg === "all" ? ("all" as const) : parseInt(windowArg ?? "30", 10) || 30;
+  const limit = parseInt(argValue(argv, "--limit") ?? "200", 10) || 200;
+  const model = argValue(argv, "--model") ?? judgeConfig().model;
+  const force = hasFlag(argv, "--force");
 
-import { defaultJudgeClient, defaultRepoRootOf, runJudge } from "../src/lib/judge";
+  const started = Date.now();
+  const result = await runJudge({
+    window,
+    limit,
+    force,
+    client: defaultJudgeClient(model),
+    repoRootOf: defaultRepoRootOf(),
+  });
 
-function argValue(flag: string): string | null {
-  const i = process.argv.indexOf(flag);
-  return i >= 0 && process.argv[i + 1] ? process.argv[i + 1] : null;
-}
-
-const windowArg = argValue("--window");
-const window = windowArg === "all" ? ("all" as const) : parseInt(windowArg ?? "30", 10) || 30;
-const limit = parseInt(argValue("--limit") ?? "200", 10) || 200;
-const model = argValue("--model") ?? "gemini-flash";
-const force = process.argv.includes("--force");
-
-const started = Date.now();
-runJudge({
-  window,
-  limit,
-  force,
-  client: defaultJudgeClient(model),
-  repoRootOf: defaultRepoRootOf(),
-}).then((result) => {
   console.log(
     `judged ${result.judged}, skipped ${result.skipped} (no repo/patch), failed ${result.failed} — ${((Date.now() - started) / 1000).toFixed(1)}s\n`,
   );
@@ -58,4 +56,5 @@ runJudge({
   } else {
     console.log("    (need ≥10 judged units on each side for the agreement gate)");
   }
-});
+  return 0;
+}

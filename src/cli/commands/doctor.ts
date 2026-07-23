@@ -1,0 +1,199 @@
+import fs from "node:fs";
+import {
+  configPath,
+  crew,
+  paths,
+  reposSection,
+  shadowedLegacyFiles,
+  validateConfigFile,
+} from "../../lib/config";
+import { loadPricing } from "../../lib/rates";
+import { getOffset, withStore } from "../../lib/store";
+import { discoverRepos } from "../../lib/ingest/git";
+import { probeSources } from "../detect";
+import { hasFlag, printJson } from "../args";
+
+/**
+ * Health report: config validity, store contents, per-source detection, git
+ * discovery, integrations, pricing staleness. `--json` emits the machine
+ * shape agents consume (see zod schema in test/lib/cli/doctor.test.ts).
+ * Exit 0 = healthy, 1 = problems found.
+ */
+
+const SOURCES = ["claude", "codex", "litellm", "lmstudio"] as const;
+
+export interface DoctorReport {
+  ok: boolean;
+  problems: string[];
+  config: {
+    path: string;
+    exists: boolean;
+    valid: boolean;
+    legacy_files: Record<string, boolean>;
+    shadowed: string[];
+  };
+  store: {
+    path: string;
+    exists: boolean;
+    usage_events: number;
+    work_units: number;
+    last_scan_at: string | null;
+  };
+  sources: Record<
+    string,
+    {
+      enabled: boolean;
+      path: string;
+      exists: boolean;
+      files: number;
+      newest: string | null;
+      events_in_store: number;
+    }
+  >;
+  git: { discovered_repos: string[]; include: string[]; exclude: string[] };
+  skeleton_crew: { root: string; events_db_exists: boolean; note: string };
+  pricing: { path: string; last_verified: string | null; stale: boolean };
+}
+
+export function buildReport(): DoctorReport {
+  const problems: string[] = [];
+
+  // config
+  const cfgPath = configPath();
+  const validation = validateConfigFile();
+  const cfgExists = validation.exists;
+  const cfgValid = validation.valid;
+  if (!cfgValid) {
+    problems.push(
+      `config file ${cfgPath} is invalid — being ignored (${validation.errors[0] ?? "parse error"})`,
+    );
+  }
+  const legacyFiles: Record<string, boolean> = {
+    "repos.yaml": fs.existsSync(paths.reposFile()),
+    "rules.yaml": fs.existsSync(paths.rulesFile()),
+    "points.yaml": fs.existsSync(paths.pointsFile()),
+  };
+
+  // store + per-source event counts + git discovery
+  const storePath = paths.storeDb();
+  const storeExists = fs.existsSync(storePath);
+  let usageEvents = 0;
+  let workUnits = 0;
+  let lastScan: string | null = null;
+  const eventsBySource: Record<string, number> = {};
+  let discovered: string[] = [];
+  const repos = reposSection();
+  if (storeExists) {
+    withStore((db) => {
+      usageEvents = (db.prepare("SELECT COUNT(*) c FROM usage_events").get() as { c: number }).c;
+      workUnits = (db.prepare("SELECT COUNT(*) c FROM work_units").get() as { c: number }).c;
+      for (const row of db
+        .prepare("SELECT source, COUNT(*) c FROM usage_events GROUP BY source")
+        .all() as { source: string; c: number }[]) {
+        eventsBySource[row.source] = row.c;
+      }
+      const stamps = [...SOURCES, "git", "session-tags"]
+        .map((s) => getOffset(db, s, "last_scan_at"))
+        .filter((v): v is string => typeof v === "string")
+        .sort();
+      lastScan = stamps[stamps.length - 1] ?? null;
+      discovered = discoverRepos(db, repos);
+    });
+  }
+
+  // sources
+  const probes = probeSources();
+  const sources: DoctorReport["sources"] = {};
+  for (const name of SOURCES) {
+    const p = probes[name];
+    sources[name] = { ...p, events_in_store: eventsBySource[name] ?? 0 };
+    if (p.enabled && !p.exists) {
+      problems.push(
+        `source '${name}' is enabled but its path is missing: ${p.path} (disable it in config.yaml sources.${name}.enabled or fix the path)`,
+      );
+    }
+    if (p.enabled && p.exists && p.files > 0 && (eventsBySource[name] ?? 0) === 0) {
+      problems.push(
+        `source '${name}' has ${p.files} file(s) on disk but 0 events in the store — run: blackbox scan --full`,
+      );
+    }
+  }
+
+  if (!storeExists) {
+    problems.push(`store ${storePath} does not exist yet — run: blackbox scan --full --fetch`);
+  }
+
+  // integrations + pricing
+  const crewInfo = crew();
+  const eventsDbExists = fs.existsSync(paths.eventsDb());
+  const pricing = loadPricing();
+  const verified = pricing.last_verified ?? null;
+  const stale =
+    verified === null || Date.now() - Date.parse(verified) > 90 * 86_400_000;
+  if (stale) problems.push("pricing.yaml last_verified is stale (>90d) — run: blackbox rates");
+
+  return {
+    ok: problems.length === 0,
+    problems,
+    config: {
+      path: cfgPath,
+      exists: cfgExists,
+      valid: cfgValid,
+      legacy_files: legacyFiles,
+      shadowed: shadowedLegacyFiles(),
+    },
+    store: {
+      path: storePath,
+      exists: storeExists,
+      usage_events: usageEvents,
+      work_units: workUnits,
+      last_scan_at: lastScan,
+    },
+    sources,
+    git: { discovered_repos: discovered, include: repos.include, exclude: repos.exclude },
+    skeleton_crew: {
+      root: crewInfo.root,
+      events_db_exists: eventsDbExists,
+      note: "optional integration — absent is fine unless you run the skeleton-crew pipeline",
+    },
+    pricing: { path: paths.pricingFile(), last_verified: verified, stale },
+  };
+}
+
+export async function run(argv: string[]): Promise<number> {
+  const report = buildReport();
+  if (hasFlag(argv, "--json")) {
+    printJson(report);
+    return report.ok ? 0 : 1;
+  }
+
+  console.log(`blackbox doctor — ${report.ok ? "healthy" : `${report.problems.length} problem(s)`}\n`);
+  console.log(`config:  ${report.config.path} ${report.config.exists ? (report.config.valid ? "(valid)" : "(INVALID)") : "(absent — run: blackbox init)"}`);
+  for (const s of report.config.shadowed) console.log(`  ⚠ shadowed by config.yaml: ${s}`);
+  console.log(
+    `store:   ${report.store.path} — ${report.store.usage_events} usage events, ${report.store.work_units} work units, last scan ${report.store.last_scan_at ?? "never"}`,
+  );
+  console.log("sources:");
+  for (const [name, s] of Object.entries(report.sources)) {
+    const state = !s.enabled
+      ? "disabled"
+      : s.exists
+        ? `${s.files} file(s), newest ${s.newest ?? "?"}, ${s.events_in_store} events in store`
+        : "PATH MISSING";
+    console.log(`  ${name.padEnd(9)} ${state}  (${s.path})`);
+  }
+  console.log(
+    `git:     ${report.git.discovered_repos.length} repo(s) discovered, ${report.git.include.length} pinned via include`,
+  );
+  console.log(
+    `crew:    ${report.skeleton_crew.root} — events.db ${report.skeleton_crew.events_db_exists ? "present" : "absent (optional)"}`,
+  );
+  console.log(
+    `pricing: ${report.pricing.path} — verified ${report.pricing.last_verified ?? "never"}${report.pricing.stale ? " (STALE)" : ""}`,
+  );
+  if (report.problems.length > 0) {
+    console.log("\nproblems:");
+    for (const p of report.problems) console.log(`  ✗ ${p}`);
+  }
+  return report.ok ? 0 : 1;
+}

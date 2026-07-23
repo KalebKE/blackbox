@@ -11,12 +11,13 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
-    "backfill": "tsx scripts/backfill.ts",
-    "retag": "tsx scripts/retag.ts",
-    "parity": "tsx scripts/parity.ts",
-    "points:tune": "tsx scripts/points-tune.ts",
-    "judge": "tsx scripts/judge.ts",
-    "rates:check": "tsx scripts/rates-check.ts"
+    "backfill": "tsx src/cli/index.ts scan",
+    "retag": "tsx src/cli/index.ts retag",
+    "parity": "tsx src/cli/index.ts parity",
+    "points:tune": "tsx src/cli/index.ts tune",
+    "judge": "tsx src/cli/index.ts judge",
+    "rates:check": "tsx src/cli/index.ts rates",
+    "blackbox": "tsx src/cli/index.ts"
   },
   "dependencies": {
     "better-sqlite3": "^12.4.1",
@@ -39,5 +40,8 @@
     "tsx": "^4.19.2",
     "typescript": "^5",
     "vitest": "^3.2.4"
+  },
+  "bin": {
+    "blackbox": "bin/blackbox.js"
   }
 }
