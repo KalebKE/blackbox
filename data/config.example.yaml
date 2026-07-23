@@ -1,0 +1,75 @@
+# blackbox configuration
+# Docs: docs/SETUP.md in the blackbox repo — every key, its env override,
+# and its default. Everything here is optional: a missing section falls
+# back to the legacy split file (repos.yaml / rules.yaml / points.yaml)
+# if present, else to shipped defaults. Env vars always win.
+
+# --- Telemetry sources ------------------------------------------------
+# Where each harness leaves its logs. Detected by `blackbox init`;
+# `enabled: false` skips the scanner entirely.
+# sources:
+  # claude:
+  #   root: ~/.claude/projects
+  #   enabled: true
+  # codex:
+  #   root: ~/.codex/sessions
+  #   enabled: true
+  # litellm:
+  #   log: ~/.omega/blackbox-usage.jsonl
+  #   enabled: true
+  # lmstudio:
+  #   logs: ~/.lmstudio/server-logs
+  #   enabled: true
+
+# --- Delivery tracking (git) ------------------------------------------
+# Repos are auto-discovered from usage cwds; `include` pins repos with no
+# interactive usage yet, `exclude` drops noisy ones. `names` gives a repo
+# a display name when the directory basename is wrong or collides.
+repos:
+  include: []
+  exclude: []
+  # since: "2026-01-01"   # backfill floor (ISO date)
+  # authors: [me@example.com]  # commit-author filter (off = count all authors)
+  # names:
+  #   ~/work/app: app-backend
+  #   ~/mobile/app: app-ios
+  # tag_aliases:   # pipeline repo_id -> canonical repo tag
+  #   billfold: billfold-backend
+
+# --- Models ------------------------------------------------------------
+# aliases: collapse local deployment names to one canonical model
+# ("9b-1", "9b-test" -> qwen/qwen3.5-9b). local_agents: usage from these
+# agents costs $0 in reality — priced dollars show as "Local Would-Cost".
+# models:
+#   aliases:
+#     "9b": qwen/qwen3.5-9b
+#   local_agents: [lmstudio, ollama]
+
+# --- Tag rules ---------------------------------------------------------
+# Ordered, first-match-wins overrides for the default mode+repo tagging.
+# Match keys: cwd_glob, model (shell globs); source, project (exact).
+# tags:
+#   rules:
+#     - match: {cwd_glob: "*/experiments/*"}
+#       tags: [experiments]
+
+# --- Story points ------------------------------------------------------
+# The pointing heuristic normally lives in ~/.blackbox/points.yaml
+# (written by `blackbox tune --write`). An inline points: section here
+# SHADOWS that file — leave this commented unless you mean it.
+# points:
+#   files_buckets: [[1, 1], [3, 2], [8, 3], [20, 5]]
+#   lines_buckets: [[20, 1], [80, 2], [250, 3], [800, 5]]
+#   max_bucket: 8
+
+# --- Integrations ------------------------------------------------------
+# skeleton-crew pipeline (optional): events.db + worktrees/ live under
+# this root. Absent root = everything is interactive work; that's fine.
+# integrations:
+#   skeleton_crew:
+#     root: ~/.skeleton-crew
+
+# --- Judge (optional LLM-as-judge, explicit spend via `blackbox judge`) --
+# judge:
+#   url: http://localhost:4000/v1/chat/completions
+#   model: gemini-flash

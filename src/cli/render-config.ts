@@ -58,7 +58,8 @@ export function renderConfigYaml(input: RenderInput = {}): string {
   push("# --- Telemetry sources ------------------------------------------------");
   push("# Where each harness leaves its logs. Detected by `blackbox init`;");
   push("# `enabled: false` skips the scanner entirely.");
-  push("sources:");
+  const anySources = Object.keys(s).length > 0;
+  push(anySources ? "sources:" : "# sources:");
   const srcDefaults: Record<string, { key: string; dflt: string }> = {
     claude: { key: "root", dflt: "~/.claude/projects" },
     codex: { key: "root", dflt: "~/.codex/sessions" },

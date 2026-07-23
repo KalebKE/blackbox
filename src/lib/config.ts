@@ -99,6 +99,16 @@ const configSchema = z
 
 export type BlackboxConfig = z.infer<typeof configSchema>;
 
+/**
+ * A section key whose children are all commented out parses as null
+ * (`sources:` with nothing under it). Treat null sections as absent instead
+ * of failing validation.
+ */
+function stripNullSections(doc: unknown): unknown {
+  if (typeof doc !== "object" || doc === null || Array.isArray(doc)) return doc ?? {};
+  return Object.fromEntries(Object.entries(doc).filter(([, v]) => v !== null));
+}
+
 // -------------------------------------------------------------------
 // Loading (mtime-cached; invalid → warn once + {})
 // -------------------------------------------------------------------
@@ -136,7 +146,7 @@ export function loadConfig(): BlackboxConfig {
   let config: BlackboxConfig = {};
   try {
     const doc = yaml.load(fs.readFileSync(p, "utf8"));
-    const parsed = configSchema.safeParse(doc ?? {});
+    const parsed = configSchema.safeParse(stripNullSections(doc));
     if (parsed.success) {
       config = parsed.data;
     } else {
@@ -517,6 +527,28 @@ export function resolvedConfig(): ResolvedKey[] {
           : "default",
   });
   return out;
+}
+
+/** Direct file validation for doctor/init (bypasses the ignore-on-error cache). */
+export function validateConfigFile(filePath?: string): {
+  exists: boolean;
+  valid: boolean;
+  errors: string[];
+} {
+  const p = filePath ?? configPath();
+  if (!fs.existsSync(p)) return { exists: false, valid: true, errors: [] };
+  try {
+    const doc = yaml.load(fs.readFileSync(p, "utf8"));
+    const parsed = configSchema.safeParse(stripNullSections(doc));
+    if (parsed.success) return { exists: true, valid: true, errors: [] };
+    return {
+      exists: true,
+      valid: false,
+      errors: parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`),
+    };
+  } catch (e) {
+    return { exists: true, valid: false, errors: [String(e)] };
+  }
 }
 
 /** Legacy files shadowed by config.yaml sections (for doctor). */
