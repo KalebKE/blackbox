@@ -131,9 +131,16 @@ svg text { font-family: var(--font-mono), "JetBrains Mono", ui-monospace, monosp
   gap: 16px;
   margin-top: 18px;
 }
-/* Health-signal charts must stay wide enough to read: at most 2-up, 1-up
-   below ~1800px, so each renders close to its native 1240px viewBox. */
-.signal-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(900px, 1fr)); gap: 16px; }
+/* Health-signal charts must stay wide enough to read: HARD 2×2 (never more
+   columns, even on ultrawide), 1-up when a pair can't fit ~900px each. */
+.signal-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+@media (max-width: 1860px) {
+  .signal-grid { grid-template-columns: 1fr; }
+}
+
+/* SVG charts scale with their container — cap the upscale so ultrawide
+   monitors don't blow the 1240px-viewBox type up to poster size. */
+.chart-card svg { max-width: 1550px; margin-inline: auto; }
 .card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
 .card-badge { font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; }
 .legend {
