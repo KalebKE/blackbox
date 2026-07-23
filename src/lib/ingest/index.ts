@@ -3,6 +3,7 @@ import * as sessionTags from "./session-tags";
 import * as claude from "./claude";
 import * as codex from "./codex";
 import * as litellm from "./litellm";
+import * as lmstudio from "./lmstudio";
 import * as gitDeliveries from "./git";
 import type { ScanSummary } from "./util";
 
@@ -27,6 +28,7 @@ export function runAll(
     () => claude.scan({ full: opts.full, storePath: opts.storePath }),
     () => codex.scan({ full: opts.full, storePath: opts.storePath }),
     () => litellm.scan({ full: opts.full, storePath: opts.storePath }),
+    () => lmstudio.scan({ full: opts.full, storePath: opts.storePath }),
     () =>
       gitDeliveries.scan({ full: opts.full, fetch: opts.fetch, storePath: opts.storePath }),
   ];
@@ -69,7 +71,7 @@ export async function ensureFresh(): Promise<ScanSummary[] | null> {
 function lastScanAt(): number | null {
   try {
     return withStore((db) => {
-      const stamps = ["session-tags", "claude", "codex", "litellm", "git"]
+      const stamps = ["session-tags", "claude", "codex", "litellm", "lmstudio", "git"]
         .map((s) => getOffset(db, s, "last_scan_at"))
         .filter((v): v is string => typeof v === "string")
         .map((v) => Date.parse(v))

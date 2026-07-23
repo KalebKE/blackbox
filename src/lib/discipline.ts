@@ -179,7 +179,7 @@ export function thinkingPoints(window: DisciplineWindow = "all", dbPath?: string
 
 export interface IntensityRow {
   model: string;
-  harness: "codex" | "claude";
+  harness: string;
   /** reasoning tokens ÷ all output tokens (thinking included), 0..1. */
   share: number;
   /** claude rows: share reconstructed from the output-token differential. */
@@ -203,21 +203,22 @@ export function reasoningIntensity(
     const { clause, binds } = windowClause("ts", window);
     const out: IntensityRow[] = [];
 
-    const codex = db
+    // Harnesses with an exact reasoning-token split (measured, solid bars).
+    const measured = db
       .prepare(
-        `SELECT model, COUNT(*) AS n,
+        `SELECT agent, model, COUNT(*) AS n,
                 COALESCE(SUM(reasoning_tokens), 0) AS r,
                 COALESCE(SUM(output_tokens), 0) AS o
          FROM usage_events
-         ${andWhere(clause, "agent = 'codex' AND model IS NOT NULL")}
-         GROUP BY model`,
+         ${andWhere(clause, "agent IN ('codex', 'lmstudio') AND model IS NOT NULL")}
+         GROUP BY agent, model`,
       )
-      .all(...binds) as { model: string; n: number; r: number; o: number }[];
-    for (const c of codex) {
+      .all(...binds) as { agent: string; model: string; n: number; r: number; o: number }[];
+    for (const c of measured) {
       if (c.r + c.o === 0) continue;
       out.push({
         model: c.model,
-        harness: "codex",
+        harness: c.agent,
         share: c.r / (c.r + c.o),
         estimated: false,
         n: c.n,

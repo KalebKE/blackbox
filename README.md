@@ -42,6 +42,7 @@ npm run backfill -- --full  # full restamp pass (dedup-idempotent)
 | `codex` | `~/.codex/sessions/**/rollout-*.jsonl` | tokens incl. **reasoning tokens**, **requested effort** (turn_context), edits-without-read (approx.) |
 | `git` | every tracqi repo (`~/.blackbox/repos.yaml` + cwd auto-discovery) | **the sole delivery record**: first-parent commits on the default branch → pointed work units (`**N SP**` marker → diff-size heuristic). `--fetch` backfills scan local AND origin refs, SHA-deduped |
 | `litellm` | `~/.omega/blackbox-usage.jsonl` | proxy-side spend log (any model routed through the proxy); litellm's cost wins over rate tables |
+| `lmstudio` | `~/.lmstudio/server-logs/**/*.log` | LM Studio's own per-completion records (id, model, usage incl. **reasoning tokens**) — zero client changes; local models price at $0 unless overridden |
 | push API | `POST /api/v1/{usage,work,tags}` | anything else — lmstudio, gastown, future pipelines |
 
 Crew usage still flows in via worktree-attributed transcripts, and crew

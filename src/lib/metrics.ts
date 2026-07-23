@@ -525,6 +525,7 @@ export function coverage(dbPath?: string): CoverageRow[] {
       ["claude", "cursors"],
       ["codex", "cursors"],
       ["litellm", "cursors"],
+      ["lmstudio", "cursors"],
       ["git", "cursors"],
     ];
     return sources.map(([source, kind]) => {
