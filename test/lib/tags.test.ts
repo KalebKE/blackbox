@@ -5,23 +5,31 @@ import path from "node:path";
 import { tmpDir } from "../helpers/tmp";
 import { clearCache, defaultTags, resolve } from "@/lib/tags";
 import { clearRepoTagCache } from "@/lib/repo-tags";
+import { clearCrewWiCache } from "@/lib/ingest/crew-merges";
+import { createFixtureDb, insertEvent } from "../helpers/fixture-db";
 
 let tmp: { dir: string; cleanup: () => void };
+
+const NO_EVENTS_DB = process.env.BLACKBOX_EVENTS_DB;
 
 beforeEach(() => {
   tmp = tmpDir("tags");
   clearCache();
   clearRepoTagCache();
+  clearCrewWiCache();
   delete process.env.BLACKBOX_RULES;
   delete process.env.BLACKBOX_REPOS;
+  process.env.BLACKBOX_EVENTS_DB = NO_EVENTS_DB;
 });
 
 afterEach(() => {
   tmp.cleanup();
   clearCache();
   clearRepoTagCache();
+  clearCrewWiCache();
   delete process.env.BLACKBOX_RULES;
   delete process.env.BLACKBOX_REPOS;
+  process.env.BLACKBOX_EVENTS_DB = NO_EVENTS_DB;
 });
 
 function writeRules(content: string): void {
@@ -52,6 +60,60 @@ describe("defaults (two-sided buckets: mode + repo)", () => {
     expect(defaultTags({ source: "claude", cwd: sub })).toEqual(["interactive", "tracklite"]);
     // Not a repo → mode tag only.
     expect(defaultTags({ source: "claude", cwd: tmp.dir })).toEqual(["interactive"]);
+  });
+
+  it("crew worktree WIs resolve their repo via events.db (dirs interleave repos)", () => {
+    const events = createFixtureDb(tmp.dir);
+    insertEvent(events, {
+      work_item_id: "tqi5v1-auto",
+      repo_id: "tracqi-ios",
+      event_type: "session_started",
+    });
+    insertEvent(events, {
+      work_item_id: "obd99v1-auto",
+      repo_id: "obd2-android",
+      event_type: "session_started",
+    });
+    process.env.BLACKBOX_EVENTS_DB = events;
+    clearCrewWiCache();
+
+    // Same OBD2/ dir, different repos — events.db disambiguates.
+    expect(
+      defaultTags({ cwd: "/u/.skeleton-crew/worktrees/OBD2/tqi5v1-auto-local_review" }),
+    ).toEqual(["skeleton-crew", "tracqi-ios"]);
+    expect(
+      defaultTags({ cwd: "/u/.skeleton-crew/worktrees/OBD2/obd99v1-auto-implementing" }),
+    ).toEqual(["skeleton-crew", "obd2-android"]);
+    // Unknown WI in the OBD2 dir → dir-alias last resort.
+    expect(
+      defaultTags({ cwd: "/u/.skeleton-crew/worktrees/OBD2/mystery-thing" }),
+    ).toEqual(["skeleton-crew", "obd2-android"]);
+  });
+
+  it("linked worktrees inherit the PRIMARY repo's tag", () => {
+    const repo = path.join(tmp.dir, "TrackLite");
+    fs.mkdirSync(repo);
+    execFileSync("git", ["-C", repo, "init", "-q"], { stdio: "ignore" });
+    fs.writeFileSync(path.join(repo, "a.txt"), "x");
+    execFileSync("git", ["-C", repo, "add", "."], { stdio: "ignore" });
+    execFileSync("git", ["-C", repo, "commit", "-q", "-m", "init"], {
+      stdio: "ignore",
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "t",
+        GIT_AUTHOR_EMAIL: "t@t",
+        GIT_COMMITTER_NAME: "t",
+        GIT_COMMITTER_EMAIL: "t@t",
+      },
+    });
+    const wt = path.join(tmp.dir, "perf-followup");
+    execFileSync("git", ["-C", repo, "worktree", "add", "-q", wt, "-b", "wt-branch"], {
+      stdio: "ignore",
+    });
+    const wtSub = path.join(wt, "src");
+    fs.mkdirSync(wtSub);
+
+    expect(defaultTags({ source: "claude", cwd: wtSub })).toEqual(["interactive", "tracklite"]);
   });
 
   it("repos.yaml names + tag_aliases feed the canonical tags", () => {

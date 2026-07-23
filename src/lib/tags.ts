@@ -2,6 +2,7 @@ import fs from "node:fs";
 import yaml from "js-yaml";
 import { config } from "./db";
 import { aliasRepoId, repoTagForCwd } from "./repo-tags";
+import { crewWiRepoId } from "./ingest/crew-merges";
 
 /**
  * Resolve the tag set for a usage event / work unit from raw facts.
@@ -118,13 +119,20 @@ export function resolve(facts: TagFacts, sessionTags?: string[] | null): string[
 export function defaultTags(facts: TagFacts): string[] {
   const cwd = facts.cwd;
 
-  // Crew worktree: .../worktrees/{repo_id}/{wi}-{node} → pipeline mode +
-  // the repo's canonical tag (crew repo_ids alias-mapped, e.g. billfold →
-  // billfold-backend).
+  // Crew worktree: .../worktrees/{dir}/{wi}-{node} → pipeline mode + the
+  // repo's canonical tag. The DIR doesn't identify the repo (billFold/ and
+  // OBD2/ interleave backend+ios WIs), so resolve in order: (1) events.db
+  // WI→repo_id (source of truth), (2) live git primary root (existing
+  // worktrees), (3) dir-name alias (last resort).
   if (typeof cwd === "string" && cwd.includes("/.skeleton-crew/worktrees/")) {
     const rest = cwd.split("/.skeleton-crew/worktrees/").pop() ?? "";
-    const repoId = rest.split("/")[0];
-    return repoId ? ["skeleton-crew", aliasRepoId(repoId)] : ["skeleton-crew"];
+    const [dir, segment] = rest.split("/");
+    const repoId = segment ? crewWiRepoId(segment) : null;
+    const tag =
+      (repoId ? aliasRepoId(repoId) : null) ??
+      repoTagForCwd(cwd) ??
+      (dir ? aliasRepoId(dir) : null);
+    return tag ? ["skeleton-crew", tag] : ["skeleton-crew"];
   }
 
   if (typeof cwd === "string" && isOversight(cwd)) return ["oversight"];

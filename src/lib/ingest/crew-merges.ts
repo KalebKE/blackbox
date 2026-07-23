@@ -36,6 +36,45 @@ export function loadCrewMerges(eventsDbPath?: string): CrewMerge[] {
   }
 }
 
+let wiMapCache: Map<string, string> | null = null;
+
+/** Tests only. */
+export function clearCrewWiCache(): void {
+  wiMapCache = null;
+}
+
+/**
+ * Resolve a crew worktree path segment (`{wi}-{node}`) to the WI's repo_id —
+ * events.db is the source of truth (worktree DIRS interleave repos: billFold/
+ * holds bf* AND bfi* WIs, OBD2/ holds obd* AND tqi*; `sub-*` ids are
+ * prefix-ambiguous). Longest matching WI key wins. null when events.db is
+ * absent or the segment matches nothing. Cached per process (grows only when
+ * the crew runs; a server restart refreshes).
+ */
+export function crewWiRepoId(segment: string, eventsDbPath?: string): string | null {
+  if (wiMapCache === null) {
+    try {
+      wiMapCache = withEventsDb((db) => {
+        const rows = db
+          .prepare("SELECT DISTINCT work_item_id AS wi, repo_id AS repo FROM work_item_events")
+          .all() as { wi: string; repo: string }[];
+        return new Map(rows.map((r) => [r.wi, r.repo]));
+      }, eventsDbPath);
+    } catch {
+      wiMapCache = new Map();
+    }
+  }
+  let best: string | null = null;
+  let bestLen = -1;
+  for (const [wi, repo] of wiMapCache) {
+    if ((segment === wi || segment.startsWith(wi + "-")) && wi.length > bestLen) {
+      best = repo;
+      bestLen = wi.length;
+    }
+  }
+  return best;
+}
+
 /** "skeleton-crew" | "interactive" for a commit in `repoTag` at `dateIso`. */
 export function modeTagFor(merges: CrewMerge[], repoTag: string, dateIso: string): string {
   const t = Date.parse(dateIso);

@@ -16,6 +16,9 @@ import yaml from "js-yaml";
 
 const SHIPPED_ALIASES: Record<string, string> = {
   billfold: "billfold-backend",
+  // Worktree-dir last resort only — OBD2/ worktrees interleave android + ios
+  // WIs; events.db resolution (crewWiRepoId) handles those exactly.
+  obd2: "obd2-android",
 };
 
 interface RepoTagConfig {
@@ -34,6 +37,7 @@ function reposConfigPath(): string {
 export function clearRepoTagCache(): void {
   configCache = null;
   cwdCache.clear();
+  rootCache.clear();
 }
 
 function expandHome(p: string): string {
@@ -85,29 +89,59 @@ export function aliasRepoId(repoId: string): string {
   return config().aliases[lower] ?? lower;
 }
 
+function gitOut(cwd: string, args: string[]): string {
+  return execFileSync("git", ["-C", cwd, ...args], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+  }).trim();
+}
+
+const rootCache = new Map<string, string | null>();
+
 /**
- * Canonical repo tag for a session cwd: git toplevel → names-mapped display
- * name (basename otherwise), lowercased. null when the cwd isn't inside a
- * git repo (or is $HOME). Cached per cwd — unique cwds number in the
- * hundreds.
+ * PRIMARY repo root for a directory. A linked worktree's toplevel is itself,
+ * but its identity is the parent repo's — resolve through git-common-dir
+ * (the primary's .git) so worktrees (crew workspaces, ~/.worktrees/*, /tmp
+ * scratch worktrees) inherit the root repo, never mint their own.
+ */
+export function primaryRepoRoot(dir: string | null | undefined): string | null {
+  if (typeof dir !== "string" || dir === "") return null;
+  if (rootCache.has(dir)) return rootCache.get(dir)!;
+
+  let root: string | null = null;
+  try {
+    const top = gitOut(dir, ["rev-parse", "--show-toplevel"]);
+    if (top !== "") {
+      root = top;
+      // Relative --git-common-dir output is relative to the INVOCATION cwd —
+      // ask for absolute to sidestep the ambiguity entirely.
+      const common = gitOut(dir, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+      if (path.basename(common) === ".git") {
+        root = path.dirname(realOrSelf(common));
+      }
+    }
+    if (root === os.homedir()) root = null;
+  } catch {
+    root = null; // not a repo / dir gone
+  }
+  rootCache.set(dir, root);
+  return root;
+}
+
+/**
+ * Canonical repo tag for a session cwd: primary repo root → names-mapped
+ * display name (basename otherwise), lowercased. null when the cwd isn't
+ * inside a git repo (or resolves to $HOME). Cached per cwd.
  */
 export function repoTagForCwd(cwd: string | null | undefined): string | null {
   if (typeof cwd !== "string" || cwd === "") return null;
   if (cwdCache.has(cwd)) return cwdCache.get(cwd)!;
 
-  let tag: string | null = null;
-  try {
-    const top = execFileSync("git", ["-C", cwd, "rev-parse", "--show-toplevel"], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
-    if (top !== "" && top !== os.homedir()) {
-      const name = config().names.get(realOrSelf(top)) ?? path.basename(top);
-      tag = canonicalRepoTag(name);
-    }
-  } catch {
-    tag = null; // not a repo / cwd gone
-  }
+  const root = primaryRepoRoot(cwd);
+  const tag =
+    root === null
+      ? null
+      : canonicalRepoTag(config().names.get(realOrSelf(root)) ?? path.basename(root));
   cwdCache.set(cwd, tag);
   return tag;
 }
