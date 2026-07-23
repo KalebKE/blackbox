@@ -98,49 +98,53 @@ models:
   # LOCAL MODELS — market SHADOW rates (what this usage WOULD cost at
   # hosted-provider prices; you pay $0). Metrics exclude these dollars
   # from real spend and surface them as "Local Would-Cost".
-  # Anchors (2026-06/07): Qwen3.6-35B-A3B $0.14/$0.90 (DeepInfra guide),
-  # Gemma-4 $0.12/M input (layer3labs); unmarked rates interpolated by
-  # parameter class. cached_input = input (local has no cache discount).
+  # Anchors verified 2026-07-23 against DeepInfra standard tier (the
+  # cheapest serious host; also the dominant provider in LiteLLM's
+  # model_prices_and_context_window.json, which ccusage prices from).
+  # Refresh: npm run rates:check. cached_input = input (no cache discount).
   qwen/qwen3.6-35b:
-    input_per_m: 0.14
-    cached_input_per_m: 0.14
-    cache_write_per_m: 0.14
-    output_per_m: 0.90
+    input_per_m: 0.15
+    cached_input_per_m: 0.15
+    cache_write_per_m: 0.15
+    output_per_m: 0.95
   qwen/qwen3.5-35b:
     input_per_m: 0.14
     cached_input_per_m: 0.14
     cache_write_per_m: 0.14
-    output_per_m: 0.90
+    output_per_m: 1.00
+  # Dense 27B prices like a big model — 0.32/3.20 on both DeepInfra and
+  # tensormesh (FP8); NOT interpolable from the A3B MoE rates.
   qwen/qwen3.6-27b:
+    input_per_m: 0.32
+    cached_input_per_m: 0.32
+    cache_write_per_m: 0.32
+    output_per_m: 3.20
+  qwen/qwen3.5-9b:
     input_per_m: 0.10
     cached_input_per_m: 0.10
     cache_write_per_m: 0.10
-    output_per_m: 0.60
-  qwen/qwen3.5-9b:
-    input_per_m: 0.06
-    cached_input_per_m: 0.06
-    cache_write_per_m: 0.06
-    output_per_m: 0.24
+    output_per_m: 0.15
+  # Legacy deployment alias (pre-canonicalization rows); same model.
   "9b":
+    input_per_m: 0.10
+    cached_input_per_m: 0.10
+    cache_write_per_m: 0.10
+    output_per_m: 0.15
+  qwen3-14b:
     input_per_m: 0.06
     cached_input_per_m: 0.06
     cache_write_per_m: 0.06
     output_per_m: 0.24
-  qwen3-14b:
-    input_per_m: 0.07
-    cached_input_per_m: 0.07
-    cache_write_per_m: 0.07
-    output_per_m: 0.28
   qwen3-next-80b:
-    input_per_m: 0.20
-    cached_input_per_m: 0.20
-    cache_write_per_m: 0.20
-    output_per_m: 1.20
+    input_per_m: 0.14
+    cached_input_per_m: 0.14
+    cache_write_per_m: 0.14
+    output_per_m: 1.40
   gemma-4:
-    input_per_m: 0.12
-    cached_input_per_m: 0.12
-    cache_write_per_m: 0.12
-    output_per_m: 0.36
+    input_per_m: 0.13
+    cached_input_per_m: 0.13
+    cache_write_per_m: 0.13
+    output_per_m: 0.38
 
 # When a model isn't found in `models`, fall back to this. Keep it
 # conservative (high) so unknown models don't quietly under-bill.

@@ -15,7 +15,8 @@
     "retag": "tsx scripts/retag.ts",
     "parity": "tsx scripts/parity.ts",
     "points:tune": "tsx scripts/points-tune.ts",
-    "judge": "tsx scripts/judge.ts"
+    "judge": "tsx scripts/judge.ts",
+    "rates:check": "tsx scripts/rates-check.ts"
   },
   "dependencies": {
     "better-sqlite3": "^12.4.1",
