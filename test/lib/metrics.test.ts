@@ -165,6 +165,26 @@ describe("breakdowns", () => {
     expect(sources.get("litellm")?.sp).toBe(0);
   });
 
+  it("SP-only groups get zero-token rows (git delivers without burning under its name)", () => {
+    withStore((db) => {
+      upsertWorkUnit(db, {
+        source: "git",
+        project: "blackbox",
+        ref: "blackbox@abc123",
+        points: 3,
+        points_method: "estimated",
+        delivered_at: "2026-07-01T03:00:00Z",
+        tags: ["blackbox"],
+      });
+    }, dbPath);
+
+    const git = bySource("all", dbPath).find((r) => r.key === "git");
+    expect(git).toMatchObject({ tokens: 0, cost_usd: 0, sp: 3 });
+
+    const tag = byTag("all", dbPath).find((r) => r.key === "blackbox");
+    expect(tag).toMatchObject({ tokens: 0, sp: 3 });
+  });
+
   it("byModel: SP to the max-token model per work unit + $/SP", () => {
     const models = new Map(byModel("all", dbPath).map((r) => [r.key, r]));
     expect(models.get("claude-opus-4-8")?.sp).toBe(5);

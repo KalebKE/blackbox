@@ -1,5 +1,29 @@
-import { describe, expect, it } from "vitest";
-import { estimated, explicit, label, resolve } from "@/lib/points";
+import { afterEach, describe, expect, it } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  clearPointsCache,
+  estimated,
+  explicit,
+  label,
+  pointsConfig,
+  resolve,
+  DEFAULT_POINTS_CONFIG,
+} from "@/lib/points";
+
+afterEach(() => {
+  delete process.env.BLACKBOX_POINTS;
+  clearPointsCache();
+});
+
+function writeConfig(content: string): string {
+  const p = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "points-")), "points.yaml");
+  fs.writeFileSync(p, content);
+  process.env.BLACKBOX_POINTS = p;
+  clearPointsCache();
+  return p;
+}
 
 describe("explicit markers", () => {
   it("parses **N SP**", () => {
@@ -68,6 +92,52 @@ describe("diff-size estimate", () => {
       expect(r!.points).toBeGreaterThanOrEqual(prev);
       prev = r!.points;
     }
+  });
+});
+
+describe("points.yaml config", () => {
+  it("overrides buckets and labels", () => {
+    writeConfig(`
+effort_labels: {tiny: 0.5, huge: 13}
+files_buckets: [[1, 1], [3, 2]]
+lines_buckets: [[10, 1], [100, 2]]
+max_bucket: 13
+`);
+    expect(label("HUGE")).toEqual({ points: 13, method: "label" });
+    expect(label("medium")).toBeNull(); // replaced map
+    expect(estimated({ files_changed: 2, insertions: 5, deletions: 0 })).toEqual({
+      points: 2,
+      method: "estimated",
+    });
+    expect(estimated({ files_changed: 50, insertions: 0, deletions: 0 })).toEqual({
+      points: 13,
+      method: "estimated",
+    });
+  });
+
+  it("rejects non-monotonic buckets (falls back to defaults)", () => {
+    writeConfig(`files_buckets: [[5, 3], [2, 1]]`);
+    expect(pointsConfig()).toEqual(DEFAULT_POINTS_CONFIG);
+    expect(estimated({ files_changed: 1, insertions: 10, deletions: 0 })!.points).toBe(1);
+  });
+
+  it("rejects a max_bucket below the last threshold's points", () => {
+    writeConfig(`
+files_buckets: [[2, 1], [5, 5]]
+max_bucket: 3
+`);
+    expect(pointsConfig()).toEqual(DEFAULT_POINTS_CONFIG);
+  });
+
+  it("unparseable yaml falls back to defaults", () => {
+    writeConfig("files_buckets: [[not, valid");
+    expect(pointsConfig()).toEqual(DEFAULT_POINTS_CONFIG);
+  });
+
+  it("missing file = defaults", () => {
+    process.env.BLACKBOX_POINTS = "/nonexistent/points.yaml";
+    clearPointsCache();
+    expect(pointsConfig()).toEqual(DEFAULT_POINTS_CONFIG);
   });
 });
 

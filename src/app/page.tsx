@@ -212,8 +212,9 @@ export default async function EfficiencyPage({
           </tbody>
         </table>
         <div className="caption">
-          SP is attributed by work-unit source, not harness — interactive claude/codex sessions show
-          0 SP until they start registering work units (push API).
+          SP is attributed by work-unit source, not harness — interactive work is delivered as
+          first-parent commits (source <span style={{ color: "#c9c9d0" }}>git</span>, pointed by
+          `**N SP**` markers or the diff-size heuristic); crew work units come from crew events.
         </div>
         <div className="chart-card" style={{ marginTop: 18 }}>
           <div className="chart-label">Cache Hit Ratio by Harness</div>

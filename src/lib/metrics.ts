@@ -271,11 +271,25 @@ export function byModel(window: MetricsWindow = "all", dbPath?: string): Breakdo
 export function bySource(window: MetricsWindow = "all", dbPath?: string): BreakdownRow[] {
   return withStore((db) => {
     const spMap = spByGroup(db, window, "source");
-    return breakdown(db, window, "source").map((row) => ({
+    const rows = breakdown(db, window, "source").map((row) => ({
       ...row,
       sp: spMap.get(row.key) ?? 0,
     }));
+    return withSpOnlyRows(rows, spMap);
   }, dbPath);
+}
+
+// A group can deliver SP without burning tokens under its own name (git work
+// units: the tokens live under claude/codex/skeleton-crew). Give such groups
+// a zero-token row so their SP is visible.
+function withSpOnlyRows(rows: BreakdownRow[], spMap: Map<string, number>): BreakdownRow[] {
+  const seen = new Set(rows.map((r) => r.key));
+  for (const [key, sp] of spMap) {
+    if (!seen.has(key) && sp > 0) {
+      rows.push({ key, tokens: 0, cost_usd: 0, cache_hit_ratio: 0, sp });
+    }
+  }
+  return rows;
 }
 
 /**
@@ -288,7 +302,7 @@ export function byTag(window: MetricsWindow = "all", dbPath?: string): Breakdown
     const { clause, binds } = windowClause("e.ts", window);
     const spMap = spByGroup(db, window, "tag");
 
-    return foldRows(
+    const rows = foldRows(
       db,
       `SELECT t.tag AS grp, e.model AS model, ${sumCols("e.")}
        FROM usage_events e JOIN usage_event_tags t ON t.event_id = e.id
@@ -305,6 +319,8 @@ export function byTag(window: MetricsWindow = "all", dbPath?: string): Breakdown
         sp: spMap.get(g.key) ?? 0,
       }))
       .sort((a, b) => b.cost_usd - a.cost_usd);
+
+    return withSpOnlyRows(rows, spMap);
   }, dbPath);
 }
 
@@ -526,6 +542,7 @@ export function coverage(dbPath?: string): CoverageRow[] {
       ["codex", "cursors"],
       ["skeleton-crew", workUnits],
       ["litellm", "cursors"],
+      ["git", "cursors"],
     ];
     return sources.map(([source, kind]) => {
       const offsets = offsetsFor(db, source);

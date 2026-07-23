@@ -4,6 +4,7 @@ import * as claude from "./claude";
 import * as codex from "./codex";
 import * as skeletonCrew from "./skeleton-crew";
 import * as litellm from "./litellm";
+import * as gitDeliveries from "./git";
 import type { ScanSummary } from "./util";
 
 /**
@@ -26,6 +27,7 @@ export function runAll(opts: { full?: boolean; storePath?: string } = {}): ScanS
     () => codex.scan({ full: opts.full, storePath: opts.storePath }),
     () => skeletonCrew.scan({ full: opts.full, storePath: opts.storePath }),
     () => litellm.scan({ full: opts.full, storePath: opts.storePath }),
+    () => gitDeliveries.scan({ full: opts.full, storePath: opts.storePath }),
   ];
   const summaries: ScanSummary[] = [];
   for (const scan of scanners) {
@@ -66,7 +68,7 @@ export async function ensureFresh(): Promise<ScanSummary[] | null> {
 function lastScanAt(): number | null {
   try {
     return withStore((db) => {
-      const stamps = ["session-tags", "claude", "codex", "skeleton-crew", "litellm"]
+      const stamps = ["session-tags", "claude", "codex", "skeleton-crew", "litellm", "git"]
         .map((s) => getOffset(db, s, "last_scan_at"))
         .filter((v): v is string => typeof v === "string")
         .map((v) => Date.parse(v))
