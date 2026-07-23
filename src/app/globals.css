@@ -37,7 +37,7 @@ body {
   background: var(--bg-page);
   color: var(--text-body);
   font-family: var(--font-mono), "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.55;
 }
 
@@ -52,9 +52,9 @@ svg text { font-family: var(--font-mono), "JetBrains Mono", ui-monospace, monosp
   border-bottom: 1px solid var(--border-hair);
 }
 .brand { display: flex; align-items: baseline; gap: 8px; }
-.brand-name { font-weight: 700; color: #f2f2f4; font-size: 15px; }
-.brand-sub { font-size: 11px; color: var(--text-faint); }
-.tab { font-size: 13px; color: var(--text-primary); padding-bottom: 3px; }
+.brand-name { font-weight: 700; color: #f2f2f4; font-size: 17px; }
+.brand-sub { font-size: 12.5px; color: var(--text-faint); }
+.tab { font-size: 14.5px; color: var(--text-primary); padding-bottom: 3px; }
 .tab-active { border-bottom: 1px solid var(--accent-purple); }
 
 /* filter bar */
@@ -67,35 +67,35 @@ svg text { font-family: var(--font-mono), "JetBrains Mono", ui-monospace, monosp
   border-bottom: 1px solid var(--border-divider);
   background: var(--bg-section);
 }
-.filter-label { font-size: 11px; color: var(--text-faint); }
+.filter-label { font-size: 12.5px; color: var(--text-faint); }
 .filter-pill {
   border: 1px solid var(--border-strong);
   background: var(--bg-pill);
   color: var(--text-cell);
   padding: 4px 10px;
   border-radius: 3px;
-  font-size: 12px;
+  font-size: 13.5px;
   font-family: inherit;
 }
 
 /* sections */
 .section { padding: 22px 26px; border-bottom: 1px solid var(--border-divider); }
 .section-header {
-  font-size: 11px;
+  font-size: 14px;
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--text-dim2);
   margin-bottom: 16px;
 }
 .section-copy {
-  font-size: 12px;
+  font-size: 13.5px;
   color: var(--text-muted);
   line-height: 1.65;
   margin-bottom: 8px;
   max-width: 1100px;
 }
-.section-note { font-size: 11px; color: var(--text-faint); line-height: 1.6; margin-bottom: 16px; }
-.caption { font-size: 11px; color: var(--text-faint); margin-top: 12px; }
+.section-note { font-size: 12.5px; color: var(--text-faint); line-height: 1.6; margin-bottom: 16px; }
+.caption { font-size: 12.5px; color: var(--text-faint); margin-top: 12px; }
 
 /* KPI cards */
 .kpi-grid {
@@ -107,24 +107,24 @@ svg text { font-family: var(--font-mono), "JetBrains Mono", ui-monospace, monosp
 .kpi-card { border: 1px solid var(--border-strong); background: var(--bg-kpi); padding: 12px 14px; }
 .kpi-card.kpi-accent { border-left: 2px solid var(--accent-blue); }
 .kpi-label {
-  font-size: 10px;
+  font-size: 12px;
   letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--text-dim);
   margin-bottom: 6px;
 }
-.kpi-value { font-size: 22px; font-weight: 700; color: var(--text-primary); }
+.kpi-value { font-size: 24px; font-weight: 700; color: var(--text-primary); }
 
 /* chart cards */
 .chart-card { border: 1px solid var(--border-med); background: var(--bg-section); padding: 16px 18px 14px; }
 .chart-label {
-  font-size: 10px;
+  font-size: 13px;
   letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--text-dim);
   margin-bottom: 12px;
 }
-.chart-sub { font-size: 11px; color: var(--text-faint); margin-bottom: 12px; line-height: 1.5; }
+.chart-sub { font-size: 12.5px; color: var(--text-faint); margin-bottom: 12px; line-height: 1.5; }
 /* Always exactly 2 columns (1 below 900px) — a lone chart takes half the
    row instead of blowing up to full width on wide screens. */
 .chart-grid {
@@ -143,11 +143,11 @@ svg text { font-family: var(--font-mono), "JetBrains Mono", ui-monospace, monosp
   .signal-grid { grid-template-columns: 1fr; }
 }
 .card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
-.card-badge { font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; }
+.card-badge { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; }
 .legend {
   display: flex;
   gap: 18px;
-  font-size: 11px;
+  font-size: 12.5px;
   color: var(--text-muted);
   margin-bottom: 8px;
   flex-wrap: wrap;
@@ -156,9 +156,9 @@ svg text { font-family: var(--font-mono), "JetBrains Mono", ui-monospace, monosp
 .legend-swatch { width: 10px; height: 10px; display: inline-block; margin-right: 6px; vertical-align: -1px; }
 
 /* tables */
-.data-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.data-table { width: 100%; border-collapse: collapse; font-size: 14px; }
 .data-table th {
-  font-size: 10px;
+  font-size: 12px;
   letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--text-faint);
@@ -186,7 +186,7 @@ svg text { font-family: var(--font-mono), "JetBrains Mono", ui-monospace, monosp
   background: #161507;
   color: #d9c98a;
   padding: 9px 12px;
-  font-size: 11px;
+  font-size: 12.5px;
   margin-bottom: 14px;
 }
 .chip-row { display: flex; flex-wrap: wrap; gap: 10px; }
@@ -195,7 +195,7 @@ svg text { font-family: var(--font-mono), "JetBrains Mono", ui-monospace, monosp
   color: var(--accent-green);
   background: #071108;
   padding: 5px 9px;
-  font-size: 11px;
+  font-size: 12.5px;
   border-radius: 3px;
 }
 .chip-stale { border-color: var(--border-strong); color: var(--text-faint); background: var(--bg-pill); }
