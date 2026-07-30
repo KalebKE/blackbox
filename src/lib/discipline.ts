@@ -372,3 +372,114 @@ export function coverageMatrix(): CoverageEntry[] {
     },
   ];
 }
+
+// -------------------------------------------------------------------
+// Per-repo edits-without-read trend (Claude sessions only)
+// -------------------------------------------------------------------
+
+export interface RepoEditsTrend {
+  repo: string;
+  weeks: { week: string; pct: number; n: number }[];
+  events: { at: string; ref: string }[];
+}
+
+const TREND_MIN_EDITS = 20;
+const TREND_MAX_REPOS = 6;
+
+/**
+ * Weekly edits-without-read rate per repo, with the repo's rules-promoted
+ * markers alongside — the "did the ratchet change behavior" cut.
+ *
+ * Claude sessions only: the codex approximation barely fires and would read
+ * as false health. Sessions map to a repo through usage_events by
+ * session_id ONLY — usage_events.source becomes "skeleton-crew" for crew
+ * worktree cwds while session_behavior.source stays the harness name, so a
+ * (source, session_id) join silently drops every pipeline session.
+ */
+export function editsTrendByRepo(
+  window: DisciplineWindow = "all",
+  dbPath?: string,
+): RepoEditsTrend[] {
+  return withStore((db) => {
+    const { clause, binds } = windowClause("sb.last_ts", window);
+    const where = andWhere(clause, "sb.source = 'claude'");
+    const rows = db
+      .prepare(
+        `WITH session_repo AS (
+           SELECT session_id, lower(project) AS repo, COUNT(*) AS n
+           FROM usage_events
+           WHERE project IS NOT NULL AND session_id IS NOT NULL
+           GROUP BY session_id, lower(project)
+         ),
+         best AS (
+           SELECT session_id, repo FROM (
+             SELECT session_id, repo,
+                    ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY n DESC, repo) AS rk
+             FROM session_repo
+           ) WHERE rk = 1
+         )
+         SELECT b.repo AS repo, substr(sb.last_ts, 1, 10) AS day,
+                COALESCE(SUM(sb.edits_total), 0) AS total,
+                COALESCE(SUM(sb.edits_wo_read), 0) AS wo
+         FROM session_behavior sb
+         JOIN best b ON b.session_id = sb.session_id
+         ${where} AND sb.last_ts IS NOT NULL
+         GROUP BY b.repo, day`,
+      )
+      .all(...binds) as { repo: string; day: string; total: number; wo: number }[];
+
+    const byRepo = new Map<string, Map<string, { total: number; wo: number }>>();
+    for (const r of rows) {
+      const week = weekStart(r.day);
+      if (week === null) continue;
+      const weeks = byRepo.get(r.repo) ?? new Map();
+      const acc = weeks.get(week) ?? { total: 0, wo: 0 };
+      acc.total += r.total;
+      acc.wo += r.wo;
+      weeks.set(week, acc);
+      byRepo.set(r.repo, weeks);
+    }
+
+    const events = db
+      .prepare(
+        "SELECT repo, ref, at FROM repo_events WHERE kind = 'rules-promoted' ORDER BY at",
+      )
+      .all() as { repo: string; ref: string; at: string }[];
+    const eventsByRepo = new Map<string, { at: string; ref: string }[]>();
+    for (const e of events) {
+      const list = eventsByRepo.get(e.repo) ?? [];
+      list.push({ at: e.at, ref: e.ref });
+      eventsByRepo.set(e.repo, list);
+    }
+
+    return [...byRepo.entries()]
+      .map(([repo, weeks]) => {
+        const ordered = [...weeks.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+        const totalEdits = ordered.reduce((s, [, v]) => s + v.total, 0);
+        return {
+          repo,
+          totalEdits,
+          weeks: ordered.map(([week, v]) => ({
+            week,
+            pct: (100 * v.wo) / Math.max(v.total, 1),
+            n: v.total,
+          })),
+          events: eventsByRepo.get(repo) ?? [],
+        };
+      })
+      .filter((r) => r.totalEdits >= TREND_MIN_EDITS)
+      .sort((a, b) => b.totalEdits - a.totalEdits)
+      .slice(0, TREND_MAX_REPOS)
+      .map(({ repo, weeks, events: ev }) => ({ repo, weeks, events: ev }));
+  }, dbPath);
+}
+
+/** Monday of the ISO week containing an ISO date string, or null. */
+function weekStart(day: string): string | null {
+  const t = Date.parse(day + "T00:00:00Z");
+  if (Number.isNaN(t)) return null;
+  const d = new Date(t);
+  const dow = (d.getUTCDay() + 6) % 7;
+  d.setUTCDate(d.getUTCDate() - dow);
+  return d.toISOString().slice(0, 10);
+}

@@ -5,6 +5,7 @@ import { createFixtureDb, insertEvent } from "../helpers/fixture-db";
 import {
   coverageMatrix,
   editsRows,
+  editsTrendByRepo,
   outcomeRows,
   reasoningByEffort,
   thinkingPoints,
@@ -187,5 +188,61 @@ describe("coverageMatrix", () => {
     expect(bySource.get("codex")?.signals.edits_wo_read).toBe("partial");
     expect(bySource.get("litellm")?.signals.reasoning_share).toBe("no");
     expect(bySource.get("claude")?.reasons.reasoning_share).toBeTruthy();
+  });
+});
+
+describe("editsTrendByRepo", () => {
+  it("joins by session_id only (crew-attributed sessions included) and buckets weekly with markers", () => {
+    const t = tmpDir("edits-trend");
+    const db = path.join(t.dir, "store.db");
+    withStore((s) => {
+      const ev = (session: string, source: string, project: string, i: number): UsageEventRow => ({
+        dedup_key: `${session}-${i}`,
+        source,
+        agent: "claude-code",
+        model: "claude-test",
+        session_id: session,
+        project,
+        ts: "2026-07-06T10:00:00Z",
+      });
+      // interactive session in repo-a
+      insertUsageEvents(s, [ev("s-int", "claude", "repo-a", 1)]);
+      // crew session: usage_events.source is skeleton-crew, behavior row says claude
+      insertUsageEvents(s, [ev("s-crew", "skeleton-crew", "repo-a", 1)]);
+      // codex behavior rows must be excluded
+      insertUsageEvents(s, [ev("s-codex", "codex", "repo-a", 1)]);
+
+      const behavior = (session: string, source: string, last_ts: string, total: number, wo: number) =>
+        upsertSessionBehavior(s, {
+          source,
+          session_id: session,
+          model: "claude-test",
+          last_ts,
+          turns: 1,
+          tool_calls: total,
+          edits_total: total,
+          edits_wo_read: wo,
+          file: `/tmp/${session}.jsonl`,
+        });
+      behavior("s-int", "claude", "2026-07-06T12:00:00Z", 20, 10); // week of 2026-07-06 (Mon)
+      behavior("s-crew", "claude", "2026-07-14T12:00:00Z", 20, 2); // week of 2026-07-13
+      behavior("s-codex", "codex", "2026-07-06T12:00:00Z", 50, 50);
+
+      s.prepare(
+        "INSERT INTO repo_events (repo, kind, ref, at) VALUES ('repo-a', 'rules-promoted', 'repo-a@abc', '2026-07-10T00:00:00Z')",
+      ).run();
+    }, db);
+
+    const trend = editsTrendByRepo("all", db);
+    expect(trend).toHaveLength(1);
+    const repoA = trend[0];
+    expect(repoA.repo).toBe("repo-a");
+    // two weekly buckets: 50% before the marker, 10% after
+    expect(repoA.weeks).toEqual([
+      { week: "2026-07-06", pct: 50, n: 20 },
+      { week: "2026-07-13", pct: 10, n: 20 },
+    ]);
+    expect(repoA.events).toEqual([{ at: "2026-07-10T00:00:00Z", ref: "repo-a@abc" }]);
+    t.cleanup();
   });
 });

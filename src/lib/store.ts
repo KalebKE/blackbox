@@ -4,16 +4,17 @@ import { config, openWritable } from "./db";
 /**
  * Blackbox's OWN canonical database (`~/.blackbox/blackbox.db`, WAL).
  *
- * Schema is byte-compatible with the Elixir reference implementation
+ * Schema began byte-compatible with the Elixir reference implementation
  * (branch `elixir-reference`): same tables, same `PRAGMA user_version`
- * migration ladder (v3 today), so the store carries over between the two
- * implementations with zero data migration.
+ * migration ladder, so the store carried over between the two
+ * implementations with zero data migration. v4+ are TS-only.
  *
  * Tables: usage_events, work_units, model_rates, ingest_offsets,
- * usage_event_tags / session_tags / work_unit_tags (v2), session_behavior (v3).
+ * usage_event_tags / session_tags / work_unit_tags (v2), session_behavior
+ * (v3), repo_events (v6).
  */
 
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 const DDL = [
   `CREATE TABLE IF NOT EXISTS usage_events (
@@ -187,7 +188,33 @@ export function ensureSchema(db: Database.Database): void {
   if (v < 3 || !columnExists(db, "usage_events", "thinking_chars")) migrateV3(db);
   if (v < 4 || !columnExists(db, "work_units", "task_type")) migrateV4(db);
   if (v < 5 || staleMethodCheck(db)) migrateV5(db);
+  if (v < 6 || !tableExists(db, "repo_events")) migrateV6(db);
   if (v < SCHEMA_VERSION) db.pragma(`user_version = ${SCHEMA_VERSION}`);
+}
+
+function tableExists(db: Database.Database, table: string): boolean {
+  const row = db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
+    .get(table);
+  return row !== undefined;
+}
+
+// v6: dated per-repo config events derived from git history (first use:
+// agent-rules promotion commits), so quality views can mark when a repo's
+// guidance changed. Rows are derived facts — a --full rescan rebuilds them.
+const V6_DDL = [
+  `CREATE TABLE IF NOT EXISTS repo_events (
+    repo TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    ref TEXT NOT NULL,
+    at TEXT NOT NULL,
+    PRIMARY KEY (kind, ref)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_repo_events_repo ON repo_events(repo, at)`,
+];
+
+function migrateV6(db: Database.Database): void {
+  for (const stmt of V6_DDL) db.exec(stmt);
 }
 
 // v1 → v2: the re-derivable cwd fact, tag join tables, lane→tag backfill.
@@ -405,6 +432,34 @@ export function countUsageEvents(db: Database.Database): number {
  * model). Counts are full replacements (the behavior pass re-parses the whole
  * session file).
  */
+// -------------------------------------------------------------------
+// repo_events (v6) — dated per-repo config events derived from git
+// -------------------------------------------------------------------
+
+export interface RepoEventRow {
+  repo: string;
+  kind: string;
+  ref: string;
+  at: string;
+}
+
+export function insertRepoEvent(db: Database.Database, e: RepoEventRow): void {
+  db.prepare(
+    "INSERT OR IGNORE INTO repo_events (repo, kind, ref, at) VALUES (?,?,?,?)",
+  ).run(e.repo, e.kind, e.ref, e.at);
+}
+
+export function repoEvents(db: Database.Database, kind?: string): RepoEventRow[] {
+  if (kind) {
+    return db
+      .prepare("SELECT repo, kind, ref, at FROM repo_events WHERE kind = ? ORDER BY at")
+      .all(kind) as RepoEventRow[];
+  }
+  return db
+    .prepare("SELECT repo, kind, ref, at FROM repo_events ORDER BY at")
+    .all() as RepoEventRow[];
+}
+
 export function upsertSessionBehavior(db: Database.Database, b: SessionBehaviorRow): void {
   db.prepare(`
     INSERT INTO session_behavior

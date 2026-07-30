@@ -8,7 +8,7 @@ import {
   totals,
   type MetricsWindow,
 } from "@/lib/metrics";
-import { editsRows, outcomeRows, reasoningIntensity } from "@/lib/discipline";
+import { editsRows, editsTrendByRepo, outcomeRows, reasoningIntensity } from "@/lib/discipline";
 import { deliveryHealth, reworkMatrices } from "@/lib/quality";
 import { memoByStoreVersion } from "@/lib/memo";
 import { storePath } from "@/lib/store";
@@ -34,6 +34,7 @@ function assemble(window: MetricsWindow, tag: string | null) {
     health: deliveryHealth(window, summary.cost_usd),
     intensity: reasoningIntensity(window),
     edits: editsRows(window),
+    editsTrend: editsTrendByRepo(window),
     outcomes: outcomeRows(windowDays),
     chips: coverage(),
     storeTotals: totals(),

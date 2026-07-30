@@ -862,3 +862,115 @@ export function CoverageMatrixChart({ entries }: { entries: CoverageEntry[] }): 
     </svg>
   );
 }
+
+// -------------------------------------------------------------------
+// Ratchet effect: per-repo edits-without-read trend with promotion markers
+// -------------------------------------------------------------------
+
+const TREND_PALETTE = ["#60a5fa", "#34d399", "#f59e0b", "#f87171", "#a78bfa", "#2dd4bf"];
+
+export function EditsTrendChart({
+  trends,
+}: {
+  trends: { repo: string; weeks: { week: string; pct: number; n: number }[]; events: { at: string; ref: string }[] }[];
+}): JSX.Element {
+  const w = 1240;
+  const h = 300;
+  const padL = 44;
+  const padR = 170;
+  const padT = 12;
+  const padB = 34;
+
+  const times: number[] = [];
+  for (const t of trends) {
+    for (const wk of t.weeks) times.push(Date.parse(wk.week + "T00:00:00Z"));
+    for (const e of t.events) times.push(Date.parse(e.at));
+  }
+  if (times.length === 0) {
+    return (
+      <svg viewBox={`0 0 ${w} 60`} style={svgStyle}>
+        <text x={0} y={30} fontSize={12} fill="#5c5c64">
+          no repo trend in window
+        </text>
+      </svg>
+    );
+  }
+  const minT = Math.min(...times);
+  const maxT = Math.max(...times);
+  const span = Math.max(maxT - minT, 7 * 86400 * 1000);
+  const maxPct = Math.max(
+    50,
+    Math.ceil(Math.max(...trends.flatMap((t) => t.weeks.map((wk) => wk.pct))) / 10) * 10,
+  );
+  const sx = (t: number) => padL + ((w - padL - padR) * (t - minT)) / span;
+  const sy = (v: number) => padT + (h - padT - padB) * (1 - v / maxPct);
+
+  // stagger right-edge labels so close endings stay readable
+  const ends = trends
+    .map((t, i) => ({ i, y: t.weeks.length ? sy(t.weeks[t.weeks.length - 1].pct) : sy(0) }))
+    .sort((a, b) => a.y - b.y);
+  const labelY = new Map<number, number>();
+  let prev = -Infinity;
+  for (const e of ends) {
+    const y = Math.max(e.y, prev + 15);
+    labelY.set(e.i, y);
+    prev = y;
+  }
+
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} style={svgStyle}>
+      {[0, 25, 50, ...(maxPct > 50 ? [maxPct] : [])].map((g) => (
+        <g key={g}>
+          <line x1={padL} x2={w - padR} y1={sy(g)} y2={sy(g)} stroke="#1c1c22" strokeWidth={1} />
+          <text x={padL - 8} y={sy(g) + 4} textAnchor="end" fontSize={12} fill="#5c5c64">
+            {g}%
+          </text>
+        </g>
+      ))}
+      {trends.map((t, i) => {
+        const col = TREND_PALETTE[i % TREND_PALETTE.length];
+        const pts = t.weeks.map((wk) => `${sx(Date.parse(wk.week + "T00:00:00Z")).toFixed(1)},${sy(wk.pct).toFixed(1)}`);
+        return (
+          <g key={t.repo}>
+            {t.events.map((e, j) => (
+              <line
+                key={j}
+                x1={sx(Date.parse(e.at))}
+                x2={sx(Date.parse(e.at))}
+                y1={padT}
+                y2={h - padB}
+                stroke={col}
+                strokeDasharray="3 3"
+                strokeWidth={1}
+                opacity={0.55}
+              />
+            ))}
+            {pts.length > 1 && (
+              <polyline points={pts.join(" ")} fill="none" stroke={col} strokeWidth={2} strokeLinejoin="round" />
+            )}
+            {t.weeks.map((wk, j) => (
+              <circle
+                key={j}
+                cx={sx(Date.parse(wk.week + "T00:00:00Z"))}
+                cy={sy(wk.pct)}
+                r={3}
+                fill={col}
+              />
+            ))}
+            <text
+              x={w - padR + 10}
+              y={(labelY.get(i) ?? sy(0)) + 4}
+              fontSize={14}
+              fill={col}
+            >
+              {t.repo}
+            </text>
+          </g>
+        );
+      })}
+      <text x={padL} y={h - 8} fontSize={12} fill="#5c5c64">
+        weekly · dashed line = agent-rules promotion
+      </text>
+    </svg>
+  );
+}

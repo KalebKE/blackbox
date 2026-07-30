@@ -380,3 +380,29 @@ describe("pointing policy modes", () => {
     expect(workUnits()[0]).toMatchObject({ points: 0, m: "none" });
   });
 });
+
+describe("repo_events: rules-promoted markers", () => {
+  it("a commit touching docs/agent-rules.md becomes a dated marker; rescan does not duplicate", () => {
+    const repo = makeRepo("ratcheted");
+    commit(repo, "a.ts", 20, "feat: normal work");
+    fs.mkdirSync(path.join(repo, "docs"), { recursive: true });
+    commit(repo, "docs/agent-rules.md", 10, "docs: promote agent rules");
+    commit(repo, "b.ts", 30, "feat: later work");
+
+    scan({ storePath: store, repos: [repo], sinceFloor: "2026-07-01" });
+    scan({ storePath: store, repos: [repo], sinceFloor: "2026-07-01" });
+
+    const events = withStore(
+      (db) =>
+        db
+          .prepare("SELECT repo, kind, ref, at FROM repo_events ORDER BY at")
+          .all() as { repo: string; kind: string; ref: string; at: string }[],
+      store,
+    );
+    expect(events).toHaveLength(1);
+    expect(events[0].repo).toBe("ratcheted");
+    expect(events[0].kind).toBe("rules-promoted");
+    expect(events[0].ref).toMatch(/^ratcheted@[0-9a-f]{12}$/);
+    expect(events[0].at).toMatch(/^2026-07-10T/);
+  });
+});

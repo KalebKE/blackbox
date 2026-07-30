@@ -2,6 +2,7 @@ import type { JSX } from "react";
 import { FilterBar } from "@/components/filter-bar";
 import {
   EditsChart,
+  EditsTrendChart,
   IntensityBars,
   HBars,
   HeroChart,
@@ -49,6 +50,7 @@ export default async function EfficiencyPage({
     health,
     intensity,
     edits,
+    editsTrend,
     outcomes,
     chips,
     storeTotals,
@@ -377,6 +379,21 @@ export default async function EfficiencyPage({
                 rework: o.rework,
               }))}
             />
+          </div>
+
+          <div className="chart-card" style={{ gridColumn: "1 / -1" }}>
+            <div className="card-head">
+              <span className="chart-label" style={{ marginBottom: 0 }}>
+                4 · Ratchet Effect
+              </span>
+              <span className="card-badge" style={{ color: "#8a8a92" }}>
+                claude only
+              </span>
+            </div>
+            <div className="chart-sub">
+              edits without prior read, weekly by repo · dashed = agent-rules promoted
+            </div>
+            <EditsTrendChart trends={editsTrend} />
           </div>
         </div>
 

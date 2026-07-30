@@ -7,7 +7,9 @@ import {
   countUsageEvents,
   getOffset,
   getSessionTags,
+  insertRepoEvent,
   insertUsageEvents,
+  repoEvents,
   offsetsFor,
   putOffset,
   schemaVersion,
@@ -93,7 +95,7 @@ describe("schema", () => {
     db.close();
 
     withStore((s) => {
-      expect(schemaVersion(s)).toBe(5);
+      expect(schemaVersion(s)).toBe(SCHEMA_VERSION);
       const row = s
         .prepare("SELECT model, input_tokens AS n FROM usage_events WHERE dedup_key='keep-me'")
         .get() as { model: string; n: number };
@@ -370,5 +372,34 @@ describe("v5 migration (points_method CHECK widening)", () => {
       ).run();
       expect((db.prepare("SELECT COUNT(*) c FROM work_units").get() as { c: number }).c).toBe(3);
     }, dbPath);
+  });
+});
+
+describe("v6 migration (repo_events)", () => {
+  it("fresh store has repo_events; insert is idempotent on (kind, ref)", () => {
+    const t = tmpDir("v6-fresh");
+    const dbPath = path.join(t.dir, "store.db");
+    withStore((db) => {
+      insertRepoEvent(db, { repo: "proj", kind: "rules-promoted", ref: "proj@abc", at: "2026-07-01T00:00:00Z" });
+      insertRepoEvent(db, { repo: "proj", kind: "rules-promoted", ref: "proj@abc", at: "2026-07-02T00:00:00Z" });
+      const rows = repoEvents(db, "rules-promoted");
+      expect(rows).toHaveLength(1);
+      expect(rows[0].at).toBe("2026-07-01T00:00:00Z");
+    }, dbPath);
+    t.cleanup();
+  });
+
+  it("a v5-stamped db without the table self-heals on open", () => {
+    const t = tmpDir("v6-heal");
+    const dbPath = path.join(t.dir, "store.db");
+    const raw = new Database(dbPath);
+    raw.pragma("user_version = 5");
+    raw.close();
+    withStore((db) => {
+      expect(schemaVersion(db)).toBe(SCHEMA_VERSION);
+      insertRepoEvent(db, { repo: "r", kind: "rules-promoted", ref: "r@1", at: "2026-07-01T00:00:00Z" });
+      expect(repoEvents(db)).toHaveLength(1);
+    }, dbPath);
+    t.cleanup();
   });
 });

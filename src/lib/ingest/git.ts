@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type Database from "better-sqlite3";
-import { getOffset, putOffset, setWorkUnitRework, upsertWorkUnit, withStore } from "../store";
+import { getOffset, insertRepoEvent, putOffset, setWorkUnitRework, upsertWorkUnit, withStore } from "../store";
 import { crew, legacyReposSection, realOrSelf, reposSection, type ReposSection } from "../config";
 import { resolveDelivery, type DiffStats } from "../points";
 import { canonicalRepoTag, primaryRepoRoot } from "../repo-tags";
@@ -304,6 +304,19 @@ function scanRepo(
   let newestDate = since;
   for (const c of commits) {
     if (c.date > newestDate) newestDate = c.date;
+
+    // A commit touching the promoted rules doc marks "this repo's agent
+    // guidance changed here" — recorded regardless of author or delivery
+    // status, so quality views can cut behavior before/after it.
+    if (c.files.includes("docs/agent-rules.md")) {
+      insertRepoEvent(db, {
+        repo: canonicalRepoTag(repoName),
+        kind: "rules-promoted",
+        ref: `${repoName}@${c.sha.slice(0, 12)}`,
+        at: new Date(c.date).toISOString(),
+      });
+    }
+
     if (authors.length > 0 && !authors.some((a) => c.authorEmail.includes(a))) continue;
 
     const resolved = resolveDelivery(c.message, c.diff);
