@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import path from "node:path";
 import { getOffset, withStore } from "../store";
 import { sourceEnabled } from "../config";
 import { seedModelRates } from "../rates";
@@ -90,6 +92,44 @@ export async function ensureFresh(
     });
   inflight = pass;
   return pass;
+}
+
+let bgScan: Promise<unknown> | null = null;
+
+function spawnScanChild(): Promise<void> {
+  return new Promise((resolve) => {
+    const cli = path.join(process.cwd(), "bin", "blackbox.js");
+    const child = spawn(process.execPath, [cli, "scan"], { stdio: "ignore" });
+    child.on("exit", () => resolve());
+    child.on("error", () => resolve());
+  });
+}
+
+/**
+ * Non-blocking refresh for the dashboard. When the store is stale, kick off
+ * a scan in a detached child process (the CLI — runAll is synchronous and
+ * would otherwise block the event loop for the whole pass) and return
+ * immediately: the page renders as-of-last-scan and the next load picks up
+ * the fresh pass. Single-flight per process; the latch is set before the
+ * pass starts and cleared only when the child settles (see ensureFresh's
+ * history for why that order is load-bearing). Returns whether a scan was
+ * started.
+ */
+export function startBackgroundScan(
+  opts: { storePath?: string; spawner?: () => Promise<unknown> } = {},
+): boolean {
+  if (process.env.BLACKBOX_NO_INGEST === "1") return false;
+  if (bgScan) return false;
+
+  const last = lastScanAt(opts.storePath);
+  if (last !== null && Date.now() - last < STALENESS_MS) return false;
+
+  const spawner = opts.spawner ?? spawnScanChild;
+  const pass = spawner().finally(() => {
+    bgScan = null;
+  });
+  bgScan = pass;
+  return true;
 }
 
 function lastScanAt(storePath?: string): number | null {

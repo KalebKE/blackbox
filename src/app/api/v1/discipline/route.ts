@@ -7,7 +7,7 @@ import {
   thinkingPoints,
   type DisciplineWindow,
 } from "@/lib/discipline";
-import { ensureFresh } from "@/lib/ingest";
+import { startBackgroundScan } from "@/lib/ingest";
 
 /** The full model-discipline structure as JSON (design/tooling feed). */
 export async function GET(req: Request): Promise<NextResponse> {
@@ -15,7 +15,7 @@ export async function GET(req: Request): Promise<NextResponse> {
   const raw = url.searchParams.get("window") ?? "30";
   const window: DisciplineWindow = raw === "all" ? "all" : Math.max(parseInt(raw, 10) || 30, 1);
 
-  await ensureFresh();
+  startBackgroundScan();
 
   return NextResponse.json({
     window,

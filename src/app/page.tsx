@@ -9,23 +9,9 @@ import {
   StackedChart,
   RateHeatmap,
 } from "@/components/charts";
-import { ensureFresh } from "@/lib/ingest";
-import {
-  byModel,
-  byTag,
-  coverage,
-  dailySeries,
-  distinctTags,
-  fleetSummary,
-  totals,
-  type MetricsWindow,
-} from "@/lib/metrics";
-import {
-  editsRows,
-  outcomeRows,
-  reasoningIntensity,
-} from "@/lib/discipline";
-import { deliveryHealth, reworkMatrices } from "@/lib/quality";
+import { startBackgroundScan } from "@/lib/ingest";
+import { type MetricsWindow } from "@/lib/metrics";
+import { pageData } from "@/lib/page-data";
 import { fmtMoney, fmtPct, fmtTokens } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
@@ -46,24 +32,27 @@ export default async function EfficiencyPage({
     : "30";
   const tagParam = params.tag && params.tag !== "all" ? params.tag : null;
   const window: MetricsWindow = windowParam === "all" ? "all" : parseInt(windowParam, 10);
-  const windowDays = window === "all" ? 3650 : window;
   const windowLabel = window === "all" ? "ALL TIME" : `${window} DAYS`;
 
-  await ensureFresh();
+  // Non-blocking: a stale store kicks a scan child and the page renders
+  // as-of-last-scan immediately; the next load serves the fresh pass.
+  startBackgroundScan();
 
-  const summary = fleetSummary(window, tagParam);
-  const daily = dailySeries(window, tagParam);
-  const stacked = dailySeries(14, tagParam).slice(-14);
-  const tags = byTag(window);
-  const models = byModel(window);
-  const allTags = distinctTags();
-  const rework = reworkMatrices(window);
-  const health = deliveryHealth(window, summary.cost_usd);
-  const intensity = reasoningIntensity(window);
-  const edits = editsRows(window);
-  const outcomes = outcomeRows(windowDays);
-  const chips = coverage();
-  const storeTotals = totals();
+  const {
+    summary,
+    daily,
+    stacked,
+    tags,
+    models,
+    allTags,
+    rework,
+    health,
+    intensity,
+    edits,
+    outcomes,
+    chips,
+    storeTotals,
+  } = pageData(window, tagParam);
 
   const peakDay = stacked.reduce((mx, r) => Math.max(mx, r.billable + r.cached), 0);
 
