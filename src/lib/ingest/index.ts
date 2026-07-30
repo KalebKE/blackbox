@@ -66,26 +66,33 @@ let inflight: Promise<ScanSummary[] | null> | null = null;
  * Run a scan pass if the newest adapter stamp is older than STALENESS_MS.
  * Concurrent callers coalesce onto one pass. Returns the pass summaries, or
  * null when data was already fresh. Set BLACKBOX_NO_INGEST=1 to disable
- * (tests / read-only deployments).
+ * (tests / read-only deployments). `runner` and `storePath` exist for tests.
  */
-export async function ensureFresh(): Promise<ScanSummary[] | null> {
+export async function ensureFresh(
+  opts: { storePath?: string; runner?: () => ScanSummary[] } = {},
+): Promise<ScanSummary[] | null> {
   if (process.env.BLACKBOX_NO_INGEST === "1") return null;
   if (inflight) return inflight;
 
-  const last = lastScanAt();
+  const last = lastScanAt(opts.storePath);
   if (last !== null && Date.now() - last < STALENESS_MS) return null;
 
-  inflight = (async () => {
-    try {
-      return runAll();
-    } finally {
+  const runner = opts.runner ?? (() => runAll({ storePath: opts.storePath }));
+  // The runner is synchronous, so an async-IIFE body would execute — finally
+  // included — while the right-hand side is still being evaluated, and the
+  // latch assignment would then store the already-settled promise. The latch
+  // must be SET before the pass starts and cleared only when it settles;
+  // deferring the runner to a microtask guarantees that order.
+  const pass = Promise.resolve()
+    .then(() => runner())
+    .finally(() => {
       inflight = null;
-    }
-  })();
-  return inflight;
+    });
+  inflight = pass;
+  return pass;
 }
 
-function lastScanAt(): number | null {
+function lastScanAt(storePath?: string): number | null {
   try {
     return withStore((db) => {
       const stamps = ["session-tags", "claude", "codex", "litellm", "lmstudio", "git"]
@@ -94,7 +101,7 @@ function lastScanAt(): number | null {
         .map((v) => Date.parse(v))
         .filter((t) => !Number.isNaN(t));
       return stamps.length > 0 ? Math.max(...stamps) : null;
-    });
+    }, storePath);
   } catch {
     return null;
   }
