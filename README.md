@@ -33,6 +33,12 @@ divides by output — per fleet, per tag, per model.
   (reasoning tokens ÷ output; measured where the harness reports it, hollow
   markers where it's estimated from output-token differentials),
   edits-without-read rate, and pipeline outcome anchors.
+- **Ratchet Effect** — weekly edits-without-read rate per repo (Claude
+  sessions only; the codex approximation would read as false health), with
+  dashed markers where the repo promoted agent rules (any commit touching
+  `docs/agent-rules.md`, found by the git scanner — a `--full` rescan
+  backfills past promotions). Shows whether promoted guidance changed
+  measured behavior.
 
 ## Story points
 
@@ -101,7 +107,7 @@ style names remain as aliases.
 
 | DB | Access | Purpose |
 |----|--------|---------|
-| `~/.blackbox/blackbox.db` | read/write | Blackbox's OWN canonical store — the only db it writes. usage_events (immutable facts incl. cwd + v3 telemetry), work_units (story points), tag join tables, session_behavior, model_rates, ingest_offsets. |
+| `~/.blackbox/blackbox.db` | read/write | Blackbox's OWN canonical store — the only db it writes. usage_events (immutable facts incl. cwd + v3 telemetry), work_units (story points), tag join tables, session_behavior, repo_events (v6: dated per-repo config events from git), model_rates, ingest_offsets. |
 | `<skeleton_crew root>/events.db` | **read-only** | Optional pipeline integration (`integrations.skeleton_crew.root`, default `~/.skeleton-crew`). Outcome anchors + exact WI→repo attribution. Absent = everything counts as interactive; that's fine. |
 
 ## Sources
@@ -110,7 +116,7 @@ style names remain as aliases.
 |--------|--------------|--------------------|
 | `claude` | `~/.claude/projects/**/*.jsonl` | tokens, thinking presence/depth¹, edits-without-read, cwd attribution |
 | `codex` | `~/.codex/sessions/**/rollout-*.jsonl` | tokens incl. **reasoning tokens**, **requested effort** (turn_context), edits-without-read (approx.) |
-| `git` | your repo estate (cwd auto-discovery + `repos.include`) | **the sole delivery record**: first-parent commits on the default branch → pointed work units (`**N SP**` marker → diff-size heuristic). `--fetch` backfills scan local AND origin refs, SHA-deduped |
+| `git` | your repo estate (cwd auto-discovery + `repos.include`) | **the sole delivery record**: first-parent commits on the default branch → pointed work units (`**N SP**` marker → diff-size heuristic), plus rules-promoted repo events for commits touching `docs/agent-rules.md`. `--fetch` backfills scan local AND origin refs, SHA-deduped |
 | `litellm` | `~/.omega/blackbox-usage.jsonl` | proxy-side spend log (any model routed through the proxy); litellm's cost wins over rate tables |
 | `lmstudio` | `~/.lmstudio/server-logs/**/*.log` | LM Studio's own per-completion records (id, model, usage incl. **reasoning tokens**) — zero client changes. Local usage is SHADOW-priced at market rates (pricing.yaml local section): shown per row and as the "Local Would-Cost" KPI, always excluded from real spend |
 | push API | `POST /api/v1/{usage,work,tags}` | anything else — lmstudio, gastown, future pipelines |
