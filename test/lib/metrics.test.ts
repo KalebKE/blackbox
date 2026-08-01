@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import path from "node:path";
 import { tmpDir } from "../helpers/tmp";
 import {
+  burnState,
   byModel,
   bySource,
   byTag,
@@ -345,5 +346,111 @@ describe("coverage", () => {
   it("reports the live adapters (crew scanner retired — git-only deliveries)", () => {
     const cov = new Map(coverage(dbPath).map((r) => [r.source, r]));
     expect([...cov.keys()].sort()).toEqual(["claude", "codex", "git", "litellm", "lmstudio"]);
+  });
+});
+
+describe("burnState", () => {
+  const day = 86_400_000;
+  const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString();
+
+  function seed(
+    db: Parameters<Parameters<typeof withStore>[0]>[0],
+    rows: { msAgo: number; tokens: number }[],
+    units: { msAgo: number; points: number }[],
+  ) {
+    insertUsageEvents(
+      db,
+      rows.map((r, i) => ({
+        dedup_key: `bs-${i}-${r.msAgo}`,
+        source: "claude",
+        model: "m",
+        ts: iso(r.msAgo),
+        output_tokens: r.tokens,
+      })),
+    );
+    for (const [i, u] of units.entries()) {
+      upsertWorkUnit(db, {
+        source: "git",
+        ref: `bs@${i}${u.msAgo}`,
+        project: "p",
+        points: u.points,
+        points_method: "explicit",
+        delivered_at: iso(u.msAgo),
+      });
+    }
+  }
+
+  it("no telemetry in the last week reads no_data", () => {
+    const t = tmpDir("burn-empty");
+    const db = path.join(t.dir, "s.db");
+    withStore((s) => seed(s, [{ msAgo: 20 * day, tokens: 100 }], []), db);
+    expect(burnState(db)).toBe("no_data");
+    t.cleanup();
+  });
+
+  it("tokens per SP trending down reads improving", () => {
+    const t = tmpDir("burn-improving");
+    const db = path.join(t.dir, "s.db");
+    withStore((s) =>
+      seed(
+        s,
+        [
+          { msAgo: 10 * day, tokens: 10_000 },
+          { msAgo: 2 * day, tokens: 5_000 },
+        ],
+        [
+          { msAgo: 10 * day, points: 5 },
+          { msAgo: 2 * day, points: 5 },
+        ],
+      ),
+    db);
+    expect(burnState(db)).toBe("improving");
+    t.cleanup();
+  });
+
+  it("tokens per SP trending up reads elevated", () => {
+    const t = tmpDir("burn-elevated");
+    const db = path.join(t.dir, "s.db");
+    withStore((s) =>
+      seed(
+        s,
+        [
+          { msAgo: 10 * day, tokens: 5_000 },
+          { msAgo: 2 * day, tokens: 10_000 },
+        ],
+        [
+          { msAgo: 10 * day, points: 5 },
+          { msAgo: 2 * day, points: 5 },
+        ],
+      ),
+    db);
+    expect(burnState(db)).toBe("elevated");
+    t.cleanup();
+  });
+
+  it("stable ratio or no deliverable signal reads nominal", () => {
+    const t = tmpDir("burn-nominal");
+    const db = path.join(t.dir, "s.db");
+    withStore((s) =>
+      seed(
+        s,
+        [
+          { msAgo: 10 * day, tokens: 10_000 },
+          { msAgo: 2 * day, tokens: 10_500 },
+        ],
+        [
+          { msAgo: 10 * day, points: 5 },
+          { msAgo: 2 * day, points: 5 },
+        ],
+      ),
+    db);
+    expect(burnState(db)).toBe("nominal");
+    // burn without deliveries in either window: not enough for a trend
+    const t2 = tmpDir("burn-nosp");
+    const db2 = path.join(t2.dir, "s.db");
+    withStore((s) => seed(s, [{ msAgo: 2 * day, tokens: 1_000 }], []), db2);
+    expect(burnState(db2)).toBe("nominal");
+    t.cleanup();
+    t2.cleanup();
   });
 });

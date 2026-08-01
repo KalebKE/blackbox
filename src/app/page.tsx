@@ -1,4 +1,6 @@
 import type { JSX } from "react";
+import type { Metadata } from "next";
+import { burnState } from "@/lib/metrics";
 import { FilterBar } from "@/components/filter-bar";
 import {
   EditsChart,
@@ -20,6 +22,26 @@ export const dynamic = "force-dynamic";
 interface SearchParams {
   window?: string;
   tag?: string;
+}
+
+/** The live favicon: the peak bar carries the measured burn state, so a
+ * budget-shaped problem is legible from a background tab. Nominal inherits
+ * the layout's theme-aware pair. */
+export async function generateMetadata(): Promise<Metadata> {
+  let state = "no_data";
+  try {
+    state = burnState();
+  } catch {
+    // no store yet — keep the default icon
+    return {};
+  }
+  if (state === "nominal") return {};
+  return {
+    icons: {
+      icon: [{ url: `/icons/ledger-${state.replace("_", "-")}.svg` }],
+      apple: "/icons/apple-touch-icon.svg",
+    },
+  };
 }
 
 export default async function EfficiencyPage({

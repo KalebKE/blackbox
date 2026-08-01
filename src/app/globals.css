@@ -203,3 +203,27 @@ svg text { font-family: var(--font-mono), "JetBrains Mono", ui-monospace, monosp
   border-radius: 3px;
 }
 .chip-stale { border-color: var(--border-strong); color: var(--text-faint); background: var(--bg-pill); }
+
+/* BlackBox icon tokens (design handoff) */
+:root,
+[data-theme="dark"] {
+  --bb-bar: #8b97a3;
+  --bb-bar-idle: #2e353d;
+  --bb-peak: #8b5cf6;
+  --bb-pass: #35c98f;
+  --bb-warn: #d9a62e;
+  --bb-fail: #ff5f56;
+  --bb-tile: #0f1418;
+  --bb-tile-glyph: #1e0f3d;
+}
+
+[data-theme="light"] {
+  --bb-bar: #5e6871;
+  --bb-bar-idle: #c2c9cf;
+  --bb-peak: #6d33c9;
+  --bb-pass: #0f7f58;
+  --bb-warn: #8a5d00;
+  --bb-fail: #c62a22;
+  --bb-tile: #ffffff;
+  --bb-tile-glyph: #ede6fb;
+}

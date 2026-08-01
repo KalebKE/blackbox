@@ -579,3 +579,61 @@ export function totals(dbPath?: string): { usage_events: number; work_units: num
     dbPath,
   );
 }
+
+// -------------------------------------------------------------------
+// Burn state for the Ledger icon
+// -------------------------------------------------------------------
+
+export type BurnState = "nominal" | "improving" | "elevated" | "no_data";
+
+const BURN_WINDOW_MS = 7 * 86_400_000;
+
+/**
+ * Fleet burn state for the Ledger mark: the measured tokens-per-SP trend,
+ * last 7 days against the prior 7. `improving` and `elevated` need a real
+ * ratio on both sides (deliveries and tokens in each window); anything
+ * without enough signal stays `nominal`, and a week with no telemetry at
+ * all is `no_data`. There is no budget feature, so `over_budget` is never
+ * emitted from data — the icon supports it for the day one exists.
+ */
+export function burnState(dbPath?: string): BurnState {
+  return withStore((db) => {
+    const now = Date.now();
+    const cut = (ms: number) => new Date(now - ms).toISOString();
+    const tokens = (from: string, to: string): number =>
+      (
+        db
+          .prepare(
+            `SELECT COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens +
+                    cache_write_tokens + reasoning_tokens), 0) AS v
+             FROM usage_events WHERE ts >= ? AND ts < ?`,
+          )
+          .get(from, to) as { v: number }
+      ).v;
+    const sp = (from: string, to: string): number =>
+      (
+        db
+          .prepare(
+            `SELECT COALESCE(SUM(points), 0) AS v
+             FROM work_units WHERE delivered_at >= ? AND delivered_at < ? AND points > 0`,
+          )
+          .get(from, to) as { v: number }
+      ).v;
+
+    const nowIso = new Date(now).toISOString();
+    const weekAgo = cut(BURN_WINDOW_MS);
+    const twoWeeksAgo = cut(2 * BURN_WINDOW_MS);
+
+    const curTok = tokens(weekAgo, nowIso);
+    if (curTok === 0) return "no_data";
+    const prevTok = tokens(twoWeeksAgo, weekAgo);
+    const curSp = sp(weekAgo, nowIso);
+    const prevSp = sp(twoWeeksAgo, weekAgo);
+    if (curSp === 0 || prevSp === 0 || prevTok === 0) return "nominal";
+
+    const ratio = curTok / curSp / (prevTok / prevSp);
+    if (ratio <= 0.85) return "improving";
+    if (ratio >= 1.15) return "elevated";
+    return "nominal";
+  }, dbPath);
+}
