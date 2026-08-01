@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/blackbox-icon.svg" alt="Blackbox Ledger mark: four spend bars, the outlier lit" width="140">
+</p>
+
 # Blackbox
 
 **The mission's flight recorder.** One dashboard for what a mixed agent fleet
