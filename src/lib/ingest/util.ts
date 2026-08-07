@@ -6,8 +6,20 @@ import { getOffset, putOffset } from "../store";
 
 export const nowIso = (): string => new Date().toISOString();
 
-/** Record the last-scan time for an adapter (coverage chip). */
+/**
+ * Record the last-scan time for an adapter (coverage chip), at most once a
+ * minute. An unconditional write on every pass moved the db/-wal stats every
+ * scan cycle, which invalidated the page memo whether or not a single event
+ * had been ingested — the cache could never survive a quiet period.
+ */
+const STAMP_MIN_INTERVAL_MS = 60_000;
+
 export function stampScan(db: Database.Database, source: string): void {
+  const prev = getOffset(db, source, "last_scan_at");
+  if (prev !== null) {
+    const age = Date.now() - Date.parse(prev);
+    if (Number.isFinite(age) && age >= 0 && age < STAMP_MIN_INTERVAL_MS) return;
+  }
   putOffset(db, source, "last_scan_at", nowIso());
 }
 

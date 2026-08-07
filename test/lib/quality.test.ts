@@ -159,7 +159,47 @@ describe("deliveryHealth", () => {
     expect(h.median_time_to_fix_hours).toBeNull();
     expect(h.cost_per_delivery).toBeNull();
   });
+
+  it("deliveries/day divides by days COVERED, not the nominal window", () => {
+    seedUsage("model-a", 1_000_000, isoDaysAgo(1), "dd1");
+    seedUnit("proj@d1", { delivered_at: isoDaysAgo(1) });
+    // One day of history asked for over 30 → must not report 1/30 per day.
+    expect(deliveryHealth(30, null, store).deliveries_per_day).toBeCloseTo(1, 3);
+  });
 });
+
+describe("segment attribution windowing", () => {
+  it("the first delivery in the window does not absorb ALL prior history", () => {
+    // Old usage + an old delivery that consumed it, then recent usage and a
+    // recent delivery. A 30-day view must attribute only the recent segment.
+    seedUsage("ancient-model", 90_000_000, "2020-01-01T00:00:00Z", "old-ev");
+    seedUnit("proj@old", { delivered_at: "2020-01-02T00:00:00Z" });
+    seedUsage("model-a", 1_000_000, isoDaysAgo(2), "new-ev");
+    seedUnit("proj@new", { delivered_at: isoDaysAgo(1) });
+
+    const h = deliveryHealth(30, null, store);
+    expect(h.deliveries).toBe(1);
+
+    const { bySize } = reworkMatrices(30, store);
+    // The recent delivery belongs to model-a, not to the retired model whose
+    // tokens were spent years ago against a delivery outside the window.
+    expect(bySize.rows.map((r) => r.model)).toEqual(["model-a"]);
+  });
+
+  it("a repo's FIRST-ever delivery still claims all usage before it", () => {
+    seedUsage("model-a", 1_000_000, "2026-07-09T10:00:00Z", "f1");
+    seedUnit("proj@first", { delivered_at: "2026-07-10T12:00:00Z" });
+    const { bySize } = reworkMatrices("all", store);
+    expect(bySize.rows.map((r) => r.model)).toEqual(["model-a"]);
+  });
+});
+
+function isoDaysAgo(n: number): string {
+  const d = new Date();
+  d.setHours(12, 0, 0, 0);
+  d.setDate(d.getDate() - n);
+  return d.toISOString();
+}
 
 describe("judge", () => {
   it("parses strict verdicts and rejects garbage", () => {

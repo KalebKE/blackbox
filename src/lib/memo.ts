@@ -21,7 +21,10 @@ function storeVersion(storePath: string): string | null {
   };
   const main = stamp(storePath);
   if (main === "absent") return null;
-  return `${main}|${stamp(storePath + "-wal")}`;
+  // The computed results also depend on TODAY: every window is `now − N days`,
+  // so a result cached yesterday would keep serving yesterday's cutoff until
+  // an unrelated write happened to move the store.
+  return [main, stamp(storePath + "-wal"), new Date().toDateString()].join("|");
 }
 
 /**

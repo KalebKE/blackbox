@@ -33,6 +33,12 @@ divides by output — per fleet, per tag, per model.
 - **Model × Complexity — Rework-Free Rate** — four heatmaps: by delivery
   size (SP), task type (conventional-commit prefix), dispersion (directories
   touched), and language. Shows where each model's work survives contact.
+> **Day buckets are LOCAL calendar days.** Timestamps are stored as the
+> sources write them (UTC); bucketing on the raw string booked US evening work
+> to the next day's bar. Every daily/weekly aggregate converts with
+> `datetime(ts,'localtime')`, and the SQL window cuts at local midnight so the
+> charts and the KPI row cover exactly the same range.
+
 - **Model Health Signals** — unified **reasoning intensity** per model
   (reasoning tokens ÷ output; measured where the harness reports it, hollow
   markers where it's estimated from output-token differentials),
@@ -119,7 +125,7 @@ style names remain as aliases.
 | Source | What it reads | Telemetry captured |
 |--------|--------------|--------------------|
 | `claude` | `~/.claude/projects/**/*.jsonl` | tokens, thinking presence/depth¹, edits-without-read, cwd attribution |
-| `codex` | `~/.codex/sessions/**/rollout-*.jsonl` | tokens incl. **reasoning tokens**, **requested effort** (turn_context), edits-without-read (approx.) |
+| `codex` | `~/.codex/sessions/**/rollout-*.jsonl` | tokens (**reasoning subtracted from output** — the Responses API nests it, so storing both double-billed it), **requested effort** (turn_context), edits-without-read (approx.) |
 | `git` | your repo estate (cwd auto-discovery + `repos.include`) | **the sole delivery record**: first-parent commits on the default branch → pointed work units (`**N SP**` marker → diff-size heuristic), plus rules-promoted repo events for commits touching `docs/agent-rules.md`. `--fetch` backfills scan local AND origin refs, SHA-deduped |
 | `litellm` | `~/.omega/blackbox-usage.jsonl` | proxy-side spend log (any model routed through the proxy); litellm's cost wins over rate tables |
 | `lmstudio` | `~/.lmstudio/server-logs/**/*.log` | LM Studio's own per-completion records (id, model, usage incl. **reasoning tokens**) — zero client changes. Local usage is SHADOW-priced at market rates (pricing.yaml local section): shown per row and as the "Local Would-Cost" KPI, always excluded from real spend |
@@ -191,7 +197,12 @@ Hard telemetry only (thresholds documented in `src/lib/discipline.ts`):
 2. **Thinking depth vs turn ratio** (claude) — presence + chars/turn
    (claude-code#42796 thresholds: ≥2000 healthy, <600 critical).
 3. **Edits without prior read** (claude + codex) — 20-read-path window;
-   6% healthy / 34% guessing anchors.
+   6% healthy / 34% guessing anchors. File CREATIONS are excluded from both
+   sides of the ratio and tracked separately as `writes_new`: nothing existed
+   to read, so counting them as cold edits measured scaffolding volume rather
+   than discipline (it was the metric's single largest distortion — the
+   fleet-wide rate fell from ~45% to ~16% when they were separated out).
+   The companion "creation share" line says which kind of week it was.
 4. **Outcome anchors** (pipeline) — review/CI pass + rework; the calibration
    target for everything above. The optional LLM-as-judge (`blackbox judge`)
    is gated on agreeing with this ground truth before it may surface.

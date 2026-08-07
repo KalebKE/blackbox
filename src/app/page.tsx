@@ -11,11 +11,13 @@ import {
   OutcomeChart,
   StackedChart,
   RateHeatmap,
+  ModeSplitChart,
+  CreationShareChart,
 } from "@/components/charts";
 import { startBackgroundScan } from "@/lib/ingest";
-import { type MetricsWindow } from "@/lib/metrics";
+import { MODE_SPLIT_TAGS, type MetricsWindow } from "@/lib/metrics";
 import { pageData } from "@/lib/page-data";
-import { fmtMoney, fmtPct, fmtTokens } from "@/lib/format";
+import { fmtCount, fmtMoney, fmtPct, fmtSp, fmtTokens } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
@@ -55,7 +57,6 @@ export default async function EfficiencyPage({
     : "30";
   const tagParam = params.tag && params.tag !== "all" ? params.tag : null;
   const window: MetricsWindow = windowParam === "all" ? "all" : parseInt(windowParam, 10);
-  const windowLabel = window === "all" ? "ALL TIME" : `${window} DAYS`;
 
   // Non-blocking: a stale store kicks a scan child and the page renders
   // as-of-last-scan immediately; the next load serves the fresh pass.
@@ -73,19 +74,30 @@ export default async function EfficiencyPage({
     intensity,
     edits,
     editsTrend,
+    editsTrendRepo,
     outcomes,
+    creation,
+    modeSplit,
+    cache,
+    coverageFrom,
     chips,
     storeTotals,
   } = pageData(window, tagParam);
+
+  // "ALL TIME" now means "all time we could price" — it starts at the first
+  // day of billable usage, because story points reach back further than token
+  // telemetry does and the earlier stretch has SP but no spend.
+  const windowLabel =
+    window === "all" ? (coverageFrom ? `SINCE ${coverageFrom}` : "ALL TIME") : `${window} DAYS`;
 
   const peakDay = stacked.reduce((mx, r) => Math.max(mx, r.billable + r.cached), 0);
 
   const kpis: { label: string; value: string; accent?: boolean }[] = [
     { label: "Tokens/SP", value: summary.tokens_per_sp > 0 ? fmtTokens(summary.tokens_per_sp) : "—" },
     { label: "$/SP", value: summary.cost_per_sp > 0 ? fmtMoney(summary.cost_per_sp) : "—", accent: true },
-    { label: "SP/Day", value: summary.sp_per_day.toFixed(2) },
+    { label: "SP/Day", value: fmtSp(summary.sp_per_day) },
     { label: "Spend/Day", value: fmtMoney(summary.spend_per_day), accent: true },
-    { label: "SP Delivered", value: summary.sp_delivered.toFixed(2) },
+    { label: "SP Delivered", value: fmtSp(summary.sp_delivered) },
     { label: "Fleet Tokens", value: fmtTokens(summary.tokens_total), accent: true },
     { label: "Fleet Spend", value: fmtMoney(summary.cost_usd), accent: true },
     { label: "Local Would-Cost", value: fmtMoney(summary.shadow_cost_usd) },
@@ -112,6 +124,14 @@ export default async function EfficiencyPage({
         </div>
         <div className="caption" style={{ marginBottom: 14 }}>
           All tokens in window ÷ story points delivered.
+          {window === "all" && coverageFrom && (
+            <>
+              {" "}
+              Starts {coverageFrom}, the first day of billable usage — git history
+              reaches further back, and those deliveries have story points but no
+              measurable spend to divide.
+            </>
+          )}
         </div>
         <div className="chart-card">
           <div className="legend">
@@ -183,6 +203,7 @@ export default async function EfficiencyPage({
               <th>Tag</th>
               <th>Tokens</th>
               <th>Cost</th>
+              <th>Local Would-Cost</th>
               <th>SP</th>
               <th>Tokens/SP</th>
               <th>$/SP</th>
@@ -192,7 +213,7 @@ export default async function EfficiencyPage({
           <tbody>
             {tags.length === 0 && (
               <tr className="muted-row">
-                <td colSpan={7}>no data in window</td>
+                <td colSpan={8}>no data in window</td>
               </tr>
             )}
             {tags.map((t) => (
@@ -200,17 +221,23 @@ export default async function EfficiencyPage({
                 <td>{t.key}</td>
                 <td>{fmtTokens(t.tokens)}</td>
                 <td>{fmtMoney(t.cost_usd)}</td>
-                <td>{Math.round(t.sp)}</td>
+                <td className={t.shadow_usd > 0 ? "" : "muted-row"}>
+                  {t.shadow_usd > 0 ? fmtMoney(t.shadow_usd) : "—"}
+                </td>
+                <td>{fmtSp(t.sp)}</td>
                 <td>{t.sp > 0 && t.tokens > 0 ? fmtTokens(t.tokens / t.sp) : "—"}</td>
                 <td>{t.sp > 0 && t.cost_usd > 0 ? fmtMoney(t.cost_usd / t.sp) : "—"}</td>
-                <td className={t.cache_hit_ratio > 0 ? "cache-hit" : "cache-zero"}>
+                <td className={t.cache_hit_ratio >= 0.005 ? "cache-hit" : "cache-zero"}>
                   {fmtPct(t.cache_hit_ratio)}
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
-        <div className="caption">Buckets overlap — compare them, don&apos;t sum the column.</div>
+        <div className="caption">
+          Buckets overlap — compare them, don&apos;t sum the column. Cost is REAL
+          spend; local-model work is priced separately as would-cost.
+        </div>
         <div className="chart-grid">
           <div className="chart-card">
             <div className="chart-label">Cost by Tag</div>
@@ -225,7 +252,7 @@ export default async function EfficiencyPage({
             <HBars
               items={tags.map((t) => ({ label: t.key, value: t.sp }))}
               color="#3b82f6"
-              fmt={(v) => `${v.toFixed(0)} SP`}
+              fmt={(v) => `${fmtSp(v)} SP`}
             />
           </div>
         </div>
@@ -240,6 +267,7 @@ export default async function EfficiencyPage({
               <th>Model</th>
               <th>Tokens</th>
               <th>Cost</th>
+              <th>Local Would-Cost</th>
               <th>SP</th>
               <th>Cache Hit</th>
             </tr>
@@ -247,7 +275,7 @@ export default async function EfficiencyPage({
           <tbody>
             {models.length === 0 && (
               <tr className="muted-row">
-                <td colSpan={5}>no data in window</td>
+                <td colSpan={6}>no data in window</td>
               </tr>
             )}
             {models.map((m) => (
@@ -255,8 +283,11 @@ export default async function EfficiencyPage({
                 <td>{m.key}</td>
                 <td>{fmtTokens(m.tokens)}</td>
                 <td>{fmtMoney(m.cost_usd)}</td>
-                <td>{Math.round(m.sp)}</td>
-                <td className={m.cache_hit_ratio > 0 ? "cache-hit" : "cache-zero"}>
+                <td className={m.shadow_usd > 0 ? "" : "muted-row"}>
+                  {m.shadow_usd > 0 ? fmtMoney(m.shadow_usd) : "—"}
+                </td>
+                <td>{fmtSp(m.sp)}</td>
+                <td className={m.cache_hit_ratio >= 0.005 ? "cache-hit" : "cache-zero"}>
                   {fmtPct(m.cache_hit_ratio)}
                 </td>
               </tr>
@@ -302,6 +333,66 @@ export default async function EfficiencyPage({
           </div>
           <StackedChart rows={stacked} />
           <div className="caption">Peak {fmtTokens(peakDay)} tok/day.</div>
+        </div>
+      </section>
+
+      {/* CACHE ECONOMICS */}
+      <section className="section">
+        <div className="section-header">Cache Economics ({windowLabel})</div>
+        <div className="kpi-grid">
+          <div className="kpi-card">
+            <div className="kpi-label">Writes (5-min TTL)</div>
+            <div className="kpi-value">{fmtMoney(cache.write_5m_usd)}</div>
+          </div>
+          <div className="kpi-card kpi-accent">
+            <div className="kpi-label">Writes (1-hour TTL)</div>
+            <div className="kpi-value">{fmtMoney(cache.write_1h_usd)}</div>
+          </div>
+          <div className="kpi-card">
+            <div className="kpi-label">Reads</div>
+            <div className="kpi-value">{fmtMoney(cache.read_usd)}</div>
+          </div>
+          <div className="kpi-card kpi-accent">
+            <div className="kpi-label">Net Saved vs Fresh Input</div>
+            <div className="kpi-value">{fmtMoney(cache.saved_usd)}</div>
+          </div>
+        </div>
+        <div className="caption">
+          The hit ratio above is ~99% by construction and never moves; this is the
+          number that does. 1-hour writes bill about 1.6× the 5-minute rate, so
+          session churn shows up as write spend climbing against flat savings.
+          Net saved = what reads would have cost as fresh input, minus what they cost.
+        </div>
+      </section>
+
+      {/* SPEND BY MODE */}
+      <section className="section">
+        <div className="section-header">Spend by Mode ({windowLabel})</div>
+        <div className="chart-card">
+          <div className="legend">
+            {MODE_SPLIT_TAGS.map((m) => (
+              <span key={m}>
+                <span
+                  className="legend-swatch"
+                  style={{
+                    background: {
+                      interactive: "#60a5fa",
+                      oversight: "#a78bfa",
+                      "skeleton-crew": "#f59e0b",
+                      push: "#34d399",
+                    }[m],
+                  }}
+                />
+                {m}
+              </span>
+            ))}
+          </div>
+          <ModeSplitChart rows={modeSplit} modes={MODE_SPLIT_TAGS} />
+          <div className="caption">
+            How the work was driven, not what it touched — separates &ldquo;I ran more
+            pipelines&rdquo; from &ldquo;my sessions got more expensive.&rdquo; Untagged
+            spend is omitted rather than guessed at, so bars need not sum to Fleet Spend.
+          </div>
         </div>
       </section>
 
@@ -358,7 +449,7 @@ export default async function EfficiencyPage({
                 1 · Reasoning Intensity
               </span>
               <span className="card-badge" style={{ color: "#8a8a92" }}>
-                codex + claude
+                codex + local + claude
               </span>
             </div>
             <div className="chart-sub">
@@ -376,10 +467,15 @@ export default async function EfficiencyPage({
                 claude + codex
               </span>
             </div>
+            <div className="chart-sub">
+              n = edits measured · codex reads are inferred from tool args, so
+              its bars run low against claude&apos;s
+            </div>
             <EditsChart
               rows={edits.slice(0, 10).map((e) => ({
                 label: e.source === "codex" ? `${e.model} (codex)` : e.model,
                 v: e.pct,
+                n: e.n,
               }))}
             />
           </div>
@@ -398,7 +494,8 @@ export default async function EfficiencyPage({
                 label: o.model,
                 review: o.review_pass_rate,
                 ci: o.ci_pass_rate,
-                rework: o.rework,
+                rework: o.rework_rate,
+                n: o.n,
               }))}
             />
           </div>
@@ -413,9 +510,27 @@ export default async function EfficiencyPage({
               </span>
             </div>
             <div className="chart-sub">
-              edits without prior read, weekly by repo · dashed = agent-rules promoted
+              edits without prior read · dashed = agent-rules promoted
+            </div>
+            <div className="chart-sub" style={{ marginTop: 10, color: "#8a8a92" }}>
+              by model — the confound-free cut. read as bands, not trends: a single
+              model swings ~20 points week to week, wider than the gap between models.
+              top 6 by edit volume; weeks under 20 edits are unmeasured and omitted.
             </div>
             <EditsTrendChart trends={editsTrend} />
+            <div className="chart-sub" style={{ marginTop: 18, color: "#8a8a92" }}>
+              by repo — answers <em>where</em>, but each line also moves with that
+              week&apos;s model mix, so its slope is not behavior on its own.
+              &ldquo;(no repo)&rdquo; carries sessions that touched no tracked repo.
+            </div>
+            <EditsTrendChart trends={editsTrendRepo} />
+            <div className="chart-sub" style={{ marginTop: 18, color: "#8a8a92" }}>
+              file creations as a share of all touches — the companion line. New
+              files cannot be read first, so they are excluded from the rates above;
+              a ratchet move that tracks this line is a change of activity, not of
+              discipline.
+            </div>
+            <CreationShareChart weeks={creation} />
           </div>
         </div>
 
@@ -433,7 +548,8 @@ export default async function EfficiencyPage({
           ))}
         </div>
         <div className="caption">
-          {storeTotals.usage_events} usage events · {storeTotals.work_units} work units
+          {fmtCount(storeTotals.usage_events)} usage events ·{" "}
+            {fmtCount(storeTotals.work_units)} work units
         </div>
       </section>
     </main>

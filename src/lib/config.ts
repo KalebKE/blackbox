@@ -236,6 +236,10 @@ export const paths = {
     process.env.BLACKBOX_POINTS ?? path.join(home, ".blackbox", "points.yaml"),
   reposFile: (): string =>
     process.env.BLACKBOX_REPOS ?? path.join(home, ".blackbox", "repos.yaml"),
+  /** Cached copy of the upstream community pricing DB (see pricing-sync). */
+  pricingCacheFile: (): string =>
+    process.env.BLACKBOX_PRICING_CACHE ??
+    path.join(home, ".blackbox", "litellm-prices.json"),
   pricingFile: (): string =>
     resolvePath(
       process.env.BLACKBOX_PRICING,

@@ -1,17 +1,28 @@
 import {
+  billableEraStart,
   byModel,
   byTag,
+  cacheEconomics,
+  daysSinceLocalDay,
   coverage,
   dailySeries,
   distinctTags,
   fleetSummary,
+  modeSplitSeries,
   totals,
   type MetricsWindow,
 } from "@/lib/metrics";
-import { editsRows, editsTrendByRepo, outcomeRows, reasoningIntensity } from "@/lib/discipline";
+import {
+  creationShare,
+  editsRows,
+  editsTrendByModel,
+  editsTrendByRepo,
+  outcomeRows,
+  reasoningIntensity,
+} from "@/lib/discipline";
 import { deliveryHealth, reworkMatrices } from "@/lib/quality";
 import { memoByStoreVersion } from "@/lib/memo";
-import { storePath } from "@/lib/store";
+import { storePath, withStoreSnapshot } from "@/lib/store";
 
 /**
  * Everything the dashboard page reads, assembled in one pass and memoized by
@@ -20,13 +31,43 @@ import { storePath } from "@/lib/store";
  * so repeat loads serve the cached result until a write moves the db/-wal
  * stats. Exact, never stale.
  */
+/**
+ * Resolve the "all time" filter to the span blackbox can actually price.
+ *
+ * Story points reach back as far as git history; token telemetry starts when
+ * ingest did. Spanning both meant the all-time ratios divided real spend by
+ * story points that predate any spend — 32% of all-time SP delivered against
+ * ~zero billable tokens, understating all-time $/SP by a third. Resolving to
+ * a concrete day count here (rather than clamping each query) keeps every
+ * aggregate on the page — KPI row, charts, tables — covering one range by
+ * construction.
+ */
+function resolveWindow(window: MetricsWindow): MetricsWindow {
+  if (window !== "all") return window;
+  const era = billableEraStart();
+  return era === null ? "all" : daysSinceLocalDay(era);
+}
+
 function assemble(window: MetricsWindow, tag: string | null) {
-  const windowDays = window === "all" ? 3650 : window;
+  // ONE pinned view of the store for the whole page. Each aggregate below
+  // used to open its own connection, so a background scan committing
+  // mid-assembly left the KPI row and the chart under it reading different
+  // data — seen live as a 769M-token gap between two numbers that are by
+  // definition the same number. withStoreSnapshot also collapses ~12
+  // connection open/close cycles into one.
+  return withStoreSnapshot(() => assembleInner(resolveWindow(window), tag));
+}
+
+function assembleInner(window: MetricsWindow, tag: string | null) {
   const summary = fleetSummary(window, tag);
+  const daily = dailySeries(window, tag);
+  // Reuse the tail of the series already in hand whenever it reaches back far
+  // enough; only a narrower window than the stacked view needs its own query.
+  const wide = window === "all" || window >= 14;
   return {
     summary,
-    daily: dailySeries(window, tag),
-    stacked: dailySeries(14, tag).slice(-14),
+    daily,
+    stacked: (wide ? daily : dailySeries(14, tag)).slice(-14),
     tags: byTag(window),
     models: byModel(window),
     allTags: distinctTags(),
@@ -34,8 +75,26 @@ function assemble(window: MetricsWindow, tag: string | null) {
     health: deliveryHealth(window, summary.cost_usd),
     intensity: reasoningIntensity(window),
     edits: editsRows(window),
-    editsTrend: editsTrendByRepo(window),
-    outcomes: outcomeRows(windowDays),
+    // Two cuts of the same metric, and the order matters. BY MODEL is the
+    // readable one: model is a first-order driver here and the roster churned
+    // mid-series, so it holds the confound still. BY REPO answers "where",
+    // but its lines move with the week's model mix as much as with behavior —
+    // it is shown second, and captioned as such.
+    editsTrend: editsTrendByModel(window).map((m) => ({
+      label: m.model,
+      weeks: m.weeks,
+      events: m.events,
+    })),
+    editsTrendRepo: editsTrendByRepo(window).map((r) => ({
+      label: r.repo,
+      weeks: r.weeks,
+      events: r.events,
+    })),
+    // Weekly share of touches that CREATED a file — the companion line that
+    // says whether a ratchet move was discipline or just scaffolding volume.
+    creation: creationShare(window),
+    modeSplit: modeSplitSeries(window),
+    cache: cacheEconomics(window, tag),
     chips: coverage(),
     storeTotals: totals(),
   };
@@ -43,9 +102,28 @@ function assemble(window: MetricsWindow, tag: string | null) {
 
 const cached = memoByStoreVersion("page-data", assemble);
 
+/**
+ * Outcome anchors read crew's events.db — a foreign, actively-written store.
+ * Stamping it into the page memo key looked right and was a disaster: its
+ * `-wal` mtime moves every few seconds even when nothing changes, so the
+ * cache was thrown away on EVERY render and each page load paid the full
+ * ~17s recompute. The query is ~100ms, so the honest fix is to leave it out
+ * of the cache entirely and read it fresh — always current, never stale.
+ */
 export function pageData(
   window: MetricsWindow,
   tag: string | null,
-): ReturnType<typeof assemble> {
-  return cached(storePath(), window, tag);
+): ReturnType<typeof assemble> & {
+  outcomes: ReturnType<typeof outcomeRows>;
+  /** The day "all time" was clamped to, for the UI to state plainly. */
+  coverageFrom: string | null;
+} {
+  const era = window === "all" ? billableEraStart() : null;
+  const resolved = resolveWindow(window);
+  const windowDays = resolved === "all" ? 3650 : resolved;
+  return {
+    ...cached(storePath(), window, tag),
+    outcomes: outcomeRows(windowDays),
+    coverageFrom: era,
+  };
 }

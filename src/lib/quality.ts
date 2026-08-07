@@ -50,12 +50,15 @@ function joinWhere(clause: string, pred: string): string {
  */
 export function unitModelShares(db: Database.Database, window: QualityWindow): UnitShares[] {
   const { clause, binds } = windowClause("delivered_at", window);
+  // `points >= 0`, not `> 0`: rework/CFR are SP-independent, and under
+  // `points.mode: strict` (every unit 0 SP) a `> 0` filter silently emptied
+  // the entire quality layer. Zero-point units contribute 0 to SP splits.
   const units = db
     .prepare(
       `SELECT ref, project, points, delivered_at AS at, task_type, rework_ref,
               diff_stats_json AS diff
        FROM work_units
-       ${joinWhere(clause, "project IS NOT NULL AND points > 0 AND delivered_at IS NOT NULL")}
+       ${joinWhere(clause, "project IS NOT NULL AND points >= 0 AND delivered_at IS NOT NULL")}
        ORDER BY delivered_at`,
     )
     .all(...binds) as {
@@ -86,18 +89,40 @@ export function unitModelShares(db: Database.Database, window: QualityWindow): U
     byRepo.set(tag, list);
   }
 
+  // A unit's segment is the usage since the PREVIOUS delivery in its repo.
+  // For the first unit inside a window that predecessor sits OUTSIDE it, so
+  // the events query needs a per-repo floor: without one, that unit swallowed
+  // every event since the beginning of time, taking its dominant model and
+  // waste-token share with it. A repo with no earlier delivery keeps an open
+  // floor — its first-ever delivery legitimately owns all prior usage.
   const tags = [...byRepo.keys()];
-  const placeholders = tags.map(() => "?").join(",");
+  const prevDelivery = db.prepare(
+    `SELECT MAX(delivered_at) AS at FROM work_units
+     WHERE LOWER(project) = ? AND delivered_at IS NOT NULL AND delivered_at < ?`,
+  );
+  const perTag = tags.map((tag) => {
+    const first = byRepo.get(tag)![0].at;
+    const last = byRepo.get(tag)!.at(-1)!.at;
+    const prev = (prevDelivery.get(tag, first) as { at: string | null }).at;
+    return { tag, prev, last };
+  });
   const events = db
     .prepare(
       `SELECT t.tag AS tag, e.model AS model, e.ts AS ts,
-              (e.input_tokens + e.output_tokens + e.cache_read_tokens +
-               e.cache_write_tokens + e.reasoning_tokens) AS tok
+              (COALESCE(e.input_tokens,0) + COALESCE(e.output_tokens,0) +
+               COALESCE(e.cache_read_tokens,0) + COALESCE(e.cache_write_tokens,0) +
+               COALESCE(e.reasoning_tokens,0)) AS tok
        FROM usage_events e JOIN usage_event_tags t ON t.event_id = e.id
-       WHERE t.tag IN (${placeholders}) AND e.model IS NOT NULL AND e.ts IS NOT NULL
+       WHERE e.model IS NOT NULL AND e.ts IS NOT NULL AND (
+         ${perTag.map(() => "(t.tag = ? AND (? IS NULL OR e.ts > ?) AND e.ts <= ?)").join(" OR ")})
        ORDER BY t.tag, e.ts`,
     )
-    .all(...tags) as { tag: string; model: string; ts: string; tok: number }[];
+    .all(...perTag.flatMap((p) => [p.tag, p.prev, p.prev, p.last])) as {
+    tag: string;
+    model: string;
+    ts: string;
+    tok: number;
+  }[];
 
   const eventsByTag = new Map<string, typeof events>();
   for (const e of events) {
@@ -347,14 +372,25 @@ export interface DeliveryHealth {
   cost_per_delivery: number | null;
 }
 
-/** DORA-style delivery health over git deliveries (window-scoped). */
+/**
+ * DORA-style delivery health over git deliveries (window-scoped).
+ *
+ * `tag` must match the scope of `fleetCostUsd`: the caller passes a
+ * tag-scoped fleet spend, so the delivery count has to be scoped the same way
+ * or `cost_per_delivery` divides one repo's dollars by every repo's
+ * deliveries. `fleetCostUsd` is REAL spend (local models excluded), while the
+ * denominator counts deliveries regardless of which model produced them — the
+ * card says so.
+ */
 export function deliveryHealth(
   window: QualityWindow = "all",
   fleetCostUsd: number | null = null,
   dbPath?: string,
+  tag: string | null = null,
 ): DeliveryHealth {
   return withStore((db) => {
-    const units = unitModelShares(db, window);
+    const all = unitModelShares(db, window);
+    const units = tag === null ? all : all.filter((u) => u.project.toLowerCase() === tag);
     const deliveries = units.length;
 
     const reworked = units.filter((u) => u.rework_ref !== null);
@@ -377,14 +413,15 @@ export function deliveryHealth(
       .filter((h): h is number => h !== null)
       .sort((a, b) => a - b);
 
-    const days =
-      window === "all"
-        ? Math.max(
-            (Date.parse(units[units.length - 1]?.at ?? "") - Date.parse(units[0]?.at ?? "")) /
-              86_400_000,
-            1,
-          )
-        : window;
+    // Days actually COVERED, capped by the window: a 30-day view of a store
+    // holding two days of deliveries must not divide by 30 (fleetSummary's
+    // effectiveDays makes the same correction — the two cards sit together).
+    const spanned = Math.max(
+      (Date.parse(units[units.length - 1]?.at ?? "") - Date.parse(units[0]?.at ?? "")) /
+        86_400_000,
+      1,
+    );
+    const days = window === "all" ? spanned : Math.min(window, spanned);
 
     return {
       deliveries,

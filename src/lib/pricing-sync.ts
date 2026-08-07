@@ -1,0 +1,383 @@
+import fs from "node:fs";
+import path from "node:path";
+import type Database from "better-sqlite3";
+import { paths } from "./config";
+import { matchAt, type Rate } from "./rates";
+import { allModelRates, upsertModelRate, type ModelRate, type RateBook } from "./store";
+
+/**
+ * Live pricing sync against LiteLLM's community pricing DB — the same file
+ * ccusage prices from, and the only machine-readable source that tracks every
+ * vendor blackbox ingests.
+ *
+ * WHY THIS EXISTS: `data/pricing.yaml` is hand-maintained and keyed by model
+ * FAMILY (`opus`, `gpt-5`). Any model without an exact key silently resolves
+ * down the ladder in rates.ts — family, then longest prefix, then a blanket
+ * `gpt-5` fallback for anything hosted-looking. That is not a loud failure; it
+ * is a plausible wrong number. Observed in the wild: `claude-fable-5` priced
+ * at the gpt-5 fallback (8x under), `gpt-5.6-sol` prefix-matched to `gpt-5`
+ * (3.8x under). Both have exact entries upstream.
+ *
+ * Design constraints:
+ *  - A failed or unchanged (304) fetch is a NO-OP. Never clobber rates on a
+ *    bad network day — stale-but-known beats zeroed.
+ *  - Writes are DATED. A new rate appends a `(model, effective_date)` row, so
+ *    history keeps the price that was actually in force. See `matchAt`.
+ *  - The unpriced report is the headline output, not the drift diff: a model
+ *    resolving via fallback is a bigger error than one that drifted 5%.
+ */
+
+const DB_URL =
+  "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
+
+const PER_M = 1_000_000;
+
+interface DbEntry {
+  input_cost_per_token?: number;
+  output_cost_per_token?: number;
+  cache_read_input_token_cost?: number;
+  cache_creation_input_token_cost?: number;
+  cache_creation_input_token_cost_above_1hr?: number;
+  litellm_provider?: string;
+}
+
+export type PriceDb = Record<string, DbEntry>;
+
+export interface RateDrift {
+  model: string;
+  /** Upstream key the model resolved to. */
+  key: string;
+  current: Rate;
+  live: Rate;
+  /** live/current on the WORST-drifting dimension — a quick "how wrong". */
+  ratio: number;
+  /** Which dimensions actually moved; without this a 1h-only change reads as a no-op. */
+  dims: string[];
+}
+
+export interface Unpriced {
+  model: string;
+  /** How the current ladder resolves it: which key it borrowed. */
+  resolvedVia: "fallback" | "prefix" | "family" | "none";
+  /** Upstream key that WOULD price it exactly, if one exists. */
+  liveKey: string | null;
+}
+
+export interface SyncReport {
+  fetched: boolean;
+  /** Set when the fetch was skipped or failed; rates were left untouched. */
+  reason?: string;
+  drift: RateDrift[];
+  unpriced: Unpriced[];
+  applied: number;
+}
+
+// -------------------------------------------------------------------
+// Fetch (ETag-cached)
+// -------------------------------------------------------------------
+
+function cachePath(): string {
+  return paths.pricingCacheFile();
+}
+
+function etagPath(): string {
+  return `${cachePath()}.etag`;
+}
+
+function readCache(): PriceDb | null {
+  try {
+    return JSON.parse(fs.readFileSync(cachePath(), "utf8")) as PriceDb;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fetch the upstream DB, using If-None-Match so a daily cron is cheap and
+ * polite. Returns the cached copy on 304 and on any failure — callers must
+ * treat `fetched: false` as "do not write".
+ */
+export async function fetchPriceDb(
+  url = DB_URL,
+): Promise<{ db: PriceDb | null; fetched: boolean; reason?: string }> {
+  const cached = readCache();
+  let etag: string | null = null;
+  try {
+    etag = fs.readFileSync(etagPath(), "utf8").trim();
+  } catch {
+    etag = null;
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      headers: etag && cached ? { "If-None-Match": etag } : {},
+    });
+  } catch (e) {
+    return { db: cached, fetched: false, reason: `fetch failed: ${String(e)}` };
+  }
+
+  if (res.status === 304 && cached) {
+    return { db: cached, fetched: true, reason: "unchanged upstream (304)" };
+  }
+  if (!res.ok) {
+    return { db: cached, fetched: false, reason: `upstream returned ${res.status}` };
+  }
+
+  let body: PriceDb;
+  try {
+    body = (await res.json()) as PriceDb;
+  } catch (e) {
+    return { db: cached, fetched: false, reason: `bad JSON upstream: ${String(e)}` };
+  }
+  if (typeof body !== "object" || body === null || Object.keys(body).length < 100) {
+    // A truncated or restructured upstream file would otherwise zero out every
+    // rate. Refuse rather than trust it.
+    return { db: cached, fetched: false, reason: "upstream payload looks truncated" };
+  }
+
+  try {
+    fs.mkdirSync(path.dirname(cachePath()), { recursive: true });
+    fs.writeFileSync(cachePath(), JSON.stringify(body));
+    const tag = res.headers.get("etag");
+    if (tag) fs.writeFileSync(etagPath(), tag);
+  } catch {
+    // Cache write is best-effort; the sync itself can still proceed.
+  }
+  return { db: body, fetched: true };
+}
+
+// -------------------------------------------------------------------
+// Model ID → upstream key
+// -------------------------------------------------------------------
+
+/**
+ * Candidate upstream keys for one of our model IDs, best first.
+ *
+ * Our IDs come off transcripts and carry harness decoration the upstream DB
+ * does not use — notably Claude Code's context-window suffix
+ * (`claude-opus-5[1m]`). Bedrock/Vertex mirrors (`us.anthropic.…`) are tried
+ * last: they are the same price but regionally duplicated, so an exact or
+ * vendor-prefixed hit is always preferred.
+ */
+export function candidateKeys(model: string): string[] {
+  const bare = model
+    .replace(/\[[^\]]*\]$/, "") // claude-opus-5[1m] → claude-opus-5
+    .trim();
+  const out = [model, bare];
+  // strip a trailing -YYYYMMDD or -YYYY-MM-DD date stamp
+  const undated = bare.replace(/-\d{4}-?\d{2}-?\d{2}$/, "");
+  if (undated !== bare) out.push(undated);
+  for (const stem of [bare, undated]) {
+    out.push(`anthropic/${stem}`, `openai/${stem}`, `anthropic.${stem}`, `us.anthropic.${stem}`);
+  }
+  return [...new Set(out)];
+}
+
+export function lookupLive(db: PriceDb, model: string): { key: string; rate: Rate } | null {
+  for (const k of candidateKeys(model)) {
+    const e = db[k];
+    if (!e || typeof e.input_cost_per_token !== "number") continue;
+    return {
+      key: k,
+      rate: {
+        input_per_m: tidy(e.input_cost_per_token * PER_M),
+        output_per_m: tidy((e.output_cost_per_token ?? 0) * PER_M),
+        cache_read_per_m: tidy((e.cache_read_input_token_cost ?? 0) * PER_M),
+        cache_write_per_m: tidy(
+          (e.cache_creation_input_token_cost ?? e.input_cost_per_token) * PER_M,
+        ),
+        cache_write_1h_per_m:
+          e.cache_creation_input_token_cost_above_1hr != null
+            ? tidy(e.cache_creation_input_token_cost_above_1hr * PER_M)
+            : null,
+      },
+    };
+  }
+  return null;
+}
+
+// -------------------------------------------------------------------
+// Diff
+// -------------------------------------------------------------------
+
+/** Models the store has actually seen, excluding zero-cost local agents. */
+export function hostedModels(db: Database.Database): string[] {
+  const rows = db
+    .prepare(
+      `SELECT DISTINCT model FROM usage_events
+       WHERE model IS NOT NULL AND model <> '' AND cost_usd_reported IS NULL
+       ORDER BY model`,
+    )
+    .all() as { model: string }[];
+  return rows.map((r) => r.model);
+}
+
+/** True when the book has an EXACT dated row for this model (not a borrow). */
+function hasExactRow(book: RateBook, model: string): boolean {
+  return (book.get(model)?.length ?? 0) > 0;
+}
+
+const DIMS = [
+  "input_per_m",
+  "output_per_m",
+  "cache_read_per_m",
+  "cache_write_per_m",
+  "cache_write_1h_per_m",
+] as const;
+
+/** Short labels for the report; the `_per_m` suffix is noise in a table. */
+const DIM_LABEL: Record<(typeof DIMS)[number], string> = {
+  input_per_m: "in",
+  output_per_m: "out",
+  cache_read_per_m: "cacheR",
+  cache_write_per_m: "cacheW",
+  cache_write_1h_per_m: "cacheW-1h",
+};
+
+const near = (x: number, y: number): boolean => Math.abs(x - y) < 1e-9;
+
+/**
+ * What a dimension ACTUALLY bills at today.
+ *
+ * An unset `cache_write_1h_per_m` does not mean free — `costFromRates` falls
+ * back to the 5m write rate. Comparing against the raw null would report every
+ * Anthropic model as infinitely underbilled; the honest delta is 10 vs 6.25.
+ */
+function effective(r: Rate, d: (typeof DIMS)[number]): number {
+  if (d === "cache_write_1h_per_m") return r.cache_write_1h_per_m || (r.cache_write_per_m ?? 0);
+  return r[d] ?? 0;
+}
+
+/** Dimensions whose live value differs from what we currently bill. */
+function changedDims(a: Rate, b: Rate): string[] {
+  return DIMS.filter((d) => !near(effective(a, d), effective(b, d))).map((d) => DIM_LABEL[d]);
+}
+
+/**
+ * Worst-case live/current across dimensions. A dimension we price at zero and
+ * upstream prices above zero is infinitely wrong; report it as such rather
+ * than letting a division dominate the ranking silently.
+ */
+function maxRatio(current: Rate, live: Rate): number {
+  let worst = 1;
+  for (const d of DIMS) {
+    const c = effective(current, d);
+    const l = effective(live, d);
+    if (near(c, l)) continue;
+    if (c === 0) return Infinity;
+    const r = l / c;
+    if (Math.abs(Math.log(r || Number.MIN_VALUE)) > Math.abs(Math.log(worst || 1))) worst = r;
+  }
+  return worst;
+}
+
+function differs(a: Rate, b: Rate): boolean {
+  return changedDims(a, b).length > 0;
+}
+
+/** Upstream stores per-token floats; x1e6 leaves artifacts like 0.19999999999999998. */
+function tidy(n: number): number {
+  return Math.round(n * 1e6) / 1e6;
+}
+
+/**
+ * Compare every hosted model in the store against the live DB.
+ *
+ * `asOf` dates the comparison (and any subsequent write). Models with no exact
+ * rate row are reported as `unpriced` regardless of whether their borrowed
+ * rate happens to match — a coincidentally-correct fallback is still a
+ * landmine for the next model that borrows it.
+ */
+export function diffRates(
+  db: Database.Database,
+  priceDb: PriceDb,
+  asOf: string,
+): { drift: RateDrift[]; unpriced: Unpriced[] } {
+  const book = allModelRates(db);
+  const drift: RateDrift[] = [];
+  const unpriced: Unpriced[] = [];
+
+  for (const model of hostedModels(db)) {
+    const live = lookupLive(priceDb, model);
+    const current = matchAt(book, model, asOf);
+    const exact = hasExactRow(book, model);
+
+    if (!exact) {
+      unpriced.push({
+        model,
+        resolvedVia: resolutionKind(book, model, current),
+        liveKey: live?.key ?? null,
+      });
+    }
+    if (live && (!exact || differs(current, live.rate))) {
+      drift.push({
+        model,
+        key: live.key,
+        current,
+        live: live.rate,
+        ratio: maxRatio(current, live.rate),
+        dims: changedDims(current, live.rate),
+      });
+    }
+  }
+  return { drift, unpriced };
+}
+
+function resolutionKind(book: RateBook, model: string, current: Rate): Unpriced["resolvedVia"] {
+  if (current.input_per_m === 0 && current.output_per_m === 0) return "none";
+  for (const fam of ["opus", "sonnet", "haiku"]) {
+    if (model.includes(fam) && book.has(fam)) return "family";
+  }
+  for (const k of book.keys()) {
+    if (k !== model && model.startsWith(k)) return "prefix";
+  }
+  return "fallback";
+}
+
+// -------------------------------------------------------------------
+// Apply
+// -------------------------------------------------------------------
+
+/**
+ * Write drifted rates as dated rows.
+ *
+ * `effectiveDates` lets the one-time correction backdate each model to its
+ * first appearance in the store — today's rates were never right, they were a
+ * resolution bug, so stamping them "effective today" would freeze the wrong
+ * numbers into history. Routine daily runs pass nothing and get `asOf`.
+ */
+export function applyRates(
+  db: Database.Database,
+  drift: RateDrift[],
+  asOf: string,
+  effectiveDates?: Map<string, string>,
+): number {
+  let n = 0;
+  for (const d of drift) {
+    const row: ModelRate = {
+      model: d.model,
+      input_per_m: d.live.input_per_m,
+      output_per_m: d.live.output_per_m,
+      cache_read_per_m: d.live.cache_read_per_m,
+      cache_write_per_m: d.live.cache_write_per_m,
+      cache_write_1h_per_m: d.live.cache_write_1h_per_m ?? null,
+      effective_date: effectiveDates?.get(d.model) ?? asOf,
+      source: "litellm",
+    };
+    upsertModelRate(db, row);
+    n += 1;
+  }
+  return n;
+}
+
+/** First timestamp each model appears in the store, as YYYY-MM-DD. */
+export function firstSeenDates(db: Database.Database): Map<string, string> {
+  const rows = db
+    .prepare(
+      `SELECT model, substr(MIN(ts), 1, 10) AS d FROM usage_events
+       WHERE model IS NOT NULL AND ts IS NOT NULL GROUP BY model`,
+    )
+    .all() as { model: string; d: string | null }[];
+  return new Map(rows.filter((r) => r.d).map((r) => [r.model, r.d as string]));
+}

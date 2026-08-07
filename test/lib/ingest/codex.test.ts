@@ -67,8 +67,10 @@ describe("codex scanner", () => {
           "SELECT model, input_tokens AS i, output_tokens AS o, cache_read_tokens AS cr, reasoning_tokens AS r FROM usage_events",
         )
         .get() as Record<string, unknown>;
-      // uncached = 1000 - 200 = 800
-      expect(row).toMatchObject({ model: "gpt-5.3-codex", i: 800, cr: 200, o: 300, r: 50 });
+      // uncached = 1000 - 200 = 800; Responses-API output_tokens CONTAINS
+      // reasoning, so the stored visible output is 300 - 50 = 250 (the column
+      // semantics lmstudio.ts established: output excludes reasoning).
+      expect(row).toMatchObject({ model: "gpt-5.3-codex", i: 800, cr: 200, o: 250, r: 50 });
     }, store);
   });
 
@@ -100,8 +102,9 @@ describe("codex scanner", () => {
           "SELECT SUM(input_tokens) AS i, SUM(output_tokens) AS o, SUM(cache_read_tokens) AS cr, SUM(reasoning_tokens) AS r FROM usage_events",
         )
         .get() as Record<string, number>;
-      // Sum of deltas equals the final normalized cumulative.
-      expect(sums).toMatchObject({ i: 750, o: 250, cr: 150, r: 20 });
+      // Sum of deltas equals the final normalized cumulative (visible
+      // output = 250 raw − 20 reasoning).
+      expect(sums).toMatchObject({ i: 750, o: 230, cr: 150, r: 20 });
     }, store);
   });
 
@@ -169,6 +172,135 @@ describe("codex scanner", () => {
         .prepare("SELECT input_tokens AS i, output_tokens AS o FROM usage_events")
         .get() as { i: number; o: number };
       expect(row).toEqual({ i: 50, o: 20 });
+    }, store);
+  });
+
+  it("skips litellm-proxied sessions (litellm ingest owns those calls)", () => {
+    const lines = [
+      {
+        type: "session_meta",
+        timestamp: "2026-07-01T09:00:00.000Z",
+        payload: { id: "sess-proxy", cwd: "/p/foo", model_provider: "litellm" },
+      },
+      { type: "turn_context", payload: { model: "kimi-k3" } },
+      {
+        type: "event_msg",
+        payload: {
+          type: "token_count",
+          info: {
+            total_token_usage: {
+              input_tokens: 1000,
+              cached_input_tokens: 0,
+              output_tokens: 100,
+              reasoning_output_tokens: 0,
+            },
+          },
+        },
+      },
+    ];
+    fs.writeFileSync(
+      path.join(root, "2026/07/01", "rollout-proxy.jsonl"),
+      lines.map((l) => JSON.stringify(l)).join("\n") + "\n",
+    );
+
+    expect(scan({ storePath: store, root, full: true }).count).toBe(0);
+    withStore((db) => expect(countUsageEvents(db)).toBe(0), store);
+  });
+
+  it("stamps each delta with its token_count's own timestamp, not session start", () => {
+    const lines = [
+      {
+        type: "session_meta",
+        timestamp: "2026-07-01T09:00:00.000Z",
+        payload: { id: "sess-ts", cwd: "/p/foo" },
+      },
+      { type: "turn_context", payload: { model: "gpt-5.5" } },
+      {
+        type: "event_msg",
+        timestamp: "2026-07-01T10:00:00.000Z",
+        payload: {
+          type: "token_count",
+          info: {
+            total_token_usage: {
+              input_tokens: 100,
+              cached_input_tokens: 0,
+              output_tokens: 10,
+              reasoning_output_tokens: 0,
+            },
+          },
+        },
+      },
+      {
+        type: "event_msg",
+        timestamp: "2026-07-03T22:00:00.000Z",
+        payload: {
+          type: "token_count",
+          info: {
+            total_token_usage: {
+              input_tokens: 400,
+              cached_input_tokens: 0,
+              output_tokens: 50,
+              reasoning_output_tokens: 0,
+            },
+          },
+        },
+      },
+    ];
+    fs.writeFileSync(
+      path.join(root, "2026/07/01", "rollout-ts.jsonl"),
+      lines.map((l) => JSON.stringify(l)).join("\n") + "\n",
+    );
+
+    // A multi-day session must not book everything to its opening day: one
+    // row per cumulative snapshot, each carrying that snapshot's timestamp.
+    expect(scan({ storePath: store, root, full: true }).count).toBe(2);
+    withStore((db) => {
+      const rows = db
+        .prepare("SELECT ts, input_tokens AS i FROM usage_events ORDER BY ts")
+        .all() as { ts: string; i: number }[];
+      expect(rows).toEqual([
+        { ts: "2026-07-01T10:00:00.000Z", i: 100 },
+        { ts: "2026-07-03T22:00:00.000Z", i: 300 },
+      ]);
+    }, store);
+  });
+
+  it("token_count before the first turn_context still gets the model", () => {
+    // Real rollouts open with dozens of token_count events before any
+    // turn_context. Resolving the model per-snapshot leaves those leading
+    // rows with no model at all — they then price at $0 and vanish from
+    // every per-model cut.
+    const lines = [
+      { type: "session_meta", timestamp: "2026-07-01T09:00:00.000Z", payload: { id: "sess-late", cwd: "/p/foo" } },
+      {
+        type: "event_msg",
+        timestamp: "2026-07-01T09:01:00.000Z",
+        payload: {
+          type: "token_count",
+          info: { total_token_usage: { input_tokens: 100, cached_input_tokens: 0, output_tokens: 10, reasoning_output_tokens: 0 } },
+        },
+      },
+      { type: "turn_context", payload: { model: "gpt-5.5" } },
+      {
+        type: "event_msg",
+        timestamp: "2026-07-01T09:02:00.000Z",
+        payload: {
+          type: "token_count",
+          info: { total_token_usage: { input_tokens: 300, cached_input_tokens: 0, output_tokens: 40, reasoning_output_tokens: 0 } },
+        },
+      },
+    ];
+    fs.writeFileSync(
+      path.join(root, "2026/07/01", "rollout-late.jsonl"),
+      lines.map((l) => JSON.stringify(l)).join("\n") + "\n",
+    );
+
+    expect(scan({ storePath: store, root, full: true }).count).toBe(2);
+    withStore((db) => {
+      const models = db
+        .prepare("SELECT DISTINCT model FROM usage_events ORDER BY model")
+        .all() as { model: string | null }[];
+      expect(models).toEqual([{ model: "gpt-5.5" }]);
     }, store);
   });
 
