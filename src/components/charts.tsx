@@ -1304,7 +1304,22 @@ export function CreationShareChart({
  * recommendation. Ranking by either axis alone rewards either the cheapest
  * model or the most cautious one, and neither is the question.
  */
-export function ParetoChart({
+/**
+ * Which arm earns its rate — a RANKED chart, not a scatter.
+ *
+ * This was a two-axis scatter twice and was unreadable both times: ~20
+ * categorical series either collide into a wall of labels or become
+ * anonymous dots. The name has to sit on the left where it cannot overlap
+ * anything, which is the same reason every other ranked view in this file
+ * works.
+ *
+ * Ranking by cost-per-clean is honest here because that number already folds
+ * both axes together — it is spend ÷ deliveries that survived, so an arm with
+ * a poor clean rate is penalised by a smaller denominator without needing a
+ * second dimension. The clean rate rides along as context, and frontier arms
+ * (nothing is both cheaper AND cleaner) are marked.
+ */
+export function ArmRankChart({
   rows,
   frontier,
 }: {
@@ -1317,119 +1332,66 @@ export function ParetoChart({
   }[];
   frontier: string[];
 }): JSX.Element {
-  const w = 1240;
-  const h = 300;
-  const padL = 56;
-  const padR = 30;
-  const padT = 20;
-  const padB = 48;
-  const pw = w - padL - padR;
-  const ph = h - padT - padB;
+  const shown = rows
+    .filter(
+      (r): r is typeof r & { clean_rate: number; cost_per_clean: number } =>
+        r.reliable && r.clean_rate !== null && r.cost_per_clean !== null,
+    )
+    .sort((a, b) => a.cost_per_clean - b.cost_per_clean);
 
-  const shown = rows.filter(
-    (r): r is typeof r & { clean_rate: number; cost_per_clean: number } =>
-      r.reliable && r.clean_rate !== null && r.cost_per_clean !== null && r.cost_per_clean > 0,
-  );
+  const w = 1240;
+  const labelW = 250;
+  const valW = 250;
+  const padT = 6;
+  const rowH = 34;
+  const x0 = labelW;
+  const x1 = w - valW;
+  const bw = x1 - x0;
+  const h = padT * 2 + Math.max(shown.length, 1) * rowH;
+
   if (shown.length === 0) {
     return (
       <svg viewBox={`0 0 ${w} 60`} style={svgStyle}>
-        <text x={0} y={30} fontSize={12} fill="#5c5c64">
+        <text x={0} y={30} fontSize={13} fill="#5c5c64">
           no arm has enough settled deliveries yet
         </text>
       </svg>
     );
   }
 
-  // LOG cost axis: arms span two orders of magnitude, and on a linear scale
-  // the whole fleet piles into the leftmost tenth while one pricey arm sets
-  // everyone's scale. On a log axis "twice the price" is the same distance
-  // wherever you are, which is the comparison being made.
-  const costs = shown.map((r) => r.cost_per_clean);
-  const lo = 10 ** Math.floor(Math.log10(Math.min(...costs)));
-  const hi = 10 ** Math.ceil(Math.log10(Math.max(...costs)));
-  const lx = (v: number) =>
-    padL + pw * ((Math.log10(Math.max(v, lo)) - Math.log10(lo)) / (Math.log10(hi) - Math.log10(lo)));
-  const sy = (v: number) => padT + ph * (1 - v);
-  const maxN = Math.max(...shown.map((p) => p.n), 1);
-  const rOf = (n: number) => 5 + 9 * Math.sqrt(Math.min(n, maxN) / maxN);
-
+  const mx = niceCeil(Math.max(...shown.map((r) => r.cost_per_clean)));
   const onFront = new Set(frontier);
-  const line = shown
-    .filter((p) => onFront.has(p.arm))
-    .sort((a, b) => a.cost_per_clean - b.cost_per_clean);
 
-  const ticks: number[] = [];
-  for (let d = lo; d <= hi; d *= 10) {
-    for (const m of [1, 2, 5]) {
-      const v = d * m;
-      if (v >= lo && v <= hi) ticks.push(v);
-    }
-  }
-
-  // ONLY the frontier is labelled. Labelling all ~20 arms produced a wall of
-  // overlapping text and a spaghetti of leader lines that hid the very shape
-  // the chart exists to show. The table below carries every arm's numbers;
-  // the chart's job is the frontier.
   return (
     <svg viewBox={`0 0 ${w} ${h}`} style={svgStyle}>
-      {[0, 0.25, 0.5, 0.75, 1].map((g) => (
-        <g key={g}>
-          <line x1={padL} x2={w - padR} y1={sy(g)} y2={sy(g)} stroke="#17171b" strokeWidth={1} />
-          <text x={padL - 8} y={sy(g) + 4} textAnchor="end" fontSize={12} fill="#5c5c64">
-            {Math.round(g * 100)}%
-          </text>
-        </g>
-      ))}
-      {ticks.map((v) => (
-        <g key={v}>
-          <line x1={lx(v)} x2={lx(v)} y1={padT} y2={padT + ph} stroke="#131317" strokeWidth={1} />
-          <text x={lx(v)} y={h - padB + 18} textAnchor="middle" fontSize={12} fill="#5c5c64">
-            ${Math.round(v)}
-          </text>
-        </g>
-      ))}
-      {line.length > 1 && (
-        <polyline
-          points={line.map((p) => `${lx(p.cost_per_clean)},${sy(p.clean_rate)}`).join(" ")}
-          fill="none"
-          stroke="#34d399"
-          strokeWidth={1.5}
-          strokeDasharray="5 4"
-          opacity={0.75}
-        />
-      )}
-      {shown.map((p) => {
-        const front = onFront.has(p.arm);
-        const cx = lx(p.cost_per_clean);
-        const cy = sy(p.clean_rate);
-        const r = rOf(p.n);
-        const flip = cx > w - padR - 220;
+      {shown.map((r, i) => {
+        const cy = padT + i * rowH + rowH / 2;
+        const front = onFront.has(r.arm);
+        const col = front ? "#34d399" : "#60a5fa";
         return (
-          <g key={p.arm}>
-            <circle
-              cx={cx}
-              cy={cy}
-              r={r}
-              fill={front ? "#34d399" : "#60a5fa"}
-              fillOpacity={front ? 0.95 : 0.45}
+          <g key={r.arm}>
+            <text x={0} y={cy + 4} fontSize={14} fill={front ? "#ededf0" : "#c9c9d0"}>
+              {front ? "◆ " : ""}
+              {r.arm.replace(/^claude-/, "")}
+            </text>
+            <rect x={x0} y={cy - 8} width={bw} height={16} fill="#131317" />
+            <rect
+              x={x0}
+              y={cy - 8}
+              width={Math.max((bw * r.cost_per_clean) / mx, 2)}
+              height={16}
+              fill={col}
+              fillOpacity={front ? 0.95 : 0.6}
             />
-            {front && (
-              <text
-                x={flip ? cx - r - 8 : cx + r + 8}
-                y={cy + 4}
-                textAnchor={flip ? "end" : "start"}
-                fontSize={13}
-                fill="#ededf0"
-              >
-                {p.arm.replace(/^claude-/, "")}
-              </text>
-            )}
+            <text x={x1 + 10} y={cy + 4} fontSize={13} fill="#ededf0">
+              ${Math.round(r.cost_per_clean)}
+              <tspan fontSize={12} fill="#8a8a92">
+                {`  ${Math.round(r.clean_rate * 100)}% clean · n=${r.n.toFixed(0)}`}
+              </tspan>
+            </text>
           </g>
         );
       })}
-      <text x={padL} y={h - 8} fontSize={12} fill="#5c5c64">
-        $ per clean delivery, failures included (log scale) →
-      </text>
     </svg>
   );
 }
