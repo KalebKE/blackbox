@@ -581,3 +581,74 @@ export function costCurve(
     return { cap: round2(cap), arms, coverage: { covered, settled: settledAll } };
   }, dbPath);
 }
+
+export interface PricePoint {
+  model: string;
+  family: "anthropic" | "openai" | "other";
+  /** $ per clean delivery at LIST rates, all efforts of the model pooled. */
+  costPerClean: number;
+  /** Share-weighted settled deliveries behind the cost axis. */
+  n: number;
+  /** CI first-pass rate from the crew gates (the OTHER axis's source). */
+  ciRate: number;
+  /** CI gates behind that rate. */
+  ciN: number;
+  /** True when this model's spend is subscription-billed, so the cost axis
+   *  is a list price, not cash. Measured 2026-08-07 in crew's own ledger:
+   *  claude ($35,132) AND codex ($23,735) list-spend are both flat-fee;
+   *  only proxy traffic meters. Every major point therefore carries the
+   *  same caveat — which is itself the finding. */
+  listPriced: boolean;
+}
+
+/** Agents whose traffic is metered per-call — cash prices, no whisker. */
+const METERED_MODEL_PREFIXES = ["deepseek", "glm", "kimi", "gemini"];
+
+/**
+ * The two-axis join behind "two ways to win": cost-efficiency per surviving
+ * commit (git + telemetry, list-priced) against CI first-pass rate (crew
+ * gates). DIFFERENT SOURCES PER AXIS, deliberately — the axes disagree in an
+ * informative way, and each is labeled with its own n.
+ *
+ * Model-level, not arm-level: CI gates attribute to a model (crew records no
+ * effort on the gate), so pooling arms is the honest grain for this chart.
+ * Floors: ≥5 share-weighted deliveries AND ≥5 CI gates, or the point is
+ * omitted — a quadrant position from three samples is noise with a color.
+ */
+export function priceVsFirstPass(
+  arms: ArmRow[],
+  gates: { model: string; ci_pass: number; ci_fail: number; ci_pass_rate: number | null }[],
+): PricePoint[] {
+  const byModel = new Map<string, { usd: number; clean: number; n: number }>();
+  for (const a of arms) {
+    const m = byModel.get(a.model) ?? { usd: 0, clean: 0, n: 0 };
+    m.usd += a.usd;
+    m.n += a.n;
+    if (a.clean_rate !== null) m.clean += a.clean_rate * a.n;
+    byModel.set(a.model, m);
+  }
+  const gateByModel = new Map(gates.map((g) => [g.model, g]));
+
+  const out: PricePoint[] = [];
+  for (const [model, m] of byModel) {
+    const g = gateByModel.get(model);
+    if (!g) continue;
+    const ciN = g.ci_pass + g.ci_fail;
+    if (m.n < 5 || m.clean <= 0 || ciN < 5 || g.ci_pass_rate === null) continue;
+    const family = model.startsWith("claude")
+      ? "anthropic"
+      : model.startsWith("gpt") || model.startsWith("codex")
+        ? "openai"
+        : "other";
+    out.push({
+      model,
+      family,
+      costPerClean: round2(m.usd / m.clean),
+      n: round2(m.n),
+      ciRate: g.ci_pass_rate,
+      ciN,
+      listPriced: !METERED_MODEL_PREFIXES.some((p) => model.startsWith(p)),
+    });
+  }
+  return out.sort((a, b) => a.costPerClean - b.costPerClean);
+}

@@ -14,6 +14,7 @@ import {
   ModeSplitChart,
   CreationShareChart,
   CostCurveHeatmap,
+  PriceFirstPassChart,
 } from "@/components/charts";
 import { startBackgroundScan } from "@/lib/ingest";
 import { MODE_SPLIT_TAGS, type MetricsWindow } from "@/lib/metrics";
@@ -78,6 +79,7 @@ export default async function EfficiencyPage({
     editsTrendRepo,
     outcomes,
     outcomeCoverage,
+    priceFirstPass,
     creation,
     modeSplit,
     cache,
@@ -246,6 +248,33 @@ export default async function EfficiencyPage({
             <strong> Observational, not an experiment:</strong> you choose which arm
             gets which task, so repo mix and calendar era move with the arm. Read
             these as evidence to explain, not a ranking to act on.
+          </div>
+        </div>
+        <div className="chart-card" style={{ marginTop: 14 }}>
+          <div className="legend">
+            <span>
+              <span className="legend-swatch" style={{ background: "#d97757" }} />
+              anthropic
+            </span>
+            <span>
+              <span className="legend-swatch" style={{ background: "#60a5fa" }} />
+              openai
+            </span>
+          </div>
+          <div className="chart-label">
+            Two Ways to Win — price vs first-pass correctness
+          </div>
+          <PriceFirstPassChart points={priceFirstPass} />
+          <div className="caption">
+            The axes come from different verifiers on purpose: cost per surviving
+            commit (git + telemetry, list-priced) against CI first-pass rate
+            (crew gates) — one model per point, both sample sizes printed.
+            Cheap arms win the left edge partly by iterating through CI: an
+            OpenAI CI n many times larger than its review n is the bounce loop
+            made visible, and each bounce is a cheap surviving commit. The
+            dashed whiskers are the chart declining to state effective cost:
+            BOTH families are subscription-billed, so every list-$ position is
+            an upper bound until fees land in config.
           </div>
         </div>
       </section>

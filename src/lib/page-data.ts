@@ -22,7 +22,14 @@ import {
   reasoningIntensity,
 } from "@/lib/discipline";
 import { deliveryHealth, reworkMatrices } from "@/lib/quality";
-import { armPerformance, costCurve, costOfOutput, paretoFrontier } from "@/lib/completion";
+import { qualityByModel } from "@/lib/crew-queries";
+import {
+  armPerformance,
+  costCurve,
+  costOfOutput,
+  paretoFrontier,
+  priceVsFirstPass,
+} from "@/lib/completion";
 import { memoByStoreVersion } from "@/lib/memo";
 import { storePath, withStoreSnapshot } from "@/lib/store";
 
@@ -154,16 +161,23 @@ export function pageData(
   outcomes: ReturnType<typeof outcomeRows>;
   /** How many crew work items the outcome anchors could attribute. */
   outcomeCoverage: ReturnType<typeof outcomeCoverage>;
+  /** Two-axis join: $/clean (git+telemetry) × CI first-pass (crew gates). */
+  priceFirstPass: ReturnType<typeof priceVsFirstPass>;
   /** The day "all time" was clamped to, for the UI to state plainly. */
   coverageFrom: string | null;
 } {
   const era = window === "all" ? billableEraStart() : null;
   const resolved = resolveWindow(window);
   const windowDays = resolved === "all" ? 3650 : resolved;
+  const data = cached(storePath(), window, tag);
+  const outcomes = outcomeRows(windowDays);
   return {
-    ...cached(storePath(), window, tag),
-    outcomes: outcomeRows(windowDays),
+    ...data,
+    outcomes,
     outcomeCoverage: outcomeCoverage(windowDays),
+    // Two-axis join: memoized cost data × fresh crew gates. Lives out here
+    // with the other events.db read for the same reason outcomes does.
+    priceFirstPass: priceVsFirstPass(data.arms, qualityByModel(windowDays)),
     coverageFrom: era,
   };
 }

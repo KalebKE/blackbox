@@ -6,6 +6,7 @@ import {
   costOfOutput,
   costCurve,
   paretoFrontier,
+  priceVsFirstPass,
   REWORK_WINDOW_DAYS,
   type ArmRow,
 } from "@/lib/completion";
@@ -515,5 +516,68 @@ describe("cost curve (SWE-Effi shape)", () => {
     const arm = costCurve("all", null, store, 10).arms[0];
     expect(arm.auc).toBeGreaterThan(0.99);
     expect(arm.auc).toBeLessThanOrEqual(1);
+  });
+});
+
+describe("priceVsFirstPass join", () => {
+  const arm = (arm: string, usd: number, clean: number, n: number): ArmRow =>
+    ({
+      arm,
+      model: arm.split(" / ")[0],
+      effort: null,
+      n,
+      clean_rate: n > 0 ? clean / n : null,
+      usd,
+      cost_per_clean: clean > 0 ? usd / clean : null,
+      reliable: n >= 5,
+      cells: {},
+    }) as ArmRow;
+  const gate = (model: string, ci_pass: number, ci_fail: number) => ({
+    model,
+    review_pass: 0,
+    review_fail: 0,
+    review_pass_rate: null,
+    ci_pass,
+    ci_fail,
+    ci_pass_rate: ci_pass + ci_fail > 0 ? ci_pass / (ci_pass + ci_fail) : null,
+  });
+
+  it("aggregates arms to model level and joins CI gates", () => {
+    const pts = priceVsFirstPass(
+      [arm("gpt-5.5 / high", 60, 3, 10), arm("gpt-5.5 / low", 40, 2, 10), arm("claude-opus-5 / —", 500, 1, 8)],
+      [gate("gpt-5.5", 17, 83), gate("claude-opus-5", 57, 43)],
+    );
+    const g = pts.find((p) => p.model === "gpt-5.5")!;
+    // $100 over 5 clean across both efforts.
+    expect(g.costPerClean).toBeCloseTo(20, 2);
+    expect(g.ciRate).toBeCloseTo(0.17, 3);
+    expect(g.ciN).toBe(100);
+    expect(g.family).toBe("openai");
+    const c = pts.find((p) => p.model === "claude-opus-5")!;
+    expect(c.family).toBe("anthropic");
+    expect(c.costPerClean).toBeCloseTo(500, 2);
+  });
+
+  it("drops models missing either axis or under the floors", () => {
+    const pts = priceVsFirstPass(
+      [
+        arm("no-gates-model / —", 50, 5, 20),
+        arm("tiny / —", 10, 1, 2), // under delivery floor
+        arm("gpt-5.5 / high", 60, 3, 10),
+      ],
+      [gate("gpt-5.5", 10, 10), gate("gateless", 1, 1), gate("tiny", 9, 1), gate("few-gates", 1, 0)],
+    );
+    expect(pts.map((p) => p.model)).toEqual(["gpt-5.5"]);
+  });
+
+  it("marks every point's billing honestly — all major agents are flat-fee", () => {
+    const pts = priceVsFirstPass(
+      [arm("gpt-5.5 / high", 60, 3, 10), arm("claude-opus-5 / —", 500, 2, 8)],
+      [gate("gpt-5.5", 10, 10), gate("claude-opus-5", 10, 10)],
+    );
+    // Measured 2026-08-07 in crew's ledger: claude $35,132 and codex $23,735
+    // of list-priced spend are BOTH subscription-billed; only proxy traffic
+    // is metered. Neither family's list dollars are cash.
+    for (const p of pts) expect(p.listPriced).toBe(true);
   });
 });
