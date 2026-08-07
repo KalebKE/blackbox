@@ -913,6 +913,18 @@ export function cacheEconomics(
   }, dbPath);
 }
 
+/**
+ * REAL (list-priced) spend per agent — the denominator side of subscription
+ * leverage: effective $/M is fee ÷ usage, so each flat-fee agent needs its
+ * own list total to scale against.
+ */
+export function spendByAgent(window: MetricsWindow = "all", dbPath?: string): Map<string, number> {
+  return withStore((db) => {
+    const rows = breakdown(db, window, "agent");
+    return new Map(rows.map((r) => [r.key, r.cost_usd]));
+  }, dbPath);
+}
+
 /** Distinct tags present in usage_event_tags, sorted (for the tag filter). */
 export function distinctTags(dbPath?: string): string[] {
   return withStore(

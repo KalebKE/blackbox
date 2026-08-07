@@ -10,6 +10,7 @@ import {
   dailySeries,
   distinctTags,
   fleetSummary,
+  spendByAgent,
   billableEraStart,
   cacheEconomics,
 } from "@/lib/metrics";
@@ -860,5 +861,14 @@ describe("billable era start", () => {
       insertUsageEvents(db, [ev("2026-02-18", "only-local", "lmstudio")]);
     }, dbPath);
     expect(billableEraStart(dbPath)).toBeNull();
+  });
+});
+
+describe("spendByAgent", () => {
+  it("lists real spend per agent (shadow excluded)", () => {
+    const by = spendByAgent("all", dbPath);
+    // Seeded fixture: claude-code priced 30.5, gemini reported 2.0.
+    expect(by.get("claude-code")).toBeCloseTo(30.5, 2);
+    expect(by.get("gemini")).toBeCloseTo(2.0, 2);
   });
 });

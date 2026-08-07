@@ -65,6 +65,9 @@ const configSchema = z
       })
       .passthrough()
       .optional(),
+    // agent name -> plan id from the community catalog, e.g.
+    //   subscriptions: { claude-code: claude-max-20x, codex: chatgpt-pro }
+    subscriptions: z.record(z.string(), z.string()).optional(),
     tags: z
       .object({
         rules: z
@@ -240,6 +243,10 @@ export const paths = {
   pricingCacheFile: (): string =>
     process.env.BLACKBOX_PRICING_CACHE ??
     path.join(home, ".blackbox", "litellm-prices.json"),
+  /** Cached copy of the community subscription-plan catalog. */
+  subscriptionCacheFile: (): string =>
+    process.env.BLACKBOX_SUBS_CACHE ??
+    path.join(process.env.BLACKBOX_HOME ?? path.join(home, ".blackbox"), "subscription-plans.json"),
   pricingFile: (): string =>
     resolvePath(
       process.env.BLACKBOX_PRICING,
@@ -367,6 +374,22 @@ export function localAgents(): string[] {
     warnOnce(`models.local_agents entries must match ${AGENT_NAME} — invalid ones ignored`);
   }
   return valid.length > 0 ? valid : DEFAULT_LOCAL_AGENTS;
+}
+
+/**
+ * Which flat-fee plan each agent runs on, from config.yaml `subscriptions:`.
+ * Agent names are validated like local_agents; plan ids are free-form and
+ * resolved against the cached community catalog at read time.
+ */
+export function subscriptionPlans(): Record<string, string> {
+  const cfg = loadConfig().subscriptions;
+  if (!cfg) return {};
+  const out: Record<string, string> = {};
+  for (const [agent, plan] of Object.entries(cfg)) {
+    if (AGENT_NAME.test(agent) && typeof plan === "string" && plan.length > 0) out[agent] = plan;
+    else warnOnce(`subscriptions.${agent} ignored — agent must match ${AGENT_NAME}`);
+  }
+  return out;
 }
 
 export interface ConfigTagRule {

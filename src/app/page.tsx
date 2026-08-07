@@ -86,6 +86,7 @@ export default async function EfficiencyPage({
     curve,
     armsFrontier,
     coverageFrom,
+    effective,
     chips,
     storeTotals,
   } = pageData(window, tagParam);
@@ -97,6 +98,21 @@ export default async function EfficiencyPage({
     window === "all" ? (coverageFrom ? `SINCE ${coverageFrom}` : "ALL TIME") : `${window} DAYS`;
 
   const peakDay = stacked.reduce((mx, r) => Math.max(mx, r.billable + r.cached), 0);
+
+  // Subscription leverage per provider (list$ / effective$), pooled across
+  // agents on the same provider — moves the Two Ways to Win dots from list
+  // to effective price.
+  const deflate: Record<string, number> = {};
+  if (effective !== null) {
+    const pool = new Map<string, { list: number; eff: number }>();
+    for (const a of effective.agents) {
+      const p = pool.get(a.provider) ?? { list: 0, eff: 0 };
+      p.list += a.listUsd;
+      p.eff += a.effectiveUsd;
+      pool.set(a.provider, p);
+    }
+    for (const [prov, p] of pool) if (p.eff > 0 && p.list > 0) deflate[prov] = p.list / p.eff;
+  }
 
   const kpis: { label: string; value: string; accent?: boolean }[] = [
     { label: "Tokens / size pt", value: summary.tokens_per_sp > 0 ? fmtTokens(summary.tokens_per_sp) : "—" },
@@ -166,6 +182,20 @@ export default async function EfficiencyPage({
               {output.deliveries_per_day === null ? "—" : output.deliveries_per_day.toFixed(1)}
             </div>
           </div>
+          {effective !== null && (
+            <div className="kpi-card kpi-accent">
+              <div className="kpi-label">Effective Spend</div>
+              <div className="kpi-value">{fmtMoney(effective.spendUsd)}</div>
+            </div>
+          )}
+          {effective !== null && (
+            <div className="kpi-card kpi-accent">
+              <div className="kpi-label">Effective $ / Clean</div>
+              <div className="kpi-value">
+                {effective.costPerClean === null ? "—" : fmtMoney(effective.costPerClean)}
+              </div>
+            </div>
+          )}
           <div className="kpi-card">
             <div className="kpi-label">Median Time-to-Fix</div>
             <div className="kpi-value">
@@ -182,6 +212,19 @@ export default async function EfficiencyPage({
           included; pending deliveries wait rather than flatter the rate. Lower
           $ / clean is better.
         </div>
+        {effective !== null && (
+          <div className="caption">
+            Effective = subscription fees prorated over the window, metered spend at list.{" "}
+            {effective.agents
+              .map(
+                (a) =>
+                  `${a.agent} on ${a.plan}: ${fmtMoney(a.effectiveUsd)} buys ${fmtMoney(a.listUsd)} of list usage${a.leverage !== null ? ` (${a.leverage}x)` : ""}`,
+              )
+              .join(" · ")}
+            {" · catalog "}
+            {effective.catalogUpdated}
+          </div>
+        )}
       </section>
 
       {/* MODEL × EFFORT PERFORMANCE */}
@@ -228,11 +271,13 @@ export default async function EfficiencyPage({
           <div className="chart-label">
             Two Ways to Win — price vs first-pass correctness
           </div>
-          <PriceFirstPassChart points={priceFirstPass} />
+          <PriceFirstPassChart points={priceFirstPass} deflate={deflate} />
           <div className="caption">
             Up-and-left is the winner&apos;s corner. Dot size = evidence (CI runs
-            behind the point). Prices are list — you pay subscriptions, so read
-            $ as &ldquo;at most.&rdquo;
+            behind the point).{" "}
+            {effective === null
+              ? "Prices are list — you pay subscriptions, so read $ as \u201cat most.\u201d"
+              : "Solid dot = what you actually pay (subscription-deflated); faint ring = list price."}
           </div>
         </div>
       </section>

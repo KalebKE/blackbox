@@ -246,6 +246,27 @@ off it is strictly dominated. Difficulty is bucketed by DISPERSION (distinct
 directories touched), never by size points — bucketing by the estimator's own
 output would rank arms by the metric under test.
 
+**Effective dollars.** Every price above is a LIST price, and both major
+agents here are subscription-billed — list-$ is an upper bound, not cash.
+Declare what you actually pay in `config.yaml` and the dashboard adds the
+effective lane:
+
+```yaml
+subscriptions:
+  claude-code: claude-max-20x   # plan ids from the community catalog
+  codex: chatgpt-pro
+```
+
+Plan fees come from <https://www.aipricing.guru/subscriptions.json> (cached at
+`~/.blackbox/subscription-plans.json`, refreshed by `blackbox rates --check`;
+env `BLACKBOX_SUBS_CACHE`). Effective spend = each configured agent's monthly
+fee prorated over the window, plus everything unconfigured at list. Cost of
+Output gains **Effective Spend** and **Effective $ / Clean** KPIs plus a
+per-agent leverage line (list-$ ÷ fee — how much list-priced usage the flat
+fee bought), and the Two Ways to Win dots move to effective price with a
+faint ring left at list. Unconfigured, the page stays list-only with its
+"read $ as at most" caveat.
+
 ### These numbers are independent of skeleton-crew, on purpose
 
 Blackbox derives all of the above from sources it owns: git history, its own

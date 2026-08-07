@@ -1274,9 +1274,15 @@ export function CostCurveHeatmap({
  * Two ways to win — the simple read: UP passes CI on the first try, LEFT is
  * cheaper per shipped commit. Name and position only; everything else lives
  * in one caption line. Dot area carries sample size without saying so.
+ *
+ * `deflate` (family -> list/effective leverage, from configured subscription
+ * plans) resolves the list-price caveat when present: the solid dot moves to
+ * the EFFECTIVE price (list / leverage) and a hollow ring stays at list, so
+ * the gap between ring and dot IS the subscription discount, drawn.
  */
 export function PriceFirstPassChart({
   points,
+  deflate,
 }: {
   points: {
     model: string;
@@ -1287,6 +1293,7 @@ export function PriceFirstPassChart({
     ciN: number;
     listPriced: boolean;
   }[];
+  deflate?: Record<string, number>;
 }): JSX.Element {
   const w = 1240;
   const h = 400;
@@ -1307,8 +1314,14 @@ export function PriceFirstPassChart({
     );
   }
 
-  const lo = 10 ** Math.floor(Math.log10(Math.min(...points.map((p) => p.costPerClean))));
-  const hi = 10 ** Math.ceil(Math.log10(Math.max(...points.map((p) => p.costPerClean))));
+  // Effective price where a subscription covers the family; list otherwise.
+  const effOf = (p: (typeof points)[number]) => {
+    const lev = p.listPriced ? deflate?.[p.family] : undefined;
+    return lev !== undefined && lev > 0 ? p.costPerClean / lev : p.costPerClean;
+  };
+  const xs = points.flatMap((p) => [p.costPerClean, effOf(p)]);
+  const lo = 10 ** Math.floor(Math.log10(Math.min(...xs)));
+  const hi = 10 ** Math.ceil(Math.log10(Math.max(...xs)));
   const lx = (v: number) =>
     padL + pw * ((Math.log10(Math.max(v, lo)) - Math.log10(lo)) / (Math.log10(hi) - Math.log10(lo)));
   const sy = (v: number) => padT + ph * (1 - v);
@@ -1370,13 +1383,29 @@ export function PriceFirstPassChart({
       </text>
       {placed.map(({ p, y }) => {
         const col = FAMILY_COLOR[p.family] ?? FAMILY_COLOR.other;
-        const cx = lx(p.costPerClean);
+        const cx = lx(effOf(p));
+        const listX = lx(p.costPerClean);
         const cy = sy(p.ciRate);
         const r = rOf(p.ciN);
         const flip = cx > w - padR - 160;
         const labX = flip ? cx - r - 8 : cx + r + 8;
         return (
           <g key={p.model}>
+            {listX - cx > 1 && (
+              <g>
+                <line
+                  x1={cx + r}
+                  x2={listX - r}
+                  y1={cy}
+                  y2={cy}
+                  stroke={col}
+                  strokeOpacity={0.35}
+                  strokeWidth={1}
+                  strokeDasharray="2 3"
+                />
+                <circle cx={listX} cy={cy} r={r} fill="none" stroke={col} strokeOpacity={0.45} />
+              </g>
+            )}
             <circle cx={cx} cy={cy} r={r} fill={col} fillOpacity={0.9} />
             {Math.abs(y - cy) > 4 && (
               <line

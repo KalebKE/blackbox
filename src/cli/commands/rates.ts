@@ -10,6 +10,7 @@ import {
   type SyncReport,
   type Unpriced,
 } from "../../lib/pricing-sync";
+import { fetchPlans } from "../../lib/subscription-sync";
 import { hasFlag, printJson } from "../args";
 
 /**
@@ -115,6 +116,10 @@ async function runSync(argv: string[]): Promise<number> {
   const asOf = today();
 
   const { db: priceDb, fetched, reason } = await fetchPriceDb(DB_URL);
+  // Piggyback the subscription-plan catalog on the same daily touchpoint.
+  // Failure is a shrug: the effective-dollar lane just keeps its cached fees.
+  const subs = await fetchPlans();
+  if (!subs.fetched && !json) console.warn(`subscription catalog not refreshed: ${subs.reason}`);
   if (!priceDb) {
     const report: SyncReport = {
       fetched: false,

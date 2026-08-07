@@ -9,6 +9,7 @@ import {
   distinctTags,
   fleetSummary,
   modeSplitSeries,
+  spendByAgent,
   totals,
   type MetricsWindow,
 } from "@/lib/metrics";
@@ -22,6 +23,8 @@ import {
 } from "@/lib/discipline";
 import { reworkMatrices } from "@/lib/quality";
 import { qualityByModel } from "@/lib/crew-queries";
+import { subscriptionPlans } from "@/lib/config";
+import { loadPlans, proratedFee } from "@/lib/subscription-sync";
 import {
   armPerformance,
   costCurve,
@@ -143,6 +146,58 @@ function assembleInner(window: MetricsWindow, tag: string | null) {
   };
 }
 
+/**
+ * The EFFECTIVE-dollar lane: for each agent the operator marked as
+ * subscription-billed (config.yaml `subscriptions:`), replace its list spend
+ * with the prorated plan fee. List is what the meter would have read;
+ * effective is what leaves the bank. Leverage = list ÷ effective per agent.
+ * Empty when nothing is configured or the plan catalog cache is absent —
+ * the UI then keeps showing list-only with its "upper bound" caveat.
+ */
+function effectiveLane(window: MetricsWindow, resolvedDays: number) {
+  const cfg = subscriptionPlans();
+  const catalog = loadPlans();
+  if (Object.keys(cfg).length === 0 || catalog === null) return null;
+
+  const listByAgent = spendByAgent(window);
+  const agents: {
+    agent: string;
+    plan: string;
+    provider: string;
+    listUsd: number;
+    effectiveUsd: number;
+    leverage: number | null;
+  }[] = [];
+  let listCovered = 0;
+  let effective = 0;
+  for (const [agent, planId] of Object.entries(cfg)) {
+    const plan = catalog.plans.find((p) => p.id === planId);
+    const fee = plan?.price.monthly ?? null;
+    if (fee == null) continue; // unknown plan id — skip loudly in the UI list
+    const listUsd = listByAgent.get(agent) ?? 0;
+    const effectiveUsd = Math.round(proratedFee(fee, resolvedDays) * 100) / 100;
+    agents.push({
+      agent,
+      plan: planId,
+      provider: plan!.provider,
+      listUsd,
+      effectiveUsd,
+      leverage: effectiveUsd > 0 ? Math.round((listUsd / effectiveUsd) * 10) / 10 : null,
+    });
+    listCovered += listUsd;
+    effective += effectiveUsd;
+  }
+  if (agents.length === 0) return null;
+  return {
+    agents,
+    catalogUpdated: catalog.lastUpdated.slice(0, 10),
+    /** total effective spend for the window: subscription fees + everything
+     *  NOT covered by a subscription at list. */
+    totalUsd: (fleetListUsd: number) =>
+      Math.round((fleetListUsd - listCovered + effective) * 100) / 100,
+  };
+}
+
 const cached = memoByStoreVersion("page-data", assemble);
 
 /**
@@ -164,12 +219,27 @@ export function pageData(
   priceFirstPass: ReturnType<typeof priceVsFirstPass>;
   /** The day "all time" was clamped to, for the UI to state plainly. */
   coverageFrom: string | null;
+  /** Effective-dollar lane; null until subscriptions are configured. */
+  effective: {
+    agents: {
+      agent: string;
+      plan: string;
+      provider: string;
+      listUsd: number;
+      effectiveUsd: number;
+      leverage: number | null;
+    }[];
+    catalogUpdated: string;
+    spendUsd: number;
+    costPerClean: number | null;
+  } | null;
 } {
   const era = window === "all" ? billableEraStart() : null;
   const resolved = resolveWindow(window);
   const windowDays = resolved === "all" ? 3650 : resolved;
   const data = cached(storePath(), window, tag);
   const outcomes = outcomeRows(windowDays);
+  const effective = effectiveLane(resolved, windowDays);
   return {
     ...data,
     outcomes,
@@ -178,5 +248,18 @@ export function pageData(
     // with the other events.db read for the same reason outcomes does.
     priceFirstPass: priceVsFirstPass(data.arms, qualityByModel(windowDays)),
     coverageFrom: era,
+    effective:
+      effective === null
+        ? null
+        : {
+            agents: effective.agents,
+            catalogUpdated: effective.catalogUpdated,
+            spendUsd: effective.totalUsd(data.summary.cost_usd),
+            costPerClean:
+              data.output.clean > 0
+                ? Math.round((effective.totalUsd(data.output.spend_usd) / data.output.clean) * 100) /
+                  100
+                : null,
+          },
   };
 }

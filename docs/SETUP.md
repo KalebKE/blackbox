@@ -74,6 +74,7 @@ The full commented reference is [`data/config.example.yaml`](../data/config.exam
 | `points.mode` | — | `estimate` | pointing policy: `estimate` (diff heuristic) / `constant` (1/delivery) / `strict` (explicit only, else 0 SP) |
 | `points` (ladder keys) | `BLACKBOX_POINTS` (file) | shipped ladder | normally lives in points.yaml via `blackbox tune --write`; inline ladder keys SHADOW it (`mode` alone doesn't) |
 | `pricing.path` | `BLACKBOX_PRICING` | `data/pricing.yaml` | per-model $/M rates + local shadow rates |
+| `subscriptions` | — | `{}` | agent → plan id (e.g. `claude-code: claude-max-20x`); turns list-$ into effective-$ on the dashboard. Catalog cached at `~/.blackbox/subscription-plans.json` (`BLACKBOX_SUBS_CACHE`), refreshed by `blackbox rates --check` |
 | `judge.url / model` | `BLACKBOX_JUDGE_URL/KEY` | localhost:4000, `gemini-flash` | optional LLM-as-judge |
 | `integrations.skeleton_crew.root` | `BLACKBOX_EVENTS_DB` (db path) | `~/.skeleton-crew` | optional pipeline integration; absent = everything interactive |
 
