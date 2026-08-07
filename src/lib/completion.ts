@@ -247,11 +247,16 @@ export function costOfOutput(
       byRef.set(p.unit.ref, p);
       if (WASTE_TYPES.has(p.unit.task_type ?? "")) wasteUsd += p.usd;
 
-      if (p.unit.rework_ref !== null) {
-        reworked += 1;
-      } else if (Date.parse(p.unit.at) >= cutoff) {
-        // Young AND unreworked — the verifier has not finished looking.
+      // Eligibility depends on AGE ALONE, never on the outcome. Letting a
+      // young REWORKED delivery settle while its young CLEAN sibling stays
+      // pending selects for failure: only the fast failures are old enough to
+      // count. Measured on the live store, that read a 7-day window as
+      // 0% clean / 147 reworked — a statement about the calendar, not the
+      // work, since a clean delivery cannot possibly settle inside 7 days.
+      if (Date.parse(p.unit.at) >= cutoff) {
         pending += 1;
+      } else if (p.unit.rework_ref !== null) {
+        reworked += 1;
       } else {
         clean += 1;
       }
@@ -262,7 +267,7 @@ export function costOfOutput(
     let origUsd = 0;
     let chainUsd = 0;
     for (const p of priced) {
-      if (p.unit.rework_ref === null) continue;
+      if (p.unit.rework_ref === null || Date.parse(p.unit.at) >= cutoff) continue;
       origUsd += p.usd;
       chainUsd += p.usd + (byRef.get(p.unit.rework_ref)?.usd ?? 0);
     }
@@ -352,9 +357,11 @@ export function armPerformance(
     >();
 
     for (const p of priced) {
-      // Pending deliveries are excluded entirely — an arm should not be
-      // credited for work the verifier has not finished looking at.
-      const settled = p.unit.rework_ref !== null || Date.parse(p.unit.at) < cutoff;
+      // Age alone decides eligibility (see costOfOutput): counting young
+      // reworked deliveries while their young clean siblings are still
+      // pending would charge every arm for the failures and credit it for
+      // none of the successes.
+      const settled = Date.parse(p.unit.at) < cutoff;
       const isClean = p.unit.rework_ref === null;
       const bucket = dispersionBucket(p.unit.dirs);
       const segTok = [...p.arms.values()].reduce((t, a) => t + a.tok, 0);

@@ -121,15 +121,37 @@ describe("costOfOutput", () => {
     expect(c.settled).toBe(1);
   });
 
-  it("a young delivery ALREADY reworked is settled, not pending", () => {
+  it("eligibility depends on AGE alone, never on outcome", () => {
+    // The trap: a young delivery that was reworked has "settled", but a young
+    // delivery that is fine has not — only its clean counterpart is still
+    // pending. Counting the first and excluding the second makes every recent
+    // window look catastrophic (measured: a 7-day window read 0% clean,
+    // 147 reworked, because a clean delivery CANNOT settle inside 7 days).
     usage(1, daysAgo(3), "u1");
     delivery("proj@quick", daysAgo(2));
     withStore((db) => setWorkUnitRework(db, "git", "proj@quick", "proj@fix"), store);
 
     const c = costOfOutput("all", null, store);
-    expect(c.pending).toBe(0);
-    expect(c.reworked).toBe(1);
-    expect(c.clean_rate).toBeCloseTo(0, 3);
+    expect(c.pending).toBe(1);
+    expect(c.settled).toBe(0);
+    expect(c.reworked).toBe(0);
+    expect(c.clean_rate).toBeNull();
+  });
+
+  it("a window shorter than the verifier reports no rate at all", () => {
+    usage(1, daysAgo(3), "u1");
+    delivery("proj@a", daysAgo(2));
+    usage(1, daysAgo(2), "u2");
+    delivery("proj@b", daysAgo(1));
+    withStore((db) => setWorkUnitRework(db, "git", "proj@b", "proj@fix"), store);
+
+    // Nothing in a 7-day window has had 7 days. Saying "0% clean" would be a
+    // statement about the calendar, not about the work.
+    const c = costOfOutput(7, null, store);
+    expect(c.deliveries).toBe(2);
+    expect(c.pending).toBe(2);
+    expect(c.clean_rate).toBeNull();
+    expect(c.cost_per_clean).toBeNull();
   });
 
   it("names expensive failures: waste segments and the open tail", () => {
