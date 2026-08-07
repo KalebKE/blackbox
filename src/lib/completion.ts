@@ -412,25 +412,152 @@ export function armPerformance(
 }
 
 /**
- * The non-dominated arms: nothing else is BOTH cheaper per clean delivery and
- * cleaner. Everything off the frontier is strictly beaten by something on it,
- * which is the only comparison a two-axis metric can honestly support.
+ * The frontier as a CONVEX HULL, not merely the non-dominated set.
+ *
+ * Kapoor & Stroebl (arXiv 2407.01502, Appendix A.1): "We define the Pareto
+ * frontier as the set of points (agents) that are non-dominated by any other
+ * agent in terms of mean cost and accuracy. The frontier is constrained to be
+ * convex, meaning if two agents lie next to each other on the frontier, any
+ * linear combination of these agents should also yield a point that lies on
+ * the frontier curve." The justification is that you can always interpolate
+ * between two arms by using A a fraction p of the time and B the rest — so an
+ * arm a MIXTURE beats is not on the frontier, even though no single arm
+ * dominates it. HAL (arXiv 2510.11977, Fig. 2) adds the origin: "one can
+ * always choose not to deploy an agent, achieving zero accuracy at zero cost."
+ *
+ * Simple non-domination — what this returned before — yields a strict
+ * superset and quietly keeps arms both papers exclude.
  */
 export function paretoFrontier(rows: ArmRow[]): string[] {
-  const usable = rows.filter(
-    (r): r is ArmRow & { cost_per_clean: number; clean_rate: number } =>
-      r.reliable && r.cost_per_clean !== null && r.clean_rate !== null,
-  );
-  return usable
+  const pts = rows
     .filter(
-      (r) =>
-        !usable.some(
-          (o) =>
-            o.arm !== r.arm &&
-            o.cost_per_clean <= r.cost_per_clean &&
-            o.clean_rate >= r.clean_rate &&
-            (o.cost_per_clean < r.cost_per_clean || o.clean_rate > r.clean_rate),
-        ),
+      (r): r is ArmRow & { cost_per_clean: number; clean_rate: number } =>
+        r.reliable && r.cost_per_clean !== null && r.clean_rate !== null,
     )
-    .map((r) => r.arm);
+    .map((r) => ({ arm: r.arm, x: r.cost_per_clean, y: r.clean_rate }))
+    .sort((a, b) => a.x - b.x || b.y - a.y);
+  if (pts.length === 0) return [];
+
+  // Upper-left hull over {(cost, clean rate)} ∪ {(0,0)}: walk cheapest-first,
+  // keeping only points that turn the boundary upward at a non-increasing
+  // slope. A point whose slope from the previous hull member is no better
+  // than the next one's sits under the chord between them — i.e. under a
+  // blend of those two arms.
+  const hull: { arm: string; x: number; y: number }[] = [{ arm: "", x: 0, y: 0 }];
+  for (const p of pts) {
+    if (p.y <= hull[hull.length - 1].y) continue; // never worth more money for less
+    while (hull.length > 1) {
+      const a = hull[hull.length - 2];
+      const b = hull[hull.length - 1];
+      const slopeAB = (b.y - a.y) / (b.x - a.x || 1e-9);
+      const slopeAP = (p.y - a.y) / (p.x - a.x || 1e-9);
+      if (slopeAP >= slopeAB) hull.pop();
+      else break;
+    }
+    hull.push(p);
+  }
+  return hull.slice(1).map((p) => p.arm);
+}
+
+export interface ArmCurve {
+  arm: string;
+  /** Settled deliveries this arm contributed to (share-weighted). */
+  n: number;
+  /** Cumulative clean-delivery share reachable at budget b. */
+  at: (b: number) => number;
+  /** Normalized area under that curve over [0, cap] — 0..1, higher better. */
+  auc: number;
+  /** The arm's CLEAN deliveries as {usd, share}, ascending by usd. */
+  costs: { usd: number; share: number }[];
+}
+
+/**
+ * Cost curve per arm — the SWE-Effi shape (arXiv 2509.09853, §3.2):
+ * "we plot the cumulative number of resolved tasks … against the consumption
+ * of a specific core metric … The resulting AUC is then normalized to a score
+ * between 0 and 1, providing a single, comparable measure of efficiency under
+ * a defined budget."
+ *
+ *     R(b) = share of this arm's settled deliveries that were CLEAN and cost ≤ b
+ *     AUC  = (1/cap) · ∫₀^cap R(b) db
+ *
+ * This is what a mean cannot say. Two arms with the same $/clean can have
+ * completely different shapes: one delivering steadily, another delivering
+ * nothing until a large budget. A delivery that was reworked never enters the
+ * numerator at any budget, so failures drag the curve down across the whole
+ * range rather than being averaged away.
+ *
+ * IMPLEMENTATION CHOICES THE PAPER LEAVES OPEN (it never writes the equation;
+ * its leaderboard code is unpublished). We integrate over LINEAR b, which is
+ * the only reading consistent with normalizing by the cap; SWE-Effi's own
+ * figures plot the x axis on a log scale. Their caps are benchmark-scale
+ * ($1.00/issue); ours are derived from this fleet's own distribution, since a
+ * delivery here costs orders of magnitude more.
+ */
+export function costCurve(
+  window: QualityWindow = "all",
+  tag: string | null = null,
+  dbPath?: string,
+  capUsd?: number,
+): { cap: number; arms: ArmCurve[] } {
+  return withStore((db) => {
+    const rates = allModelRates(db);
+    const epochs = rateEpochs(rates);
+    const all = unitModelShares(db, window);
+    const units = tag === null ? all : all.filter((u) => u.project.toLowerCase() === tag);
+    const { priced } = pricedSegments(db, units, window, tag, rates, epochs);
+
+    const cutoff = Date.now() - REWORK_WINDOW_DAYS * 86_400_000;
+    const acc = new Map<string, { n: number; costs: { usd: number; share: number }[] }>();
+
+    for (const p of priced) {
+      if (Date.parse(p.unit.at) >= cutoff) continue; // pending: not yet judgeable
+      const clean = p.unit.rework_ref === null;
+      const segTok = [...p.arms.values()].reduce((t, a) => t + a.tok, 0);
+      if (segTok <= 0) continue;
+      for (const [arm, a] of p.arms) {
+        const share = a.tok / segTok;
+        const row = acc.get(arm) ?? { n: 0, costs: [] };
+        row.n += share;
+        // The arm's own slice of this delivery — BOTH its cost and its
+        // weight. Counting the delivery whole while dividing by a
+        // share-weighted denominator drove R(b) over 100%.
+        if (clean) row.costs.push({ usd: a.usd, share });
+        acc.set(arm, row);
+      }
+    }
+
+    const every = [...acc.values()]
+      .flatMap((r) => r.costs.map((c) => c.usd))
+      .sort((a, b) => a - b);
+    // Default cap: the 95th percentile of observed per-delivery cost, so the
+    // curve covers the fleet without one runaway delivery flattening it.
+    const cap =
+      capUsd ?? (every.length > 0 ? Math.max(every[Math.floor(every.length * 0.95)], 1) : 1);
+
+    const arms: ArmCurve[] = [...acc.entries()]
+      .map(([arm, r]) => {
+        const costs = [...r.costs].sort((a, b) => a.usd - b.usd);
+        const at = (b: number): number =>
+          r.n > 0
+            ? costs.reduce((t, c) => t + (c.usd <= b ? c.share : 0), 0) / r.n
+            : 0;
+        // Piecewise-constant R(b): it steps at each delivery cost and holds
+        // until the next, so the integral is an exact sum of rectangles.
+        let area = 0;
+        let prev = 0;
+        let hits = 0;
+        for (const c of costs) {
+          if (c.usd > cap) break;
+          area += (hits / Math.max(r.n, 1e-9)) * (c.usd - prev);
+          hits += c.share;
+          prev = c.usd;
+        }
+        area += (hits / Math.max(r.n, 1e-9)) * Math.max(cap - prev, 0);
+        return { arm, n: round2(r.n), at, auc: Math.round((area / cap) * 1000) / 1000, costs };
+      })
+      .sort((a, b) => b.auc - a.auc);
+
+    return { cap: round2(cap), arms };
+  }, dbPath);
 }

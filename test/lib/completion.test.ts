@@ -4,6 +4,7 @@ import { tmpDir } from "../helpers/tmp";
 import {
   armPerformance,
   costOfOutput,
+  costCurve,
   paretoFrontier,
   REWORK_WINDOW_DAYS,
   type ArmRow,
@@ -332,5 +333,111 @@ describe("armPerformance", () => {
     // pricey-dirty is beaten by cheap-clean on both axes; the two extremes
     // survive because neither dominates the other.
     expect(paretoFrontier(rows).sort()).toEqual(["cheap-clean", "pricey-cleanest"]);
+  });
+});
+
+describe("pareto frontier (convex hull)", () => {
+  it("drops arms beaten by a MIXTURE of two others, not just by a single arm", () => {
+    // Kapoor A.1 / HAL Fig 2: the frontier is the convex hull, because you
+    // can interpolate between two arms by using A p of the time and B (1-p).
+    // `mid` is dominated by no single arm, but a 50/50 blend of cheap and
+    // dear reaches $30 at 70% clean — strictly better than mid's 60%.
+    const rows = [
+      { arm: "cheap", reliable: true, cost_per_clean: 10, clean_rate: 0.4 },
+      { arm: "mid", reliable: true, cost_per_clean: 30, clean_rate: 0.6 },
+      { arm: "dear", reliable: true, cost_per_clean: 50, clean_rate: 1.0 },
+    ] as ArmRow[];
+    expect(paretoFrontier(rows).sort()).toEqual(["cheap", "dear"]);
+  });
+
+  it("keeps an arm that no mixture beats", () => {
+    const rows = [
+      { arm: "cheap", reliable: true, cost_per_clean: 10, clean_rate: 0.4 },
+      { arm: "bulge", reliable: true, cost_per_clean: 30, clean_rate: 0.95 },
+      { arm: "dear", reliable: true, cost_per_clean: 50, clean_rate: 1.0 },
+    ] as ArmRow[];
+    expect(paretoFrontier(rows).sort()).toEqual(["bulge", "cheap", "dear"]);
+  });
+});
+
+describe("cost curve (SWE-Effi shape)", () => {
+  it("reports the DISTRIBUTION, not just the mean", () => {
+    // Three clean deliveries at $1, $2 and $9. The mean ($4) says nothing
+    // about the shape; the curve says two thirds of the value arrives by $2.
+    usage(1, daysAgo(40), "c1");
+    delivery("proj@a", daysAgo(39));
+    usage(2, daysAgo(38), "c2");
+    delivery("proj@b", daysAgo(37));
+    usage(9, daysAgo(36), "c3");
+    delivery("proj@c", daysAgo(35));
+
+    const cur = costCurve("all", null, store, 10);
+    const arm = cur.arms.find((a) => a.arm.startsWith("model-a"))!;
+    expect(arm.n).toBe(3);
+    // R(b) is the cumulative share of deliveries that were clean at ≤ $b.
+    expect(arm.at(0.5)).toBeCloseTo(0, 3);
+    expect(arm.at(1)).toBeCloseTo(1 / 3, 3);
+    expect(arm.at(2)).toBeCloseTo(2 / 3, 3);
+    expect(arm.at(9)).toBeCloseTo(1, 3);
+  });
+
+  it("a delivery that was reworked never enters the numerator at any budget", () => {
+    usage(1, daysAgo(40), "r1");
+    delivery("proj@ok", daysAgo(39));
+    usage(1, daysAgo(38), "r2");
+    delivery("proj@bad", daysAgo(37));
+    withStore((db) => setWorkUnitRework(db, "git", "proj@bad", "proj@fix"), store);
+
+    const arm = costCurve("all", null, store, 10).arms[0];
+    // Curve plateaus at the arm's clean rate — the failure drags the AUC
+    // down for the whole remaining budget range.
+    expect(arm.at(100)).toBeCloseTo(0.5, 3);
+  });
+
+  it("share-weights the numerator too — R(b) can never exceed 1", () => {
+    // Two models split one delivery. Counting the delivery whole for each
+    // while dividing by a share-weighted denominator sent R(b) to 651% on
+    // real data; every earlier fixture was single-model so none caught it.
+    withStore((db) => {
+      upsertModelRate(db, {
+        model: "model-b",
+        input_per_m: 1,
+        output_per_m: 1,
+        cache_read_per_m: 1,
+        cache_write_per_m: 1,
+      });
+      const n = insertUsageEvents(db, [
+        {
+          ts: daysAgo(40),
+          source: "claude",
+          agent: "claude-code",
+          model: "model-b",
+          input_tokens: 3_000_000,
+          dedup_key: "mb1",
+        },
+      ]);
+      if (n === 1) {
+        const id = (
+          db.prepare("SELECT id FROM usage_events WHERE dedup_key='mb1'").get() as { id: number }
+        ).id;
+        insertEventTags(db, id, ["proj"]);
+      }
+    }, store);
+    usage(1, daysAgo(41), "ma1");
+    delivery("proj@split", daysAgo(39));
+
+    for (const arm of costCurve("all", null, store, 100).arms) {
+      expect(arm.at(1e9)).toBeLessThanOrEqual(1.0000001);
+      expect(arm.auc).toBeLessThanOrEqual(1.0000001);
+    }
+  });
+
+  it("normalizes AUC to [0,1] against the cap", () => {
+    // One clean delivery at $0 would resolve immediately and score 1.0.
+    usage(0.000001, daysAgo(40), "z1");
+    delivery("proj@free", daysAgo(39));
+    const arm = costCurve("all", null, store, 10).arms[0];
+    expect(arm.auc).toBeGreaterThan(0.99);
+    expect(arm.auc).toBeLessThanOrEqual(1);
   });
 });
