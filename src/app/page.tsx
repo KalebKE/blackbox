@@ -227,7 +227,7 @@ export default async function EfficiencyPage({
             </span>
           </div>
           <div className="chart-label">
-            Share of deliveries arriving CLEAN at budget ≤ $b
+            If you cap spend per delivery at… → % that ships clean
           </div>
           <CostCurveHeatmap
             rows={curve.rows}
@@ -237,17 +237,9 @@ export default async function EfficiencyPage({
             hidden={curve.hidden}
           />
           <div className="caption">
-            Read a row left to right: it is this arm&apos;s cost curve. A row that
-            stops changing has flatlined — more budget buys nothing; a row still
-            climbing keeps converting budget into clean work. Two arms with the
-            same $/clean can differ completely here. AUC is the area under the
-            curve up to the ${curve.cap} cap (p95 of per-delivery cost — our
-            choice, documented in completion.ts; SWE-Effi leaves it open).
-            ◆ marks the convex-hull frontier: arms no mixture of others beats
-            on BOTH price and cleanliness.
-            <strong> Observational, not an experiment:</strong> you choose which arm
-            gets which task, so repo mix and calendar era move with the arm. Read
-            these as evidence to explain, not a ranking to act on.
+            Flat row = more budget buys nothing. Still-climbing row = keeps
+            converting money into clean work. ◆ = best value. Higher score is
+            better. Routing isn&apos;t random — evidence, not a verdict.
           </div>
         </div>
         <div className="chart-card" style={{ marginTop: 14 }}>

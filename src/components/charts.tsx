@@ -1376,7 +1376,7 @@ export function CostCurveHeatmap({
         </text>
       ))}
       <text x={w - tailW + 34} y={padT - 12} textAnchor="end" fontSize={12} fill="#5c5c64">
-        AUC
+        score
       </text>
       <text x={w - 4} y={padT - 12} textAnchor="end" fontSize={12} fill="#5c5c64">
         n
@@ -1433,11 +1433,8 @@ export function CostCurveHeatmap({
         );
       })}
       <text x={0} y={h - 6} fontSize={12} fill="#5c5c64">
-        covers {coverage.covered} of {coverage.settled} settled deliveries (rest predate token
-        telemetry or have no attributable usage)
-        {hidden > 0
-          ? ` · ${hidden} arm${hidden === 1 ? "" : "s"} below the sample floor not shown`
-          : ""}
+        covers {fmtCount(coverage.covered)} of {fmtCount(coverage.settled)} deliveries
+        {hidden > 0 ? ` · ${hidden} small arm${hidden === 1 ? "" : "s"} hidden` : ""}
       </text>
     </svg>
   );
