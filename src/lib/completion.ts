@@ -105,9 +105,15 @@ function pricedSegments(
   // both `skeleton-crew` and its repo tag — so joining it naively counts the
   // same dollar under every tag it wears. That is fine for the per-tag
   // comparison tables (documented, captioned "don't sum this column") and
-  // fatal here, where the total must reconcile with fleet spend. Preference
-  // goes to a tag that actually delivered, so spend lands in the segment of
-  // the repo it shipped to; everything else falls through to the tail.
+  // fatal here, where the total must reconcile with fleet spend.
+  //
+  // Preference order: a delivering repo tag, with `skeleton-crew` LAST among
+  // those. skeleton-crew is both a real repo and the pipeline mode marker
+  // (the same duality discipline.ts documents), so pipeline events carry
+  // [skeleton-crew, <repo>] — and a plain alphabetical tie-break let the
+  // marker steal every repo sorting after "s". Measured live: 55.8% of
+  // repo-tagged events carry the pair, and tracklite/tracqi-ios segments
+  // were attributing to skeleton-crew wholesale.
   const repoTags = new Set(units.map((u) => u.project.toLowerCase()));
   const cutoff = windowCutoffIso(window);
   const binds: unknown[] = [];
@@ -125,7 +131,9 @@ function pricedSegments(
       `SELECT e.id AS id,
               (SELECT t.tag FROM usage_event_tags t
                 WHERE t.event_id = e.id
-                ORDER BY (t.tag IN (${[...repoTags].map(() => "?").join(",") || "''"})) DESC, t.tag
+                ORDER BY (t.tag IN (${[...repoTags].map(() => "?").join(",") || "''"})) DESC,
+                         (t.tag != 'skeleton-crew') DESC,
+                         t.tag
                 LIMIT 1) AS tag,
               e.model AS model, e.ts AS ts, e.agent AS agent,
               COALESCE(e.input_tokens,0) i, COALESCE(e.output_tokens,0) o,
@@ -499,7 +507,7 @@ export function costCurve(
   tag: string | null = null,
   dbPath?: string,
   capUsd?: number,
-): { cap: number; arms: ArmCurve[] } {
+): { cap: number; arms: ArmCurve[]; coverage: { covered: number; settled: number } } {
   return withStore((db) => {
     const rates = allModelRates(db);
     const epochs = rateEpochs(rates);
@@ -510,11 +518,20 @@ export function costCurve(
     const cutoff = Date.now() - REWORK_WINDOW_DAYS * 86_400_000;
     const acc = new Map<string, { n: number; costs: { usd: number; share: number }[] }>();
 
+    // Coverage: settled deliveries the curve can speak for vs all settled.
+    // Counted from UNITS, not from priced segments — a repo with no events
+    // at all never enters the segment walk, and those are exactly the
+    // deliveries the coverage line exists to disclose (mostly the
+    // pre-billable era). Same pattern as the outcome anchors.
+    const settledAll = units.filter((u) => Date.parse(u.at) < cutoff).length;
+    let covered = 0;
+
     for (const p of priced) {
       if (Date.parse(p.unit.at) >= cutoff) continue; // pending: not yet judgeable
       const clean = p.unit.rework_ref === null;
       const segTok = [...p.arms.values()].reduce((t, a) => t + a.tok, 0);
       if (segTok <= 0) continue;
+      covered += 1;
       for (const [arm, a] of p.arms) {
         const share = a.tok / segTok;
         const row = acc.get(arm) ?? { n: 0, costs: [] };
@@ -536,6 +553,9 @@ export function costCurve(
       capUsd ?? (every.length > 0 ? Math.max(every[Math.floor(every.length * 0.95)], 1) : 1);
 
     const arms: ArmCurve[] = [...acc.entries()]
+      // Below one whole (share-weighted) delivery an "arm" is attribution
+      // dust: its rounded AUC can even exceed R(cap). Not a measurement.
+      .filter(([, r]) => r.n >= 1)
       .map(([arm, r]) => {
         const costs = [...r.costs].sort((a, b) => a.usd - b.usd);
         const at = (b: number): number =>
@@ -558,6 +578,6 @@ export function costCurve(
       })
       .sort((a, b) => b.auc - a.auc);
 
-    return { cap: round2(cap), arms };
+    return { cap: round2(cap), arms, coverage: { covered, settled: settledAll } };
   }, dbPath);
 }

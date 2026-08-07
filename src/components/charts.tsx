@@ -1305,51 +1305,47 @@ export function CreationShareChart({
  * model or the most cautious one, and neither is the question.
  */
 /**
- * Which arm earns its rate — a RANKED chart, not a scatter.
+ * Which arm earns its rate — the budget-slice heatmap.
  *
- * This was a two-axis scatter twice and was unreadable both times: ~20
- * categorical series either collide into a wall of labels or become
- * anonymous dots. The name has to sit on the left where it cannot overlap
- * anything, which is the same reason every other ranked view in this file
- * works.
- *
- * Ranking by cost-per-clean is honest here because that number already folds
- * both axes together — it is spend ÷ deliveries that survived, so an arm with
- * a poor clean rate is penalised by a smaller denominator without needing a
- * second dimension. The clean rate rides along as context, and frontier arms
- * (nothing is both cheaper AND cleaner) are marked.
+ * One row per arm, name on the left where nothing can collide with it (the
+ * lesson from three failed scatters). Each budget column answers one plain
+ * question: "if this arm's deliveries had to come in under $b, what share
+ * would have arrived clean?" — the cost CURVE R(b), sliced at fixed budgets.
+ * A row that stops changing has flatlined: more budget buys nothing. A row
+ * still climbing keeps converting budget into clean work. Two arms with the
+ * same $/clean can differ completely here — that is the point.
  */
-export function ArmRankChart({
+export function CostCurveHeatmap({
   rows,
+  budgets,
   frontier,
+  coverage,
+  hidden,
 }: {
   rows: {
     arm: string;
     n: number;
-    clean_rate: number | null;
-    cost_per_clean: number | null;
-    reliable: boolean;
+    auc: number;
+    costPerClean: number | null;
+    slices: number[]; // R(b) per budget, 0..1
   }[];
+  budgets: number[];
   frontier: string[];
+  coverage: { covered: number; settled: number };
+  hidden: number;
 }): JSX.Element {
-  const shown = rows
-    .filter(
-      (r): r is typeof r & { clean_rate: number; cost_per_clean: number } =>
-        r.reliable && r.clean_rate !== null && r.cost_per_clean !== null,
-    )
-    .sort((a, b) => a.cost_per_clean - b.cost_per_clean);
-
   const w = 1240;
   const labelW = 250;
-  const valW = 250;
-  const padT = 6;
-  const rowH = 34;
-  const x0 = labelW;
-  const x1 = w - valW;
-  const bw = x1 - x0;
-  const h = padT * 2 + Math.max(shown.length, 1) * rowH;
+  const dollarW = 84;
+  const tailW = 128; // AUC + n
+  const padT = 30;
+  const rowH = 40;
+  const gap = 6;
+  const gridW = w - labelW - dollarW - tailW;
+  const colW = gridW / Math.max(budgets.length, 1);
+  const h = padT + Math.max(rows.length, 1) * rowH + 26;
 
-  if (shown.length === 0) {
+  if (rows.length === 0) {
     return (
       <svg viewBox={`0 0 ${w} 60`} style={svgStyle}>
         <text x={0} y={30} fontSize={13} fill="#5c5c64">
@@ -1359,39 +1355,90 @@ export function ArmRankChart({
     );
   }
 
-  const mx = niceCeil(Math.max(...shown.map((r) => r.cost_per_clean)));
   const onFront = new Set(frontier);
+  const x0 = labelW + dollarW;
 
   return (
     <svg viewBox={`0 0 ${w} ${h}`} style={svgStyle}>
-      {shown.map((r, i) => {
-        const cy = padT + i * rowH + rowH / 2;
+      <text x={labelW + dollarW - 10} y={padT - 12} textAnchor="end" fontSize={12} fill="#5c5c64">
+        $/clean
+      </text>
+      {budgets.map((b, i) => (
+        <text
+          key={b}
+          x={x0 + i * colW + (colW - gap) / 2}
+          y={padT - 12}
+          textAnchor="middle"
+          fontSize={12}
+          fill="#5c5c64"
+        >
+          @${b}
+        </text>
+      ))}
+      <text x={w - tailW + 34} y={padT - 12} textAnchor="end" fontSize={12} fill="#5c5c64">
+        AUC
+      </text>
+      <text x={w - 4} y={padT - 12} textAnchor="end" fontSize={12} fill="#5c5c64">
+        n
+      </text>
+      {rows.map((r, ri) => {
+        const y = padT + ri * rowH;
         const front = onFront.has(r.arm);
-        const col = front ? "#34d399" : "#60a5fa";
         return (
           <g key={r.arm}>
-            <text x={0} y={cy + 4} fontSize={14} fill={front ? "#ededf0" : "#c9c9d0"}>
+            <text x={0} y={y + rowH / 2 + 4} fontSize={14} fill={front ? "#ededf0" : "#c9c9d0"}>
               {front ? "◆ " : ""}
               {r.arm.replace(/^claude-/, "")}
             </text>
-            <rect x={x0} y={cy - 8} width={bw} height={16} fill="#131317" />
-            <rect
-              x={x0}
-              y={cy - 8}
-              width={Math.max((bw * r.cost_per_clean) / mx, 2)}
-              height={16}
-              fill={col}
-              fillOpacity={front ? 0.95 : 0.6}
-            />
-            <text x={x1 + 10} y={cy + 4} fontSize={13} fill="#ededf0">
-              ${Math.round(r.cost_per_clean)}
-              <tspan fontSize={12} fill="#8a8a92">
-                {`  ${Math.round(r.clean_rate * 100)}% clean · n=${r.n.toFixed(0)}`}
-              </tspan>
+            <text
+              x={labelW + dollarW - 10}
+              y={y + rowH / 2 + 4}
+              textAnchor="end"
+              fontSize={13}
+              fill="#c9c9d0"
+            >
+              {r.costPerClean === null ? "—" : `$${Math.round(r.costPerClean)}`}
+            </text>
+            {r.slices.map((v, ci) => {
+              const st = successCellStyle(v, r.n);
+              const cx = x0 + ci * colW;
+              return (
+                <g key={ci}>
+                  <rect x={cx} y={y + 4} width={colW - gap} height={rowH - 8} rx={3} fill={st.bg} />
+                  <text
+                    x={cx + (colW - gap) / 2}
+                    y={y + rowH / 2 + 5}
+                    textAnchor="middle"
+                    fontSize={14}
+                    fill={st.fg}
+                  >
+                    {Math.round(v * 100)}%
+                  </text>
+                </g>
+              );
+            })}
+            <text
+              x={w - tailW + 34}
+              y={y + rowH / 2 + 4}
+              textAnchor="end"
+              fontSize={13}
+              fill={front ? "#ededf0" : "#8a8a92"}
+            >
+              {r.auc.toFixed(2)}
+            </text>
+            <text x={w - 4} y={y + rowH / 2 + 4} textAnchor="end" fontSize={12} fill="#5c5c64">
+              {r.n.toFixed(0)}
             </text>
           </g>
         );
       })}
+      <text x={0} y={h - 6} fontSize={12} fill="#5c5c64">
+        covers {coverage.covered} of {coverage.settled} settled deliveries (rest predate token
+        telemetry or have no attributable usage)
+        {hidden > 0
+          ? ` · ${hidden} arm${hidden === 1 ? "" : "s"} below the sample floor not shown`
+          : ""}
+      </text>
     </svg>
   );
 }

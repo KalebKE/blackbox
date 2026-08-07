@@ -13,7 +13,7 @@ import {
   RateHeatmap,
   ModeSplitChart,
   CreationShareChart,
-  ArmRankChart,
+  CostCurveHeatmap,
 } from "@/components/charts";
 import { startBackgroundScan } from "@/lib/ingest";
 import { MODE_SPLIT_TAGS, type MetricsWindow } from "@/lib/metrics";
@@ -83,6 +83,7 @@ export default async function EfficiencyPage({
     cache,
     output,
     arms,
+    curve,
     armsFrontier,
     coverageFrom,
     chips,
@@ -223,12 +224,24 @@ export default async function EfficiencyPage({
               dominated
             </span>
           </div>
-          <div className="chart-label">Cost per Clean Delivery — lower is better</div>
-          <ArmRankChart rows={arms} frontier={armsFrontier} />
+          <div className="chart-label">
+            Share of deliveries arriving CLEAN at budget ≤ $b
+          </div>
+          <CostCurveHeatmap
+            rows={curve.rows}
+            budgets={curve.budgets}
+            frontier={armsFrontier}
+            coverage={curve.coverage}
+            hidden={curve.hidden}
+          />
           <div className="caption">
-            Spend ÷ deliveries that survived the rework verifier, so an arm with
-            a poor clean rate is already penalised by a smaller denominator —
-            one number, both axes. ◆ marks the frontier: arms nothing else beats
+            Read a row left to right: it is this arm&apos;s cost curve. A row that
+            stops changing has flatlined — more budget buys nothing; a row still
+            climbing keeps converting budget into clean work. Two arms with the
+            same $/clean can differ completely here. AUC is the area under the
+            curve up to the ${curve.cap} cap (p95 of per-delivery cost — our
+            choice, documented in completion.ts; SWE-Effi leaves it open).
+            ◆ marks the convex-hull frontier: arms no mixture of others beats
             on BOTH price and cleanliness.
             <strong> Observational, not an experiment:</strong> you choose which arm
             gets which task, so repo mix and calendar era move with the arm. Read

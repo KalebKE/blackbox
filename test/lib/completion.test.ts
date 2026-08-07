@@ -231,6 +231,62 @@ describe("costOfOutput", () => {
     expect(costOfOutput(30, null, store).spend_usd).toBeCloseTo(2, 2);
   });
 
+  it("the pipeline marker never outranks the real repo tag (fleet-wide)", () => {
+    // skeleton-crew is BOTH a real repo and the pipeline mode marker, so
+    // crew events carry [skeleton-crew, <repo>]. Alphabetical tie-break let
+    // skeleton-crew steal every repo sorting after "s" — measured live as
+    // 55.8% of repo-tagged events, biasing per-delivery attribution. (The
+    // tag-SCOPED view masks this: scoping shrinks the preference set to one
+    // tag. The fleet view is where it shows.)
+    withStore((db) => {
+      const n = insertUsageEvents(db, [
+        {
+          ts: daysAgo(40),
+          source: "skeleton-crew",
+          agent: "claude-code",
+          model: "model-a",
+          input_tokens: 4_000_000,
+          dedup_key: "crew-ev",
+        },
+      ]);
+      if (n === 1) {
+        const id = (
+          db.prepare("SELECT id FROM usage_events WHERE dedup_key='crew-ev'").get() as {
+            id: number;
+          }
+        ).id;
+        // "tracklite" sorts AFTER "skeleton-crew" — the failing direction.
+        insertEventTags(db, id, ["skeleton-crew", "tracklite"]);
+      }
+      // tracklite's delivery is a FIX, skeleton-crew's a feat: if the $4
+      // attributes correctly it is waste; under the bug it hides in the
+      // feat segment and waste reads 0.
+      upsertWorkUnit(db, {
+        source: "git",
+        project: "tracklite",
+        ref: "tracklite@aa1",
+        points: 2,
+        points_method: "estimated",
+        delivered_at: daysAgo(39),
+        task_type: "fix",
+        tags: ["tracklite"],
+      });
+      upsertWorkUnit(db, {
+        source: "git",
+        project: "skeleton-crew",
+        ref: "skeleton-crew@bb2",
+        points: 2,
+        points_method: "estimated",
+        delivered_at: daysAgo(38),
+        task_type: "feat",
+        tags: ["skeleton-crew"],
+      });
+    }, store);
+
+    const c = costOfOutput("all", null, store);
+    expect(c.waste_usd).toBeCloseTo(4, 2);
+  });
+
   it("exports the verifier window it censors on", () => {
     expect(REWORK_WINDOW_DAYS).toBe(7);
   });
@@ -333,6 +389,26 @@ describe("armPerformance", () => {
     // pricey-dirty is beaten by cheap-clean on both axes; the two extremes
     // survive because neither dominates the other.
     expect(paretoFrontier(rows).sort()).toEqual(["cheap-clean", "pricey-cleanest"]);
+  });
+});
+
+describe("costCurve coverage + floor", () => {
+  it("reports how many settled deliveries the curve can speak for", () => {
+    usage(1, daysAgo(40), "cv1");
+    delivery("proj@covered", daysAgo(39));
+    // A settled delivery with NO attributable usage (different repo, no
+    // events) — the pre-telemetry era in miniature.
+    delivery("proj@bare", daysAgo(38), { project: "silent-repo", ref: "silent-repo@x", tags: ["silent-repo"] });
+
+    const { coverage } = costCurve("all", null, store, 10);
+    expect(coverage).toEqual({ covered: 1, settled: 2 });
+  });
+
+  it("drops share-dust arms below one whole delivery", () => {
+    usage(1, daysAgo(40), "fd1");
+    delivery("proj@one", daysAgo(39));
+    const { arms } = costCurve("all", null, store, 10);
+    for (const a of arms) expect(a.n).toBeGreaterThanOrEqual(1);
   });
 });
 

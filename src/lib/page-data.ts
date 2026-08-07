@@ -22,7 +22,7 @@ import {
   reasoningIntensity,
 } from "@/lib/discipline";
 import { deliveryHealth, reworkMatrices } from "@/lib/quality";
-import { armPerformance, costOfOutput, paretoFrontier } from "@/lib/completion";
+import { armPerformance, costCurve, costOfOutput, paretoFrontier } from "@/lib/completion";
 import { memoByStoreVersion } from "@/lib/memo";
 import { storePath, withStoreSnapshot } from "@/lib/store";
 
@@ -59,6 +59,10 @@ function assemble(window: MetricsWindow, tag: string | null) {
   // connection open/close cycles into one.
   return withStoreSnapshot(() => assembleInner(resolveWindow(window), tag));
 }
+
+// Fixed budget columns for the curve heatmap — round numbers a reader can
+// hold, clipped in assemble to at most 2x the window's p95 cap.
+const CURVE_BUDGETS = [5, 10, 25, 50, 100, 250];
 
 function assembleInner(window: MetricsWindow, tag: string | null) {
   const summary = fleetSummary(window, tag);
@@ -104,6 +108,29 @@ function assembleInner(window: MetricsWindow, tag: string | null) {
     // systems' numbers can be compared rather than one restating the other.
     output: costOfOutput(window, tag),
     arms,
+    // The cost CURVE sliced at fixed budgets — R(b) per arm plus AUC. The
+    // heatmap consumes slices, not the closure (functions don't survive the
+    // memo/serialization boundary).
+    curve: (() => {
+      const c = costCurve(window, tag);
+      const budgets = CURVE_BUDGETS.filter((b) => b <= c.cap * 2);
+      const perf = new Map(arms.map((a) => [a.arm, a]));
+      return {
+        budgets,
+        cap: c.cap,
+        coverage: c.coverage,
+        hidden: c.arms.filter((a) => !(perf.get(a.arm)?.reliable)).length,
+        rows: c.arms
+          .filter((a) => perf.get(a.arm)?.reliable)
+          .map((a) => ({
+            arm: a.arm,
+            n: a.n,
+            auc: a.auc,
+            costPerClean: perf.get(a.arm)?.cost_per_clean ?? null,
+            slices: budgets.map((b) => a.at(b)),
+          })),
+      };
+    })(),
     armsFrontier: paretoFrontier(arms),
     chips: coverage(),
     storeTotals: totals(),
