@@ -221,17 +221,52 @@ export default async function EfficiencyPage({
               <span className="legend-swatch" style={{ background: "#60a5fa" }} />
               dominated
             </span>
-            <span>
-              <span className="legend-swatch" style={{ background: "#3a3a44" }} />
-              n &lt; 5
-            </span>
           </div>
           <div className="chart-label">Clean Rate vs Cost per Clean Delivery</div>
           <ParetoChart rows={arms} frontier={armsFrontier} />
+        </div>
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th>Arm (model / effort)</th>
+              <th>Clean Rate</th>
+              <th>$ / Clean</th>
+              <th>Spend</th>
+              <th>Deliveries (weighted)</th>
+              <th>Frontier</th>
+            </tr>
+          </thead>
+          <tbody>
+            {arms.filter((a) => a.reliable).length === 0 && (
+              <tr className="muted-row">
+                <td colSpan={6}>no arm has enough settled deliveries yet</td>
+              </tr>
+            )}
+            {arms
+              .filter((a) => a.reliable)
+              .sort((a, b) => (a.cost_per_clean ?? Infinity) - (b.cost_per_clean ?? Infinity))
+              .map((a) => (
+                <tr key={a.arm}>
+                  <td>{a.arm}</td>
+                  <td>{a.clean_rate === null ? "—" : fmtPct(a.clean_rate)}</td>
+                  <td>{a.cost_per_clean === null ? "—" : fmtMoney(a.cost_per_clean)}</td>
+                  <td>{fmtMoney(a.usd)}</td>
+                  <td>{a.n.toFixed(0)}</td>
+                  <td className={armsFrontier.includes(a.arm) ? "cache-hit" : ""}>
+                    {armsFrontier.includes(a.arm) ? "on frontier" : ""}
+                  </td>
+                </tr>
+              ))}
+          </tbody>
+        </table>
+        <div className="chart-card">
           <div className="caption">
-            One point per (model, effort) arm; area is share-weighted delivery
-            count. An arm is only beaten when something else is BOTH cheaper and
-            cleaner — the green frontier is what survives that test.
+            One point per (model, effort) arm that has cleared the sample floor;
+            area is share-weighted delivery count, cost is on a LOG axis because
+            arms span two orders of magnitude. An arm is only beaten when
+            something else is BOTH cheaper and cleaner — the green frontier is
+            what survives that test. Only the frontier is labelled on the chart —
+            the table above carries every arm&apos;s numbers.
             <strong> Observational, not an experiment:</strong> you choose which arm
             gets which task, so repo mix and calendar era move with the arm. Read
             these as evidence to explain, not a ranking to act on.

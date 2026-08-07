@@ -1318,100 +1318,117 @@ export function ParetoChart({
   frontier: string[];
 }): JSX.Element {
   const w = 1240;
-  const h = 380;
+  const h = 300;
   const padL = 56;
-  const padR = 210;
-  const padT = 16;
-  const padB = 46;
+  const padR = 30;
+  const padT = 20;
+  const padB = 48;
   const pw = w - padL - padR;
   const ph = h - padT - padB;
 
-  const pts = rows.filter(
+  const shown = rows.filter(
     (r): r is typeof r & { clean_rate: number; cost_per_clean: number } =>
-      r.clean_rate !== null && r.cost_per_clean !== null,
+      r.reliable && r.clean_rate !== null && r.cost_per_clean !== null && r.cost_per_clean > 0,
   );
-  if (pts.length === 0) {
+  if (shown.length === 0) {
     return (
       <svg viewBox={`0 0 ${w} 60`} style={svgStyle}>
         <text x={0} y={30} fontSize={12} fill="#5c5c64">
-          no settled deliveries in window
+          no arm has enough settled deliveries yet
         </text>
       </svg>
     );
   }
 
-  const maxCost = niceCeil(Math.max(...pts.map((p) => p.cost_per_clean), 1));
-  const sx = (v: number) => padL + pw * Math.min(v / maxCost, 1);
-  const sy = (v: number) => padT + ph * (1 - v); // clean rate is already 0..1
-  const maxN = Math.max(...pts.map((p) => p.n), 1);
-  const rOf = (n: number) => 4 + 9 * Math.sqrt(Math.min(n, maxN) / maxN);
+  // LOG cost axis: arms span two orders of magnitude, and on a linear scale
+  // the whole fleet piles into the leftmost tenth while one pricey arm sets
+  // everyone's scale. On a log axis "twice the price" is the same distance
+  // wherever you are, which is the comparison being made.
+  const costs = shown.map((r) => r.cost_per_clean);
+  const lo = 10 ** Math.floor(Math.log10(Math.min(...costs)));
+  const hi = 10 ** Math.ceil(Math.log10(Math.max(...costs)));
+  const lx = (v: number) =>
+    padL + pw * ((Math.log10(Math.max(v, lo)) - Math.log10(lo)) / (Math.log10(hi) - Math.log10(lo)));
+  const sy = (v: number) => padT + ph * (1 - v);
+  const maxN = Math.max(...shown.map((p) => p.n), 1);
+  const rOf = (n: number) => 5 + 9 * Math.sqrt(Math.min(n, maxN) / maxN);
 
   const onFront = new Set(frontier);
-  const line = pts
+  const line = shown
     .filter((p) => onFront.has(p.arm))
     .sort((a, b) => a.cost_per_clean - b.cost_per_clean);
 
-  const grid = [];
-  for (let g = 0; g <= 4; g++) {
-    const y = padT + (ph * g) / 4;
-    grid.push(
-      <g key={`y${g}`}>
-        <line x1={padL} x2={w - padR} y1={y} y2={y} stroke="#17171b" strokeWidth={1} />
-        <text x={padL - 8} y={y + 4} textAnchor="end" fontSize={12} fill="#5c5c64">
-          {100 - g * 25}%
-        </text>
-      </g>,
-    );
-    const x = padL + (pw * g) / 4;
-    grid.push(
-      <text key={`x${g}`} x={x} y={h - padB + 18} textAnchor="middle" fontSize={12} fill="#5c5c64">
-        ${axisLabel((maxCost * g) / 4, maxCost / 4)}
-      </text>,
-    );
+  const ticks: number[] = [];
+  for (let d = lo; d <= hi; d *= 10) {
+    for (const m of [1, 2, 5]) {
+      const v = d * m;
+      if (v >= lo && v <= hi) ticks.push(v);
+    }
   }
 
+  // ONLY the frontier is labelled. Labelling all ~20 arms produced a wall of
+  // overlapping text and a spaghetti of leader lines that hid the very shape
+  // the chart exists to show. The table below carries every arm's numbers;
+  // the chart's job is the frontier.
   return (
     <svg viewBox={`0 0 ${w} ${h}`} style={svgStyle}>
-      {grid}
+      {[0, 0.25, 0.5, 0.75, 1].map((g) => (
+        <g key={g}>
+          <line x1={padL} x2={w - padR} y1={sy(g)} y2={sy(g)} stroke="#17171b" strokeWidth={1} />
+          <text x={padL - 8} y={sy(g) + 4} textAnchor="end" fontSize={12} fill="#5c5c64">
+            {Math.round(g * 100)}%
+          </text>
+        </g>
+      ))}
+      {ticks.map((v) => (
+        <g key={v}>
+          <line x1={lx(v)} x2={lx(v)} y1={padT} y2={padT + ph} stroke="#131317" strokeWidth={1} />
+          <text x={lx(v)} y={h - padB + 18} textAnchor="middle" fontSize={12} fill="#5c5c64">
+            ${Math.round(v)}
+          </text>
+        </g>
+      ))}
       {line.length > 1 && (
         <polyline
-          points={line.map((p) => `${sx(p.cost_per_clean)},${sy(p.clean_rate)}`).join(" ")}
+          points={line.map((p) => `${lx(p.cost_per_clean)},${sy(p.clean_rate)}`).join(" ")}
           fill="none"
           stroke="#34d399"
           strokeWidth={1.5}
           strokeDasharray="5 4"
-          opacity={0.8}
+          opacity={0.75}
         />
       )}
-      {pts.map((p) => {
+      {shown.map((p) => {
         const front = onFront.has(p.arm);
-        const cx = sx(p.cost_per_clean);
+        const cx = lx(p.cost_per_clean);
         const cy = sy(p.clean_rate);
+        const r = rOf(p.n);
+        const flip = cx > w - padR - 220;
         return (
           <g key={p.arm}>
             <circle
               cx={cx}
               cy={cy}
-              r={rOf(p.n)}
-              fill={front ? "#34d399" : p.reliable ? "#60a5fa" : "#3a3a44"}
-              fillOpacity={front ? 0.9 : p.reliable ? 0.55 : 0.4}
-              stroke={front ? "#34d399" : "none"}
-              strokeWidth={1.5}
+              r={r}
+              fill={front ? "#34d399" : "#60a5fa"}
+              fillOpacity={front ? 0.95 : 0.45}
             />
-            <text
-              x={cx + rOf(p.n) + 6}
-              y={cy + 4}
-              fontSize={12}
-              fill={front ? "#ededf0" : p.reliable ? "#8a8a92" : "#5c5c64"}
-            >
-              {p.arm.replace(/^claude-/, "")}
-              {!p.reliable && " (n<5)"}
-            </text>
+            {front && (
+              <text
+                x={flip ? cx - r - 8 : cx + r + 8}
+                y={cy + 4}
+                textAnchor={flip ? "end" : "start"}
+                fontSize={13}
+                fill="#ededf0"
+              >
+                {p.arm.replace(/^claude-/, "")}
+              </text>
+            )}
           </g>
         );
       })}
       <text x={padL} y={h - 8} fontSize={12} fill="#5c5c64">
-        $ per clean delivery, failures included →
+        $ per clean delivery, failures included (log scale) →
       </text>
     </svg>
   );
