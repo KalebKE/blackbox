@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import path from "node:path";
 import { tmpDir } from "../helpers/tmp";
-import { createFixtureDb, insertEvent } from "../helpers/fixture-db";
+import { createFixtureDb, insertEvent, insertExecution } from "../helpers/fixture-db";
 import {
   coverageMatrix,
   editsRows,
@@ -160,13 +160,12 @@ describe("editsRows", () => {
 describe("outcomeRows", () => {
   it("delegates to qualityByModel, reporting rework as a rate over gates run", () => {
     const eventsPath = createFixtureDb(tmp.dir);
-    insertEvent(eventsPath, {
-      event_type: "cost_synced",
-      node_id: "implementing",
-      payload: { model: "gpt-5.5" },
-    });
-    insertEvent(eventsPath, { event_type: "exit_contract_pass", node_id: "local_review" });
-    insertEvent(eventsPath, { event_type: "exit_contract_fail", node_id: "local_review" });
+    // Model and review come from node_executions (crew's durable projection);
+    // CI is still an event. The old cost_synced path crew deprecated covered
+    // ~3% of the fleet.
+    insertExecution(eventsPath, { node_id: "implementing", model: "gpt-5.5" });
+    insertExecution(eventsPath, { node_id: "local_review", exit_status: "pass" });
+    insertExecution(eventsPath, { node_id: "local_review", exit_status: "hold" });
     insertEvent(eventsPath, { event_type: "ci_passed" });
 
     const rows = outcomeRows(30, eventsPath);

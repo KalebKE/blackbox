@@ -77,6 +77,7 @@ export default async function EfficiencyPage({
     editsTrend,
     editsTrendRepo,
     outcomes,
+    outcomeCoverage,
     creation,
     modeSplit,
     cache,
@@ -613,6 +614,12 @@ export default async function EfficiencyPage({
               <span className="card-badge" style={{ color: "#8a8a92" }}>
                 crew
               </span>
+            </div>
+            <div className="chart-sub">
+              {outcomeCoverage.total > 0
+                ? `${outcomeCoverage.attributed} of ${outcomeCoverage.total} work items attributable to a model`
+                : "no crew work items in window"}
+              {" · "}rework = failed gates ÷ gates run
             </div>
             <OutcomeChart
               rows={outcomes.map((o) => ({

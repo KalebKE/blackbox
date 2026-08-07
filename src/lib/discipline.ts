@@ -1,5 +1,5 @@
 import { withStore } from "./store";
-import { qualityByModel } from "./crew-queries";
+import { implCoverage, qualityByModel } from "./crew-queries";
 
 /**
  * Per-model discipline telemetry: does a model actually think and research
@@ -327,6 +327,19 @@ export interface OutcomeRow {
  * two percentages made the highest-volume model look like the worst one at
  * identical quality.
  */
+/**
+ * How much of the crew window the outcome anchors actually speak for.
+ * `node_executions.model` is unpopulated for a large minority of rows, so the
+ * panel states its coverage rather than letting a shrinking denominator read
+ * as a complete picture.
+ */
+export function outcomeCoverage(
+  windowDays = 14,
+  eventsDbPath?: string,
+): { attributed: number; total: number } {
+  return implCoverage(windowDays, eventsDbPath);
+}
+
 export function outcomeRows(windowDays = 14, eventsDbPath?: string): OutcomeRow[] {
   return qualityByModel(windowDays, eventsDbPath).map((q) => {
     const gates = q.review_pass + q.review_fail + q.ci_pass + q.ci_fail;

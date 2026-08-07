@@ -17,6 +17,7 @@ import {
   editsRows,
   editsTrendByModel,
   editsTrendByRepo,
+  outcomeCoverage,
   outcomeRows,
   reasoningIntensity,
 } from "@/lib/discipline";
@@ -124,6 +125,8 @@ export function pageData(
   tag: string | null,
 ): ReturnType<typeof assemble> & {
   outcomes: ReturnType<typeof outcomeRows>;
+  /** How many crew work items the outcome anchors could attribute. */
+  outcomeCoverage: ReturnType<typeof outcomeCoverage>;
   /** The day "all time" was clamped to, for the UI to state plainly. */
   coverageFrom: string | null;
 } {
@@ -133,6 +136,7 @@ export function pageData(
   return {
     ...cached(storePath(), window, tag),
     outcomes: outcomeRows(windowDays),
+    outcomeCoverage: outcomeCoverage(windowDays),
     coverageFrom: era,
   };
 }
