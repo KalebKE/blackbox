@@ -266,15 +266,9 @@ export default async function EfficiencyPage({
           </div>
           <PriceFirstPassChart points={priceFirstPass} />
           <div className="caption">
-            The axes come from different verifiers on purpose: cost per surviving
-            commit (git + telemetry, list-priced) against CI first-pass rate
-            (crew gates) — one model per point, both sample sizes printed.
-            Cheap arms win the left edge partly by iterating through CI: an
-            OpenAI CI n many times larger than its review n is the bounce loop
-            made visible, and each bounce is a cheap surviving commit. The
-            dashed whiskers are the chart declining to state effective cost:
-            BOTH families are subscription-billed, so every list-$ position is
-            an upper bound until fees land in config.
+            Up-and-left is the winner&apos;s corner. Dot size = evidence (CI runs
+            behind the point). Prices are list — you pay subscriptions, so read
+            $ as &ldquo;at most.&rdquo;
           </div>
         </div>
       </section>

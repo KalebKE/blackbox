@@ -1448,16 +1448,9 @@ export function CostCurveHeatmap({
 // -------------------------------------------------------------------
 
 /**
- * One point per model: x = $ per surviving commit (log, list-priced),
- * y = CI first-pass rate from the crew gates. Different sources per axis,
- * each labeled with its own n — the axes disagreeing is the finding.
- *
- * Subscription-billed models get a dashed whisker running LEFT from the
- * point: the cost axis is a list price, and the true (effective) position
- * lies somewhere along that line. The whisker is the chart refusing to
- * commit to a number it does not have — when subscription fees land in
- * config, it collapses to a point and the chart resolves itself. Both major
- * families are flat-fee (measured in crew's ledger), so both wear it.
+ * Two ways to win — the simple read: UP passes CI on the first try, LEFT is
+ * cheaper per shipped commit. Name and position only; everything else lives
+ * in one caption line. Dot area carries sample size without saying so.
  */
 export function PriceFirstPassChart({
   points,
@@ -1476,8 +1469,8 @@ export function PriceFirstPassChart({
   const h = 400;
   const padL = 56;
   const padR = 30;
-  const padT = 24;
-  const padB = 64;
+  const padT = 34;
+  const padB = 46;
   const pw = w - padL - padR;
   const ph = h - padT - padB;
 
@@ -1505,14 +1498,15 @@ export function PriceFirstPassChart({
 
   const ticks: number[] = [];
   for (let d = lo; d <= hi; d *= 10) {
-    for (const m of [1, 2, 5]) if (d * m >= lo && d * m <= hi) ticks.push(d * m);
+    for (const m of [1, 5]) if (d * m >= lo && d * m <= hi) ticks.push(d * m);
   }
 
-  // Push labels apart vertically; at <=10 points this always resolves.
-  const GAP = 30;
-  const placed = [...points]
-    .map((p) => ({ p, y: sy(p.ciRate) }))
-    .sort((a, b) => a.y - b.y);
+  const maxCiN = Math.max(...points.map((p) => p.ciN), 1);
+  const rOf = (n: number) => 5 + 8 * Math.sqrt(Math.min(n, maxCiN) / maxCiN);
+
+  // Push labels apart vertically; at ≤10 points this always resolves.
+  const GAP = 22;
+  const placed = [...points].map((p) => ({ p, y: sy(p.ciRate) })).sort((a, b) => a.y - b.y);
   for (let k = 1; k < placed.length; k++) {
     if (placed[k].y - placed[k - 1].y < GAP) placed[k].y = placed[k - 1].y + GAP;
   }
@@ -1530,53 +1524,59 @@ export function PriceFirstPassChart({
         </g>
       ))}
       {ticks.map((v) => (
-        <g key={v}>
-          <line x1={lx(v)} x2={lx(v)} y1={padT} y2={padT + ph} stroke="#131317" strokeWidth={1} />
-          <text x={lx(v)} y={h - padB + 18} textAnchor="middle" fontSize={12} fill="#5c5c64">
-            ${Math.round(v)}
-          </text>
-        </g>
+        <text
+          key={v}
+          x={lx(v)}
+          y={h - padB + 18}
+          textAnchor="middle"
+          fontSize={12}
+          fill="#5c5c64"
+        >
+          ${Math.round(v)}
+        </text>
       ))}
+      {/* The whole read, in two arrows. */}
+      <text x={padL + 6} y={padT - 14} fontSize={13} fill="#8a8a92">
+        ↑ passes CI on the first try
+      </text>
+      <text x={padL + 6} y={h - padB + 36} fontSize={13} fill="#8a8a92">
+        ← cheaper per shipped commit
+      </text>
+      <text x={w - padR} y={h - padB + 36} textAnchor="end" fontSize={13} fill="#8a8a92">
+        pricier →
+      </text>
       {placed.map(({ p, y }) => {
         const col = FAMILY_COLOR[p.family] ?? FAMILY_COLOR.other;
         const cx = lx(p.costPerClean);
         const cy = sy(p.ciRate);
-        const flip = cx > w - padR - 300;
-        const labX = flip ? cx - 12 : cx + 12;
+        const r = rOf(p.ciN);
+        const flip = cx > w - padR - 160;
+        const labX = flip ? cx - r - 8 : cx + r + 8;
         return (
           <g key={p.model}>
-            {p.listPriced && (
+            <circle cx={cx} cy={cy} r={r} fill={col} fillOpacity={0.9} />
+            {Math.abs(y - cy) > 4 && (
               <line
-                x1={padL}
-                x2={cx - 7}
-                y1={cy}
-                y2={cy}
-                stroke={col}
-                strokeWidth={1.5}
-                strokeDasharray="2 5"
-                opacity={0.5}
+                x1={cx}
+                y1={cy + (y > cy ? r : -r)}
+                x2={flip ? labX - 2 : labX + 2}
+                y2={y - 4}
+                stroke="#2a2a32"
+                strokeWidth={1}
               />
             )}
-            <circle cx={cx} cy={cy} r={6} fill={col} fillOpacity={0.9} />
-            {Math.abs(y - cy) > 2 && (
-              <line x1={cx} y1={cy} x2={flip ? labX - 2 : labX + 2} y2={y - 4} stroke="#2a2a32" strokeWidth={1} />
-            )}
-            <text x={labX} y={y} textAnchor={flip ? "end" : "start"} fontSize={13} fill="#ededf0">
-              {p.model.replace(/^claude-/, "")}
-            </text>
-            <text x={labX} y={y + 13} textAnchor={flip ? "end" : "start"} fontSize={11} fill="#8a8a92">
-              ${Math.round(p.costPerClean)} list · CI n={fmtCount(p.ciN)} · deliveries n={p.n.toFixed(0)}
+            <text
+              x={labX}
+              y={y}
+              textAnchor={flip ? "end" : "start"}
+              fontSize={14}
+              fill="#ededf0"
+            >
+              {p.model.replace(/^claude-/, "").replace(/-\d{8}$/, "")}
             </text>
           </g>
         );
       })}
-      <text x={padL} y={h - 28} fontSize={12} fill="#5c5c64">
-        $ per surviving commit at LIST price, failures included (log) →
-      </text>
-      <text x={padL} y={h - 10} fontSize={12} fill="#5c5c64">
-        ╌╌ true cost lies somewhere along this line: subscription-billed (both major
-        families are — measured in the crew ledger), so list $ is not cash
-      </text>
     </svg>
   );
 }
