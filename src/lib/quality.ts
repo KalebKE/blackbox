@@ -210,13 +210,6 @@ function langOf(diffJson: string | null): string {
   return best;
 }
 
-export const SIZE_BUCKETS = [
-  { key: "XS", sub: "1 SP" },
-  { key: "S", sub: "2 SP" },
-  { key: "M", sub: "3–4 SP" },
-  { key: "L/XL", sub: "5+ SP" },
-] as const;
-
 export const DISPERSION_BUCKETS = [
   { key: "Focused", sub: "1 dir" },
   { key: "Local", sub: "2–3 dirs" },
@@ -278,8 +271,8 @@ export interface RateMatrix {
 export const MIN_RELIABLE_N = 5;
 
 /**
- * Rework-free rate per model × bucket. `bySize` buckets by SP (volume),
- * `byType` by conventional-commit task type, `byDispersion` by distinct
+ * Rework-free rate per model × bucket. `byType` buckets by
+ * conventional-commit task type, `byDispersion` by distinct
  * directories touched (structural complexity — the sharpest predictor of
  * rework on real data). Rows sorted by total n desc.
  */
@@ -287,7 +280,6 @@ export function reworkMatrices(
   window: QualityWindow = "all",
   dbPath?: string,
 ): {
-  bySize: RateMatrix;
   byType: RateMatrix;
   byDispersion: RateMatrix;
   byLanguage: RateMatrix;
@@ -341,94 +333,14 @@ export function reworkMatrices(
       return { cols: [...cols], rows };
     };
 
+    // No bySize: it bucketed by story points — diff-size, the estimator's
+    // own output — so the matrix ranked models by the metric under test.
     return {
-      bySize: build(SIZE_BUCKETS, (u) => sizeBucket(u.points)),
       byType: build(TYPE_BUCKETS, (u) => typeBucket(u.task_type)),
       byDispersion: build(DISPERSION_BUCKETS, (u) => dispersionBucket(u.dirs)),
       byLanguage: build(LANG_BUCKETS, (u) =>
         LANG_BUCKETS.some((b) => b.key === u.lang) ? u.lang : "other",
       ),
-    };
-  }, dbPath);
-}
-
-export interface DeliveryHealth {
-  deliveries: number;
-  deliveries_per_day: number;
-  /** DORA-style change failure rate: reworked ÷ deliveries. Stricter than
-   * DORA's production-incident definition (any same-file fix ≤7d) — track
-   * the trend, don't benchmark the absolute. */
-  change_failure_rate: number;
-  /** Median hours from a delivery to the fix that reworked it (MTTR-ish). */
-  median_time_to_fix_hours: number | null;
-  /** Cost-of-poor-quality: fix/revert deliveries' share of SP. */
-  waste_sp_share: number;
-  /** ...and their share of segment tokens (spend proxy). */
-  waste_token_share: number;
-  cost_per_delivery: number | null;
-}
-
-/**
- * DORA-style delivery health over git deliveries (window-scoped).
- *
- * `tag` must match the scope of `fleetCostUsd`: the caller passes a
- * tag-scoped fleet spend, so the delivery count has to be scoped the same way
- * or `cost_per_delivery` divides one repo's dollars by every repo's
- * deliveries. `fleetCostUsd` is REAL spend (local models excluded), while the
- * denominator counts deliveries regardless of which model produced them — the
- * card says so.
- */
-export function deliveryHealth(
-  window: QualityWindow = "all",
-  fleetCostUsd: number | null = null,
-  dbPath?: string,
-  tag: string | null = null,
-): DeliveryHealth {
-  return withStore((db) => {
-    const all = unitModelShares(db, window);
-    const units = tag === null ? all : all.filter((u) => u.project.toLowerCase() === tag);
-    const deliveries = units.length;
-
-    const reworked = units.filter((u) => u.rework_ref !== null);
-    const waste = units.filter((u) => u.task_type === "fix" || u.task_type === "revert");
-
-    const totalSp = units.reduce((s, u) => s + u.points, 0);
-    const wasteSp = waste.reduce((s, u) => s + u.points, 0);
-    const totalTok = units.reduce((s, u) => s + u.segTokens, 0);
-    const wasteTok = waste.reduce((s, u) => s + u.segTokens, 0);
-
-    // Median delivery → fix interval.
-    const fixAt = new Map(units.map((u) => [u.ref, u.at]));
-    const hours = reworked
-      .map((u) => {
-        const fix = u.rework_ref === null ? undefined : fixAt.get(u.rework_ref);
-        if (fix === undefined) return null;
-        const h = (Date.parse(fix) - Date.parse(u.at)) / 3_600_000;
-        return Number.isFinite(h) && h >= 0 ? h : null;
-      })
-      .filter((h): h is number => h !== null)
-      .sort((a, b) => a - b);
-
-    // Days actually COVERED, capped by the window: a 30-day view of a store
-    // holding two days of deliveries must not divide by 30 (fleetSummary's
-    // effectiveDays makes the same correction — the two cards sit together).
-    const spanned = Math.max(
-      (Date.parse(units[units.length - 1]?.at ?? "") - Date.parse(units[0]?.at ?? "")) /
-        86_400_000,
-      1,
-    );
-    const days = window === "all" ? spanned : Math.min(window, spanned);
-
-    return {
-      deliveries,
-      deliveries_per_day: deliveries / Math.max(days, 1),
-      change_failure_rate: deliveries > 0 ? reworked.length / deliveries : 0,
-      median_time_to_fix_hours:
-        hours.length > 0 ? hours[Math.floor(hours.length / 2)] : null,
-      waste_sp_share: totalSp > 0 ? wasteSp / totalSp : 0,
-      waste_token_share: totalTok > 0 ? wasteTok / totalTok : 0,
-      cost_per_delivery:
-        fleetCostUsd !== null && deliveries > 0 ? fleetCostUsd / deliveries : null,
     };
   }, dbPath);
 }

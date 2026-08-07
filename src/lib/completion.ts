@@ -66,6 +66,12 @@ export interface CostOfOutput {
   shipped_usd: number;
   /** (original + fix-chain cost) ÷ original, over reworked deliveries. */
   rework_multiplier: number | null;
+  /** TRUE median hours from a delivery to the fix that reworked it —
+   *  average of the middle pair on even n (the old card reported the upper
+   *  middle), settled pairs only. */
+  median_fix_hours: number | null;
+  /** Deliveries ÷ days actually covered by deliveries in the window. */
+  deliveries_per_day: number | null;
 }
 
 const round2 = (n: number): number => Math.round(n * 100) / 100;
@@ -280,6 +286,39 @@ export function costOfOutput(
       chainUsd += p.usd + (byRef.get(p.unit.rework_ref)?.usd ?? 0);
     }
 
+    // Median delivery→fix interval, true median. The fix unit must itself be
+    // in the window's units (byRef), which right-censors long fixes near the
+    // edge — stated rather than papered over.
+    const hours = priced
+      .filter((p) => p.unit.rework_ref !== null && Date.parse(p.unit.at) < cutoff)
+      .map((p) => {
+        const fix = units.find((u) => u.ref === p.unit.rework_ref);
+        if (!fix) return null;
+        const h = (Date.parse(fix.at) - Date.parse(p.unit.at)) / 3_600_000;
+        return Number.isFinite(h) && h >= 0 ? h : null;
+      })
+      .filter((h): h is number => h !== null)
+      .sort((a, b) => a - b);
+    const medianFix =
+      hours.length === 0
+        ? null
+        : hours.length % 2 === 1
+          ? hours[(hours.length - 1) / 2]
+          : (hours[hours.length / 2 - 1] + hours[hours.length / 2]) / 2;
+
+    // Days COVERED by deliveries, not the nominal window (same correction
+    // effectiveDays applies to spend/day).
+    const days = [...new Set(priced.map((p) => p.unit.at.slice(0, 10)))];
+    const spanDays =
+      days.length > 0
+        ? Math.max(
+            Math.round(
+              (Date.parse(days.sort()[days.length - 1]) - Date.parse(days[0])) / 86_400_000,
+            ) + 1,
+            1,
+          )
+        : 0;
+
     const settled = clean + reworked;
     return {
       spend_usd: round2(totalUsd),
@@ -294,6 +333,8 @@ export function costOfOutput(
       open_tail_usd: round2(tailUsd),
       shipped_usd: round2(totalUsd - wasteUsd - tailUsd),
       rework_multiplier: origUsd > 0 ? Math.round((chainUsd / origUsd) * 100) / 100 : null,
+      median_fix_hours: medianFix === null ? null : Math.round(medianFix * 10) / 10,
+      deliveries_per_day: spanDays > 0 ? Math.round((priced.length / spanDays) * 10) / 10 : null,
     };
   }, dbPath);
 }
@@ -651,4 +692,88 @@ export function priceVsFirstPass(
     });
   }
   return out.sort((a, b) => a.costPerClean - b.costPerClean);
+}
+
+export interface CostTrendWeek {
+  week: string;
+  /** Window spend that week ÷ clean deliveries that week; null when the
+   *  week has no settled clean deliveries (pending weeks refuse a rate). */
+  costPerClean: number | null;
+  clean: number;
+  reworked: number;
+  pending: number;
+  usd: number;
+}
+
+/**
+ * The headline over time: weekly $ per clean delivery, same rules as
+ * costOfOutput (failure-inclusive within the week, pending excluded from the
+ * denominator and shown as pending). Weeks with no settled clean work carry
+ * null — the chart breaks rather than interpolating, the same honesty rule
+ * as every other trend here.
+ */
+export function costTrend(
+  window: QualityWindow = "all",
+  tag: string | null = null,
+  dbPath?: string,
+): CostTrendWeek[] {
+  return withStore((db) => {
+    const rates = allModelRates(db);
+    const epochs = rateEpochs(rates);
+    const all = unitModelShares(db, window);
+    const units = tag === null ? all : all.filter((u) => u.project.toLowerCase() === tag);
+    const { priced } = pricedSegments(db, units, window, tag, rates, epochs);
+    const cutoff = Date.now() - REWORK_WINDOW_DAYS * 86_400_000;
+
+    const weeks = new Map<string, { usd: number; clean: number; reworked: number; pending: number }>();
+    for (const p of priced) {
+      const wk = weekStartOf(p.unit.at);
+      if (wk === null) continue;
+      const acc = weeks.get(wk) ?? { usd: 0, clean: 0, reworked: 0, pending: 0 };
+      acc.usd += p.usd;
+      if (Date.parse(p.unit.at) >= cutoff) acc.pending += 1;
+      else if (p.unit.rework_ref !== null) acc.reworked += 1;
+      else acc.clean += 1;
+      weeks.set(wk, acc);
+    }
+
+    return [...weeks.entries()]
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([week, w]) => ({
+        week,
+        costPerClean: w.clean > 0 ? round2(w.usd / w.clean) : null,
+        clean: w.clean,
+        reworked: w.reworked,
+        pending: w.pending,
+        usd: round2(w.usd),
+      }));
+  }, dbPath);
+}
+
+/** Monday of the ISO week containing an ISO timestamp (local day). */
+function weekStartOf(ts: string): string | null {
+  const t = Date.parse(ts);
+  if (Number.isNaN(t)) return null;
+  const d = new Date(t);
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+/**
+ * Favicon burn state, on the OUTPUT basis: the last two settled weeks'
+ * $ per clean delivery. The old basis was tokens/SP — a size unit. Direction
+ * only; a single week's wobble should not repaint the tab.
+ */
+export function outputBurnState(dbPath?: string): "improving" | "elevated" | "nominal" | "no_data" {
+  const settled = costTrend(90, null, dbPath).filter((w) => w.costPerClean !== null);
+  if (settled.length < 2) return "no_data";
+  const cur = settled[settled.length - 1].costPerClean as number;
+  const prev = settled[settled.length - 2].costPerClean as number;
+  if (prev <= 0) return "no_data";
+  const ratio = cur / prev;
+  if (ratio > 1.25) return "elevated";
+  if (ratio < 0.8) return "improving";
+  return "nominal";
 }

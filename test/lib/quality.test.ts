@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import path from "node:path";
 import { tmpDir } from "../helpers/tmp";
-import { deliveryHealth, reworkMatrices } from "@/lib/quality";
+import { reworkMatrices } from "@/lib/quality";
 import { parseVerdict, runJudge, calibrate } from "@/lib/judge";
 import {
   insertEventTags,
@@ -70,12 +70,7 @@ describe("reworkMatrices", () => {
     });
     withStore((db) => setWorkUnitRework(db, "git", "proj@bbb", "proj@fix1"), store);
 
-    const { bySize, byType } = reworkMatrices("all", store);
-
-    const row = bySize.rows.find((r) => r.model === "model-a");
-    expect(row).toBeDefined();
-    expect(row!.cells.S).toMatchObject({ n: 2 });
-    expect(row!.cells.S.rate).toBeCloseTo(0.5, 3); // one clean, one reworked
+    const { byType } = reworkMatrices("all", store);
 
     const typeRow = byType.rows.find((r) => r.model === "model-a");
     expect(typeRow!.cells.feat).toMatchObject({ n: 2 });
@@ -161,47 +156,8 @@ describe("reworkMatrices", () => {
 
   it("units without segment usage attribute to no model", () => {
     seedUnit("proj@ccc");
-    const { bySize } = reworkMatrices("all", store);
-    expect(bySize.rows).toEqual([]);
-  });
-});
-
-describe("deliveryHealth", () => {
-  it("computes CFR, time-to-fix, waste shares, and $/delivery", () => {
-    seedUsage("model-a", 4_000_000, "2026-07-10T10:00:00Z", "e1");
-    seedUnit("proj@feat1", { task_type: "feat", points: 3 });
-    seedUsage("model-a", 1_000_000, "2026-07-11T10:00:00Z", "e2");
-    seedUnit("proj@fix1", {
-      task_type: "fix",
-      points: 1,
-      delivered_at: "2026-07-11T12:00:00Z",
-    });
-    withStore((db) => setWorkUnitRework(db, "git", "proj@feat1", "proj@fix1"), store);
-
-    const h = deliveryHealth("all", 100, store);
-    expect(h.deliveries).toBe(2);
-    expect(h.change_failure_rate).toBeCloseTo(0.5, 3);
-    // feat delivered 07-10T12:00, fix 07-11T12:00 → 24h
-    expect(h.median_time_to_fix_hours).toBeCloseTo(24, 1);
-    expect(h.waste_sp_share).toBeCloseTo(1 / 4, 3);
-    // fix segment carries 1M of 5M tokens
-    expect(h.waste_token_share).toBeCloseTo(0.2, 3);
-    expect(h.cost_per_delivery).toBe(50);
-  });
-
-  it("empty window is all zeros, not NaN", () => {
-    const h = deliveryHealth(30, null, store);
-    expect(h.deliveries).toBe(0);
-    expect(h.change_failure_rate).toBe(0);
-    expect(h.median_time_to_fix_hours).toBeNull();
-    expect(h.cost_per_delivery).toBeNull();
-  });
-
-  it("deliveries/day divides by days COVERED, not the nominal window", () => {
-    seedUsage("model-a", 1_000_000, isoDaysAgo(1), "dd1");
-    seedUnit("proj@d1", { delivered_at: isoDaysAgo(1) });
-    // One day of history asked for over 30 → must not report 1/30 per day.
-    expect(deliveryHealth(30, null, store).deliveries_per_day).toBeCloseTo(1, 3);
+    const { byType } = reworkMatrices("all", store);
+    expect(byType.rows).toEqual([]);
   });
 });
 
@@ -214,20 +170,17 @@ describe("segment attribution windowing", () => {
     seedUsage("model-a", 1_000_000, isoDaysAgo(2), "new-ev");
     seedUnit("proj@new", { delivered_at: isoDaysAgo(1) });
 
-    const h = deliveryHealth(30, null, store);
-    expect(h.deliveries).toBe(1);
-
-    const { bySize } = reworkMatrices(30, store);
+    const { byType } = reworkMatrices(30, store);
     // The recent delivery belongs to model-a, not to the retired model whose
     // tokens were spent years ago against a delivery outside the window.
-    expect(bySize.rows.map((r) => r.model)).toEqual(["model-a"]);
+    expect(byType.rows.map((r) => r.model)).toEqual(["model-a"]);
   });
 
   it("a repo's FIRST-ever delivery still claims all usage before it", () => {
     seedUsage("model-a", 1_000_000, "2026-07-09T10:00:00Z", "f1");
     seedUnit("proj@first", { delivered_at: "2026-07-10T12:00:00Z" });
-    const { bySize } = reworkMatrices("all", store);
-    expect(bySize.rows.map((r) => r.model)).toEqual(["model-a"]);
+    const { byType } = reworkMatrices("all", store);
+    expect(byType.rows.map((r) => r.model)).toEqual(["model-a"]);
   });
 });
 

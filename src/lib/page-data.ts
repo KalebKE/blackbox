@@ -19,14 +19,14 @@ import {
   editsTrendByRepo,
   outcomeCoverage,
   outcomeRows,
-  reasoningIntensity,
 } from "@/lib/discipline";
-import { deliveryHealth, reworkMatrices } from "@/lib/quality";
+import { reworkMatrices } from "@/lib/quality";
 import { qualityByModel } from "@/lib/crew-queries";
 import {
   armPerformance,
   costCurve,
   costOfOutput,
+  costTrend,
   paretoFrontier,
   priceVsFirstPass,
 } from "@/lib/completion";
@@ -86,8 +86,6 @@ function assembleInner(window: MetricsWindow, tag: string | null) {
     models: byModel(window),
     allTags: distinctTags(),
     rework: reworkMatrices(window),
-    health: deliveryHealth(window, summary.cost_usd),
-    intensity: reasoningIntensity(window),
     edits: editsRows(window),
     // Two cuts of the same metric, and the order matters. BY MODEL is the
     // readable one: model is a first-order driver here and the roster churned
@@ -114,6 +112,7 @@ function assembleInner(window: MetricsWindow, tag: string | null) {
     // skeleton-crew by construction (git history + our own usage), so the two
     // systems' numbers can be compared rather than one restating the other.
     output: costOfOutput(window, tag),
+    costTrendWeeks: costTrend(window, tag),
     arms,
     // The cost CURVE sliced at fixed budgets — R(b) per arm plus AUC. The
     // heatmap consumes slices, not the closure (functions don't survive the

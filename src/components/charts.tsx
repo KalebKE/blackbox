@@ -38,110 +38,6 @@ export function axisLabel(v: number, step: number): string {
   return v.toFixed(dp);
 }
 
-export function HeroChart({ rows }: { rows: DailyRow[] }): JSX.Element {
-  const w = 1240;
-  const h = 300;
-  const padL = 60;
-  const padR = 60;
-  const padT = 20;
-  const padB = 34;
-  const pw = w - padL - padR;
-  const ph = h - padT - padB;
-
-  const tokVals = rows.map((r) => (r.tokens_per_sp == null ? null : r.tokens_per_sp / 1e6));
-  const dolVals = rows.map((r) => r.cost_per_sp);
-  const tokPresent = tokVals.filter((v): v is number => v != null);
-  const dolPresent = dolVals.filter((v): v is number => v != null);
-  const n = rows.length;
-
-  // Guard BOTH series: an empty dollar array would spread to ±Infinity and
-  // print "$NaN" gridlines.
-  if (n === 0 || tokPresent.length === 0 || dolPresent.length === 0) {
-    return (
-      <svg viewBox={`0 0 ${w} ${h}`} style={svgStyle}>
-        <text x={w / 2} y={h / 2} textAnchor="middle" fontSize={12} fill="#5c5c64">
-          no pointed work in window
-        </text>
-      </svg>
-    );
-  }
-
-  // Both axes are ZERO-BASED. A floating baseline (min − 1) turned a 40M→42M
-  // week into a full-height climb: the eye reads bar/line height as magnitude,
-  // and cropping the bottom of the scale inflates every wiggle into a trend.
-  const tLo = 0;
-  const tHi = niceCeil(Math.max(...tokPresent, 1));
-  const dLo = 0;
-  const dHi = niceCeil(Math.max(...dolPresent, 1));
-  const sx = (i: number) => padL + (pw * i) / Math.max(n - 1, 1);
-  const syT = (v: number) => padT + ph * (1 - (v - tLo) / Math.max(tHi - tLo, 1e-9));
-  const syD = (v: number) => padT + ph * (1 - (v - dLo) / Math.max(dHi - dLo, 1e-9));
-
-  // Nil-ratio days break the polyline into segments (no interpolated lies).
-  const segments = (vals: (number | null)[], sy: (v: number) => number): string[] => {
-    const segs: string[] = [];
-    let cur: string[] = [];
-    vals.forEach((v, i) => {
-      if (v == null) {
-        if (cur.length > 1) segs.push(cur.join(" "));
-        cur = [];
-      } else {
-        cur.push(`${sx(i)},${sy(v)}`);
-      }
-    });
-    if (cur.length > 1) segs.push(cur.join(" "));
-    return segs;
-  };
-
-  const grid = [];
-  const steps = 4;
-  for (let g = 0; g <= steps; g++) {
-    const y = padT + (ph * g) / steps;
-    const tv = tHi - ((tHi - tLo) * g) / steps;
-    const dv = dHi - ((dHi - dLo) * g) / steps;
-    grid.push(
-      <line key={`g${g}`} x1={padL} x2={w - padR} y1={y} y2={y} stroke="#17171b" strokeWidth={1} />,
-      // Enough precision that equally-spaced gridlines carry equally-spaced
-      // labels: `toFixed(0)` on a 3.75-step axis printed 19M, 15M, 12M, 8M, 4M.
-      <text key={`lt${g}`} x={padL - 10} y={y + 4} textAnchor="end" fontSize={12} fill="#5c5c64">
-        {axisLabel(tv, (tHi - tLo) / steps)}M
-      </text>,
-      <text key={`rt${g}`} x={w - padR + 10} y={y + 4} textAnchor="start" fontSize={12} fill="#5c5c64">
-        ${axisLabel(dv, (dHi - dLo) / steps)}
-      </text>,
-    );
-  }
-
-  const lastTokIdx = tokVals.reduce<number>((acc, v, i) => (v != null ? i : acc), -1);
-  const lastDolIdx = dolVals.reduce<number>((acc, v, i) => (v != null ? i : acc), -1);
-  const every = Math.ceil(n / 6);
-
-  return (
-    <svg viewBox={`0 0 ${w} ${h}`} style={svgStyle}>
-      {grid}
-      {rows.map((r, i) =>
-        i % every === 0 ? (
-          <text key={`x${i}`} x={sx(i)} y={h - 10} textAnchor="middle" fontSize={12} fill="#5c5c64">
-            {fmtDay(r.date)}
-          </text>
-        ) : null,
-      )}
-      {segments(tokVals, syT).map((pts, i) => (
-        <polyline key={`ts${i}`} points={pts} fill="none" stroke="#8b5cf6" strokeWidth={2} />
-      ))}
-      {segments(dolVals, syD).map((pts, i) => (
-        <polyline key={`ds${i}`} points={pts} fill="none" stroke="#3b82f6" strokeWidth={2} />
-      ))}
-      {lastTokIdx >= 0 && (
-        <circle cx={sx(lastTokIdx)} cy={syT(tokVals[lastTokIdx]!)} r={3.5} fill="#8b5cf6" />
-      )}
-      {lastDolIdx >= 0 && (
-        <circle cx={sx(lastDolIdx)} cy={syD(dolVals[lastDolIdx]!)} r={3.5} fill="#3b82f6" />
-      )}
-    </svg>
-  );
-}
-
 // -------------------------------------------------------------------
 // Stacked billable vs cached daily bars
 // -------------------------------------------------------------------
@@ -611,76 +507,6 @@ export function ThinkingScatter({ points }: { points: ThinkingPoint[] }): JSX.El
 
 // -------------------------------------------------------------------
 // Unified reasoning-intensity bars (solid = measured, hollow = estimated)
-// -------------------------------------------------------------------
-
-function intensityColor(pct: number): string {
-  if (pct >= 45) return "#34d399";
-  if (pct >= 25) return "#f59e0b";
-  return "#f87171";
-}
-
-export function IntensityBars({
-  rows,
-}: {
-  rows: { model: string; share: number; estimated: boolean; n: number }[];
-}): JSX.Element {
-  const w = 1240;
-  const labelW = 260;
-  const valW = 110;
-  const padT = 8;
-  const rowH = 42;
-  const x0 = labelW;
-  const x1 = w - valW;
-  const bw = x1 - x0;
-  // A percentage bar is measured against 100%, not against the largest row.
-  // Normalizing to the max drew a 45% model at 90% width whenever nothing
-  // exceeded 50% — the printed number was right, the geometry was not.
-  const mx = 1;
-  const h = padT * 2 + Math.max(rows.length, 1) * rowH;
-
-  return (
-    <svg viewBox={`0 0 ${w} ${h}`} style={svgStyle}>
-      {rows.length === 0 && (
-        <text x={0} y={padT + 20} fontSize={13} fill="#5c5c64">
-          no usage in window
-        </text>
-      )}
-      {rows.map((r, i) => {
-        const cy = padT + i * rowH + rowH / 2;
-        const pct = r.share * 100;
-        const col = intensityColor(pct);
-        const bl = Math.max((bw * r.share) / mx, 1.5);
-        return (
-          <g key={i}>
-            <text x={0} y={cy + 4} fontSize={14} fill="#c9c9d0">
-              {r.model.replace(/^claude-/, "")}
-            </text>
-            <rect x={x0} y={cy - 9} width={bw} height={18} fill="#131317" />
-            {r.estimated ? (
-              <rect
-                x={x0}
-                y={cy - 9}
-                width={bl}
-                height={18}
-                fill="none"
-                stroke={col}
-                strokeWidth={2}
-                strokeDasharray="4 3"
-              />
-            ) : (
-              <rect x={x0} y={cy - 9} width={bl} height={18} fill={col} />
-            )}
-            <text x={w} y={cy + 4} textAnchor="end" fontSize={15} fill="#ededf0">
-              {r.estimated ? "~" : ""}
-              {pct.toFixed(0)}%
-            </text>
-          </g>
-        );
-      })}
-    </svg>
-  );
-}
-
 // -------------------------------------------------------------------
 // Edits without prior read hbars with band markers
 // -------------------------------------------------------------------
@@ -1574,6 +1400,122 @@ export function PriceFirstPassChart({
           </g>
         );
       })}
+    </svg>
+  );
+}
+
+// -------------------------------------------------------------------
+// Weekly $ per clean delivery — the headline over time
+// -------------------------------------------------------------------
+
+export function CostTrendChart({
+  weeks,
+}: {
+  weeks: { week: string; costPerClean: number | null; clean: number; pending: number }[];
+}): JSX.Element {
+  const w = 1240;
+  const h = 240;
+  const padL = 62;
+  const padR = 120;
+  const padT = 14;
+  const padB = 40;
+
+  const measured = weeks.filter(
+    (k): k is typeof k & { costPerClean: number } => k.costPerClean !== null,
+  );
+  if (measured.length === 0) {
+    return (
+      <svg viewBox={`0 0 ${w} 60`} style={svgStyle}>
+        <text x={0} y={30} fontSize={13} fill="#5c5c64">
+          no settled clean deliveries in window yet
+        </text>
+      </svg>
+    );
+  }
+
+  const times = weeks.map((k) => Date.parse(k.week + "T00:00:00Z"));
+  const minT = Math.min(...times);
+  const maxT = Math.max(...times);
+  const span = Math.max(maxT - minT, WEEK_MS);
+  const maxY = niceCeil(Math.max(...measured.map((k) => k.costPerClean)));
+  const sx = (t: number) => padL + ((w - padL - padR) * (t - minT)) / span;
+  const sy = (v: number) => padT + (h - padT - padB) * (1 - v / maxY);
+
+  // Weeks with no settled clean work break the line (pending or empty).
+  const runs: (typeof measured)[] = [];
+  let run: typeof measured = [];
+  for (const k of weeks) {
+    if (k.costPerClean === null) {
+      if (run.length) runs.push(run);
+      run = [];
+    } else {
+      run.push(k as (typeof measured)[number]);
+    }
+  }
+  if (run.length) runs.push(run);
+
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} style={svgStyle}>
+      {[0, 0.25, 0.5, 0.75, 1].map((g) => (
+        <g key={g}>
+          <line
+            x1={padL}
+            x2={w - padR}
+            y1={sy(maxY * g)}
+            y2={sy(maxY * g)}
+            stroke="#17171b"
+            strokeWidth={1}
+          />
+          <text x={padL - 8} y={sy(maxY * g) + 4} textAnchor="end" fontSize={12} fill="#5c5c64">
+            ${axisLabel(maxY * g, maxY / 4)}
+          </text>
+        </g>
+      ))}
+      {weekTicks(minT, maxT, (w - padL - padR) / span).map((d) => (
+        <text
+          key={d}
+          x={sx(Date.parse(d + "T00:00:00Z"))}
+          y={h - padB + 17}
+          textAnchor="middle"
+          fontSize={12}
+          fill="#5c5c64"
+        >
+          {fmtDay(d)}
+        </text>
+      ))}
+      {runs.map((r, i) =>
+        r.length > 1 ? (
+          <polyline
+            key={i}
+            points={r
+              .map((k) => `${sx(Date.parse(k.week + "T00:00:00Z")).toFixed(1)},${sy(k.costPerClean).toFixed(1)}`)
+              .join(" ")}
+            fill="none"
+            stroke="#3b82f6"
+            strokeWidth={2}
+          />
+        ) : null,
+      )}
+      {measured.map((k) => (
+        <circle
+          key={k.week}
+          cx={sx(Date.parse(k.week + "T00:00:00Z"))}
+          cy={sy(k.costPerClean)}
+          r={3}
+          fill="#3b82f6"
+        />
+      ))}
+      <text
+        x={w - padR + 10}
+        y={sy(measured[measured.length - 1].costPerClean) + 4}
+        fontSize={13}
+        fill="#3b82f6"
+      >
+        ${Math.round(measured[measured.length - 1].costPerClean)}
+      </text>
+      <text x={padL + 6} y={padT + 4} fontSize={13} fill="#8a8a92">
+        ↓ lower is better · gap = week not yet judgeable
+      </text>
     </svg>
   );
 }

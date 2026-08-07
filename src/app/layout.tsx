@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { JetBrains_Mono } from "next/font/google";
 import "./globals.css";
 import { LedgerIcon, type Burn } from "@/components/ledger-icon";
-import { burnState } from "@/lib/metrics";
+import { outputBurnState } from "@/lib/completion";
 
 const jetbrains = JetBrains_Mono({
   subsets: ["latin"],
@@ -25,7 +25,7 @@ export const metadata: Metadata = {
 
 function currentBurn(): Burn {
   try {
-    return burnState();
+    return outputBurnState();
   } catch {
     return "no_data";
   }

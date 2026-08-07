@@ -1,19 +1,18 @@
 import type { JSX } from "react";
 import type { Metadata } from "next";
-import { burnState } from "@/lib/metrics";
+import { outputBurnState } from "@/lib/completion";
 import { FilterBar } from "@/components/filter-bar";
 import {
   EditsChart,
   EditsTrendChart,
-  IntensityBars,
   HBars,
-  HeroChart,
   OutcomeChart,
   StackedChart,
   RateHeatmap,
   ModeSplitChart,
   CreationShareChart,
   CostCurveHeatmap,
+  CostTrendChart,
   PriceFirstPassChart,
 } from "@/components/charts";
 import { startBackgroundScan } from "@/lib/ingest";
@@ -28,13 +27,13 @@ interface SearchParams {
   tag?: string;
 }
 
-/** The live favicon: the peak bar carries the measured burn state, so a
- * budget-shaped problem is legible from a background tab. Nominal inherits
- * the layout's theme-aware pair. */
+/** The live favicon: burn state measured on the OUTPUT basis (weekly
+ * $ per clean delivery direction), so a cost-shaped problem is legible from
+ * a background tab. Nominal inherits the layout's theme-aware pair. */
 export async function generateMetadata(): Promise<Metadata> {
   let state = "no_data";
   try {
-    state = burnState();
+    state = outputBurnState();
   } catch {
     // no store yet — keep the default icon
     return {};
@@ -72,8 +71,6 @@ export default async function EfficiencyPage({
     models,
     allTags,
     rework,
-    health,
-    intensity,
     edits,
     editsTrend,
     editsTrendRepo,
@@ -84,6 +81,7 @@ export default async function EfficiencyPage({
     modeSplit,
     cache,
     output,
+    costTrendWeeks,
     arms,
     curve,
     armsFrontier,
@@ -109,57 +107,18 @@ export default async function EfficiencyPage({
     { label: "Fleet Tokens", value: fmtTokens(summary.tokens_total), accent: true },
     { label: "Fleet Spend", value: fmtMoney(summary.cost_usd), accent: true },
     { label: "Local Would-Cost", value: fmtMoney(summary.shadow_cost_usd) },
-    { label: "Cache Hit Ratio", value: fmtPct(summary.cache_hit_ratio) },
+    {
+      label: "1h-Write Premium",
+      value:
+        cache.write_1h_usd + cache.write_5m_usd > 0
+          ? fmtPct(cache.write_1h_usd / (cache.write_1h_usd + cache.write_5m_usd))
+          : "—",
+    },
   ];
 
   return (
     <main>
       <FilterBar window={windowParam} tag={tagParam ?? "all"} tags={allTags} />
-
-      {/* FLEET EFFICIENCY */}
-      <section className="section">
-        <div className="section-header">
-          Fleet Efficiency — Tokens per Story Point ({windowLabel}
-          {tagParam ? ` · TAG: ${tagParam.toUpperCase()}` : ""})
-        </div>
-        <div className="kpi-grid">
-          {kpis.map((k) => (
-            <div key={k.label} className={`kpi-card${k.accent ? " kpi-accent" : ""}`}>
-              <div className="kpi-label">{k.label}</div>
-              <div className="kpi-value">{k.value}</div>
-            </div>
-          ))}
-        </div>
-        <div className="caption" style={{ marginBottom: 14 }}>
-          All tokens in window ÷ story points delivered. <strong>Size points are
-          diff-size buckets</strong> — files and lines changed — mirrored with
-          skeleton-crew&apos;s ladder so both systems measure the same unit. They
-          size work; they do not measure output. For output see Cost of Output
-          below.
-          {window === "all" && coverageFrom && (
-            <>
-              {" "}
-              Starts {coverageFrom}, the first day of billable usage — git history
-              reaches further back, and those deliveries have story points but no
-              measurable spend to divide.
-            </>
-          )}
-        </div>
-        <div className="chart-card">
-          <div className="legend">
-            <span>
-              <span className="legend-swatch" style={{ background: "#8b5cf6" }} />
-              Tokens/SP (trailing 7d)
-            </span>
-            <span>
-              <span className="legend-swatch" style={{ background: "#3b82f6" }} />
-              $/SP (trailing 7d)
-            </span>
-          </div>
-          <div className="chart-label">Efficiency Trend</div>
-          <HeroChart rows={daily} />
-        </div>
-      </section>
 
       {/* COST OF OUTPUT */}
       <section className="section">
@@ -201,14 +160,27 @@ export default async function EfficiencyPage({
             <div className="kpi-label">Shipped</div>
             <div className="kpi-value">{fmtMoney(output.shipped_usd)}</div>
           </div>
+          <div className="kpi-card">
+            <div className="kpi-label">Deliveries/Day</div>
+            <div className="kpi-value">
+              {output.deliveries_per_day === null ? "—" : output.deliveries_per_day.toFixed(1)}
+            </div>
+          </div>
+          <div className="kpi-card">
+            <div className="kpi-label">Median Time-to-Fix</div>
+            <div className="kpi-value">
+              {output.median_fix_hours === null ? "—" : `${output.median_fix_hours.toFixed(1)}h`}
+            </div>
+          </div>
+        </div>
+        <div className="chart-card" style={{ marginTop: 14 }}>
+          <div className="chart-label">$ per Clean Delivery, weekly</div>
+          <CostTrendChart weeks={costTrendWeeks} />
         </div>
         <div className="caption">
-          A delivery is CLEAN when no fix or revert touched its files within 7 days.
-          Every dollar in the window is the numerator — spend on abandoned attempts
-          and reworked deliveries is included, not averaged away. Deliveries younger
-          than 7 days are PENDING: the verifier has not finished looking, so they are
-          left out of the rate rather than assumed clean. Waste + unshipped + shipped
-          = {fmtMoney(output.spend_usd)}, the window&apos;s real spend.
+          Clean = untouched by any fix for 7 days. Every dollar counts, failures
+          included; pending deliveries wait rather than flatter the rate. Lower
+          $ / clean is better.
         </div>
       </section>
 
@@ -265,48 +237,103 @@ export default async function EfficiencyPage({
         </div>
       </section>
 
-      {/* DELIVERY HEALTH */}
+      
+      {/* SPEND BY MODE */}
       <section className="section">
-        <div className="section-header">Delivery Health ({windowLabel})</div>
+        <div className="section-header">Spend by Mode ({windowLabel})</div>
+        <div className="chart-card">
+          <div className="legend">
+            {MODE_SPLIT_TAGS.map((m) => (
+              <span key={m}>
+                <span
+                  className="legend-swatch"
+                  style={{
+                    background: {
+                      interactive: "#60a5fa",
+                      oversight: "#a78bfa",
+                      "skeleton-crew": "#f59e0b",
+                      push: "#34d399",
+                    }[m],
+                  }}
+                />
+                {m}
+              </span>
+            ))}
+          </div>
+          <ModeSplitChart rows={modeSplit} modes={MODE_SPLIT_TAGS} />
+          <div className="caption">
+            How the work was driven, not what it touched. Untagged spend omitted, so
+            bars need not sum to Fleet Spend.
+          </div>
+        </div>
+      </section>
+
+      {/* CACHE ECONOMICS */}
+      <section className="section">
+        <div className="section-header">Cache Economics ({windowLabel})</div>
         <div className="kpi-grid">
           <div className="kpi-card">
-            <div className="kpi-label">Deliveries</div>
-            <div className="kpi-value">{health.deliveries}</div>
-          </div>
-          <div className="kpi-card">
-            <div className="kpi-label">Deliveries/Day</div>
-            <div className="kpi-value">{health.deliveries_per_day.toFixed(1)}</div>
+            <div className="kpi-label">Writes (5-min TTL)</div>
+            <div className="kpi-value">{fmtMoney(cache.write_5m_usd)}</div>
           </div>
           <div className="kpi-card kpi-accent">
-            <div className="kpi-label">Change Failure Rate</div>
-            <div className="kpi-value">{fmtPct(health.change_failure_rate)}</div>
+            <div className="kpi-label">Writes (1-hour TTL)</div>
+            <div className="kpi-value">{fmtMoney(cache.write_1h_usd)}</div>
           </div>
           <div className="kpi-card">
-            <div className="kpi-label">Median Time-to-Fix</div>
-            <div className="kpi-value">
-              {health.median_time_to_fix_hours === null
-                ? "—"
-                : `${health.median_time_to_fix_hours.toFixed(1)}h`}
-            </div>
+            <div className="kpi-label">Reads</div>
+            <div className="kpi-value">{fmtMoney(cache.read_usd)}</div>
           </div>
           <div className="kpi-card kpi-accent">
-            <div className="kpi-label">Waste (SP)</div>
-            <div className="kpi-value">{fmtPct(health.waste_sp_share)}</div>
-          </div>
-          <div className="kpi-card">
-            <div className="kpi-label">Waste (Tokens)</div>
-            <div className="kpi-value">{fmtPct(health.waste_token_share)}</div>
-          </div>
-          <div className="kpi-card kpi-accent">
-            <div className="kpi-label">$/Delivery</div>
-            <div className="kpi-value">
-              {health.cost_per_delivery === null ? "—" : fmtMoney(health.cost_per_delivery)}
-            </div>
+            <div className="kpi-label">Net Saved vs Fresh Input</div>
+            <div className="kpi-value">{fmtMoney(cache.saved_usd)}</div>
           </div>
         </div>
         <div className="caption">
-          Failure = reworked within 7 days (stricter than DORA&apos;s incident definition — track
-          the trend). Waste = fix/revert deliveries&apos; share.
+          The hit ratio above is ~99% by construction and never moves; this is the
+          number that does. 1-hour writes bill about 1.6× the 5-minute rate, so
+          session churn shows up as write spend climbing against flat savings.
+          Net saved = what reads would have cost as fresh input, minus what they cost.
+        </div>
+      </section>
+
+      {/* TOKEN VOLUME */}
+      <section className="section">
+        <div className="section-header">Token Volume — Billable vs Cached (14 Days)</div>
+        <div className="chart-card">
+          <div className="legend">
+            <span>
+              <span className="legend-swatch" style={{ background: "#8b5cf6" }} />
+              Billable
+            </span>
+            <span>
+              <span className="legend-swatch" style={{ background: "#34d399" }} />
+              Cached
+            </span>
+          </div>
+          <StackedChart rows={stacked} />
+          <div className="caption">Peak {fmtTokens(peakDay)} tok/day.</div>
+        </div>
+      </section>
+
+      {/* SIZE & VOLUME */}
+      <section className="section">
+        <div className="section-header">
+          Size &amp; Volume ({windowLabel}
+          {tagParam ? ` · TAG: ${tagParam.toUpperCase()}` : ""})
+        </div>
+        <div className="kpi-grid">
+          {kpis.map((k) => (
+            <div key={k.label} className={`kpi-card${k.accent ? " kpi-accent" : ""}`}>
+              <div className="kpi-label">{k.label}</div>
+              <div className="kpi-value">{k.value}</div>
+            </div>
+          ))}
+        </div>
+        <div className="caption" style={{ marginBottom: 14 }}>
+          Size points = diff size (mirrored with skeleton-crew). They size work,
+          not output — output is the first section.
+          {window === "all" && coverageFrom && <> Coverage starts {coverageFrom}.</>}
         </div>
       </section>
 
@@ -351,8 +378,8 @@ export default async function EfficiencyPage({
           </tbody>
         </table>
         <div className="caption">
-          Buckets overlap — compare them, don&apos;t sum the column. Cost is REAL
-          spend; local-model work is priced separately as would-cost.
+          Buckets overlap — compare, don&apos;t sum. Cost = real spend; would-cost
+          is what local work would have billed.
         </div>
         <div className="chart-grid">
           <div className="chart-card">
@@ -419,97 +446,7 @@ export default async function EfficiencyPage({
               fmt={fmtMoney}
             />
           </div>
-          <div className="chart-card">
-            <div className="chart-label">$ per Story Point by Model</div>
-            <HBars
-              items={models
-                .filter((m) => m.cost_per_sp != null)
-                .sort((a, b) => (b.cost_per_sp ?? 0) - (a.cost_per_sp ?? 0))
-                .map((m) => ({ label: m.key, value: m.cost_per_sp ?? 0 }))}
-              color="#f59e0b"
-              fmt={(v) => `${fmtMoney(v)} / SP`}
-            />
-          </div>
-        </div>
-      </section>
-
-      {/* TOKEN VOLUME */}
-      <section className="section">
-        <div className="section-header">Token Volume — Billable vs Cached (14 Days)</div>
-        <div className="chart-card">
-          <div className="legend">
-            <span>
-              <span className="legend-swatch" style={{ background: "#8b5cf6" }} />
-              Billable
-            </span>
-            <span>
-              <span className="legend-swatch" style={{ background: "#34d399" }} />
-              Cached
-            </span>
-          </div>
-          <StackedChart rows={stacked} />
-          <div className="caption">Peak {fmtTokens(peakDay)} tok/day.</div>
-        </div>
-      </section>
-
-      {/* CACHE ECONOMICS */}
-      <section className="section">
-        <div className="section-header">Cache Economics ({windowLabel})</div>
-        <div className="kpi-grid">
-          <div className="kpi-card">
-            <div className="kpi-label">Writes (5-min TTL)</div>
-            <div className="kpi-value">{fmtMoney(cache.write_5m_usd)}</div>
-          </div>
-          <div className="kpi-card kpi-accent">
-            <div className="kpi-label">Writes (1-hour TTL)</div>
-            <div className="kpi-value">{fmtMoney(cache.write_1h_usd)}</div>
-          </div>
-          <div className="kpi-card">
-            <div className="kpi-label">Reads</div>
-            <div className="kpi-value">{fmtMoney(cache.read_usd)}</div>
-          </div>
-          <div className="kpi-card kpi-accent">
-            <div className="kpi-label">Net Saved vs Fresh Input</div>
-            <div className="kpi-value">{fmtMoney(cache.saved_usd)}</div>
-          </div>
-        </div>
-        <div className="caption">
-          The hit ratio above is ~99% by construction and never moves; this is the
-          number that does. 1-hour writes bill about 1.6× the 5-minute rate, so
-          session churn shows up as write spend climbing against flat savings.
-          Net saved = what reads would have cost as fresh input, minus what they cost.
-        </div>
-      </section>
-
-      {/* SPEND BY MODE */}
-      <section className="section">
-        <div className="section-header">Spend by Mode ({windowLabel})</div>
-        <div className="chart-card">
-          <div className="legend">
-            {MODE_SPLIT_TAGS.map((m) => (
-              <span key={m}>
-                <span
-                  className="legend-swatch"
-                  style={{
-                    background: {
-                      interactive: "#60a5fa",
-                      oversight: "#a78bfa",
-                      "skeleton-crew": "#f59e0b",
-                      push: "#34d399",
-                    }[m],
-                  }}
-                />
-                {m}
-              </span>
-            ))}
-          </div>
-          <ModeSplitChart rows={modeSplit} modes={MODE_SPLIT_TAGS} />
-          <div className="caption">
-            How the work was driven, not what it touched — separates &ldquo;I ran more
-            pipelines&rdquo; from &ldquo;my sessions got more expensive.&rdquo; Untagged
-            spend is omitted rather than guessed at, so bars need not sum to Fleet Spend.
-          </div>
-        </div>
+                  </div>
       </section>
 
       {/* MODEL × COMPLEXITY — REWORK-FREE RATE */}
@@ -520,14 +457,6 @@ export default async function EfficiencyPage({
           days). n&lt;5 greyed.
         </div>
         <div className="chart-grid">
-          <div className="chart-card">
-            <div className="chart-label">By Size (story points)</div>
-            <RateHeatmap
-              cols={rework.bySize.cols}
-              rows={rework.bySize.rows}
-              emptyNote="no attributed deliveries in window"
-            />
-          </div>
           <div className="chart-card">
             <div className="chart-label">By Task Type (conventional commits)</div>
             <RateHeatmap
@@ -562,22 +491,7 @@ export default async function EfficiencyPage({
           <div className="chart-card">
             <div className="card-head">
               <span className="chart-label" style={{ marginBottom: 0 }}>
-                1 · Reasoning Intensity
-              </span>
-              <span className="card-badge" style={{ color: "#8a8a92" }}>
-                codex + local + claude
-              </span>
-            </div>
-            <div className="chart-sub">
-              reasoning tokens ÷ output · solid = measured · hollow = estimated
-            </div>
-            <IntensityBars rows={intensity.filter((r) => r.n >= 20)} />
-          </div>
-
-          <div className="chart-card">
-            <div className="card-head">
-              <span className="chart-label" style={{ marginBottom: 0 }}>
-                2 · Edits Without Prior Read
+                1 · Edits Without Prior Read
               </span>
               <span className="card-badge" style={{ color: "#8a8a92" }}>
                 claude + codex
@@ -599,7 +513,7 @@ export default async function EfficiencyPage({
           <div className="chart-card">
             <div className="card-head">
               <span className="chart-label" style={{ marginBottom: 0 }}>
-                3 · Outcome Anchors
+                2 · Outcome Anchors
               </span>
               <span className="card-badge" style={{ color: "#8a8a92" }}>
                 crew
@@ -625,7 +539,7 @@ export default async function EfficiencyPage({
           <div className="chart-card" style={{ gridColumn: "1 / -1" }}>
             <div className="card-head">
               <span className="chart-label" style={{ marginBottom: 0 }}>
-                4 · Ratchet Effect
+                3 · Ratchet Effect
               </span>
               <span className="card-badge" style={{ color: "#8a8a92" }}>
                 claude only
@@ -635,22 +549,16 @@ export default async function EfficiencyPage({
               edits without prior read · dashed = agent-rules promoted
             </div>
             <div className="chart-sub" style={{ marginTop: 10, color: "#8a8a92" }}>
-              by model — the confound-free cut. read as bands, not trends: a single
-              model swings ~20 points week to week, wider than the gap between models.
-              top 6 by edit volume; weeks under 20 edits are unmeasured and omitted.
+              by model — lower is better; read as bands, not trends
             </div>
             <EditsTrendChart trends={editsTrend} />
             <div className="chart-sub" style={{ marginTop: 18, color: "#8a8a92" }}>
-              by repo — answers <em>where</em>, but each line also moves with that
-              week&apos;s model mix, so its slope is not behavior on its own.
-              &ldquo;(no repo)&rdquo; carries sessions that touched no tracked repo.
+              by repo — where it happens; slope also moves with model mix
             </div>
             <EditsTrendChart trends={editsTrendRepo} />
             <div className="chart-sub" style={{ marginTop: 18, color: "#8a8a92" }}>
-              file creations as a share of all touches — the companion line. New
-              files cannot be read first, so they are excluded from the rates above;
-              a ratchet move that tracks this line is a change of activity, not of
-              discipline.
+              share of touches that CREATE files — high weeks are scaffolding, not
+              indiscipline
             </div>
             <CreationShareChart weeks={creation} />
           </div>

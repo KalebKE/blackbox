@@ -207,6 +207,18 @@ Hard telemetry only (thresholds documented in `src/lib/discipline.ts`):
    target for everything above. The optional LLM-as-judge (`blackbox judge`)
    is gated on agreeing with this ground truth before it may surface.
 
+## Dashboard order
+
+The page leads with output, not volume: **Cost of Output** ($/clean delivery,
+weekly trend, waste/unshipped) → **Which Arm Earns Its Rate** (budget-slice
+heatmap + Two Ways to Win) → spend anatomy (mode split, cache economics,
+token volume) → **Size & Volume** (fleet totals and diff-size points,
+deliberately demoted — size is not output) → per-tag/per-model tables →
+rework matrices (type/dispersion/language; the by-size matrix was removed as
+circular) → behavior signals → coverage. Reasoning Intensity was retired
+from the page until it demonstrates correlation with outcomes; the function
+remains in the library.
+
 ## Cost of output, and comparing against skeleton-crew
 
 `$ / size pt` divides by **diff-size buckets** (files and lines changed). It

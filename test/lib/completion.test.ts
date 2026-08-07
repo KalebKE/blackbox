@@ -5,6 +5,7 @@ import {
   armPerformance,
   costOfOutput,
   costCurve,
+  costTrend,
   paretoFrontier,
   priceVsFirstPass,
   REWORK_WINDOW_DAYS,
@@ -579,5 +580,65 @@ describe("priceVsFirstPass join", () => {
     // of list-priced spend are BOTH subscription-billed; only proxy traffic
     // is metered. Neither family's list dollars are cash.
     for (const p of pts) expect(p.listPriced).toBe(true);
+  });
+});
+
+describe("costTrend", () => {
+  it("buckets $/clean by week, pending-aware, gaps unfilled", () => {
+    // Week A (old): $6 across two clean deliveries. Week B: pending only.
+    usage(2, daysAgo(40), "w1");
+    delivery("proj@a1", daysAgo(39));
+    usage(4, daysAgo(38), "w2");
+    delivery("proj@a2", daysAgo(37));
+    usage(9, daysAgo(2), "w3");
+    delivery("proj@young", daysAgo(1)); // pending — no rate for its week
+
+    const weeks = costTrend("all", null, store);
+    const settledWeeks = weeks.filter((w) => w.costPerClean !== null);
+    expect(settledWeeks).toHaveLength(1);
+    expect(settledWeeks[0].costPerClean).toBeCloseTo(3, 2); // $6 / 2 clean
+    expect(settledWeeks[0].clean).toBe(2);
+    // The pending week is present but refuses a rate.
+    const pendingWeek = weeks.find((w) => w.pending > 0)!;
+    expect(pendingWeek.costPerClean).toBeNull();
+  });
+
+  it("a reworked delivery's dollars stay in its week's numerator", () => {
+    usage(2, daysAgo(40), "r1");
+    delivery("proj@ok", daysAgo(39));
+    usage(6, daysAgo(39), "r2");
+    delivery("proj@bad", daysAgo(38));
+    withStore((db) => setWorkUnitRework(db, "git", "proj@bad", "proj@fix"), store);
+
+    const wk = costTrend("all", null, store).find((w) => w.clean > 0)!;
+    // $8 total that week ÷ 1 clean — failure-inclusive within the bucket.
+    expect(wk.costPerClean).toBeCloseTo(8, 2);
+  });
+});
+
+describe("timeToFix / deliveriesPerDay (moved from deliveryHealth)", () => {
+  it("median is the true median — average of the middle pair on even n", () => {
+    // Fix intervals: 10h and 30h → median 20h, not the upper 30h the old
+    // deliveryHealth reported.
+    usage(1, daysAgo(50), "m1");
+    delivery("proj@u1", daysAgo(49));
+    delivery("proj@f1", daysAgo(49).replace("T12", "T22"), { task_type: "fix", ref: "proj@f1" });
+    withStore((db) => setWorkUnitRework(db, "git", "proj@u1", "proj@f1"), store);
+    usage(1, daysAgo(40), "m2");
+    delivery("proj@u2", daysAgo(40));
+    delivery("proj@f2", daysAgo(39).replace("T12", "T18"), { task_type: "fix", ref: "proj@f2" });
+    withStore((db) => setWorkUnitRework(db, "git", "proj@u2", "proj@f2"), store);
+
+    const c = costOfOutput("all", null, store);
+    expect(c.median_fix_hours).toBeCloseTo(20, 1);
+  });
+
+  it("deliveries/day divides by days covered", () => {
+    usage(1, daysAgo(9), "d1");
+    delivery("proj@d1", daysAgo(9));
+    usage(1, daysAgo(8), "d2");
+    delivery("proj@d2", daysAgo(8));
+    const c = costOfOutput(30, null, store);
+    expect(c.deliveries_per_day).toBeCloseTo(2 / 2, 1); // 2 deliveries over 2 covered days
   });
 });

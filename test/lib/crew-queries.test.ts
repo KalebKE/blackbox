@@ -8,13 +8,7 @@ import {
   insertEvent,
   insertExecution,
 } from "../helpers/fixture-db";
-import {
-  implCoverage,
-  MATRIX_BUCKETS,
-  modelComplexityMatrix,
-  qualityByModel,
-  TIER_ROUTING_ANCHOR,
-} from "@/lib/crew-queries";
+import { implCoverage, qualityByModel } from "@/lib/crew-queries";
 
 let tmp: { dir: string; cleanup: () => void };
 let eventsPath: string;
@@ -68,40 +62,6 @@ function seedWi(
 function iso(daysAgo: number): string {
   return new Date(Date.now() + daysAgo * 86_400_000).toISOString();
 }
-
-describe("modelComplexityMatrix", () => {
-  it("computes per-model success rates by size bucket; operator outcomes excluded", () => {
-    seedWi("wi1", "gpt-5.5", "m", "merged");
-    seedWi("wi2", "gpt-5.5", "m", "merged");
-    seedWi("wi3", "gpt-5.5", "m", "failed");
-    // human_required is EXCLUDED, not a failure
-    seedWi("wi4", "gpt-5.5", "m", "human_required");
-
-    const matrix = modelComplexityMatrix(30, eventsPath);
-    expect(matrix.rows).toHaveLength(1);
-    const cell = matrix.rows[0].by_bucket.medium;
-    expect(cell.n).toBe(3);
-    expect(cell.rate).toBeCloseTo(2 / 3, 3);
-    expect(cell.reliable).toBe(false); // n < 5
-    expect(Object.keys(matrix.rows[0].by_bucket).sort()).toEqual([...MATRIX_BUCKETS].sort());
-  });
-
-  it("non-pipeline visibility rows are excluded", () => {
-    seedWi("wi9", "gpt-5.5", "s", "merged");
-    const db = new Database(eventsPath);
-    db.prepare(
-      "INSERT INTO work_item_visibility (work_item_id, repo_id, kind) VALUES (?,?,?)",
-    ).run("wi9", "billfold", "diagnostic");
-    db.close();
-
-    expect(modelComplexityMatrix(30, eventsPath).rows).toEqual([]);
-  });
-
-  it("since never precedes the tier-routing anchor", () => {
-    const matrix = modelComplexityMatrix(100_000, eventsPath);
-    expect(matrix.since_iso).toBe(TIER_ROUTING_ANCHOR);
-  });
-});
 
 describe("qualityByModel on node_executions", () => {
   it("attributes to the LAST implementing execution, not the first", () => {
