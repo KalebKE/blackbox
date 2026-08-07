@@ -21,8 +21,8 @@ import {
   outcomeCoverage,
   outcomeRows,
 } from "@/lib/discipline";
-import { reworkMatrices } from "@/lib/quality";
-import { qualityByModel } from "@/lib/crew-queries";
+import { reworkMatrices, spearman } from "@/lib/quality";
+import { eventsGap, qualityByModel } from "@/lib/crew-queries";
 import { subscriptionPlans } from "@/lib/config";
 import { loadPlans, proratedFee } from "@/lib/subscription-sync";
 import {
@@ -141,6 +141,30 @@ function assembleInner(window: MetricsWindow, tag: string | null) {
       };
     })(),
     armsFrontier: paretoFrontier(arms),
+    // The calibration check the edits panels must pass before claiming a
+    // direction: rank-correlate per-model no-read-edit rate with per-model
+    // clean rate (arms pooled). Floors match the panels' own evidence bars
+    // (>=50 edits, >=10 share-weighted deliveries). Null until 5 models
+    // clear both — and as long as it IS null-ish, the page says so instead
+    // of saying "lower is better".
+    editsOutcomeLink: (() => {
+      const clean = new Map<string, { n: number; c: number }>();
+      for (const a of arms) {
+        const model = a.arm.split(" / ")[0];
+        const e = clean.get(model) ?? { n: 0, c: 0 };
+        e.n += a.n;
+        e.c += (a.clean_rate ?? 0) * a.n;
+        clean.set(model, e);
+      }
+      const pairs = editsRows(window)
+        .filter((e) => e.n >= 50)
+        .flatMap((e) => {
+          const perf = clean.get(e.model);
+          return perf && perf.n >= 10 ? [{ x: e.pct, y: perf.c / perf.n }] : [];
+        });
+      const rho = spearman(pairs);
+      return rho === null ? null : { rho, models: pairs.length };
+    })(),
     chips: coverage(),
     storeTotals: totals(),
   };
@@ -215,6 +239,8 @@ export function pageData(
   outcomes: ReturnType<typeof outcomeRows>;
   /** How many crew work items the outcome anchors could attribute. */
   outcomeCoverage: ReturnType<typeof outcomeCoverage>;
+  /** Hole in crew's event history (archive end -> live start), if any. */
+  crewGap: { from: string; to: string } | null;
   /** Two-axis join: $/clean (git+telemetry) × CI first-pass (crew gates). */
   priceFirstPass: ReturnType<typeof priceVsFirstPass>;
   /** The day "all time" was clamped to, for the UI to state plainly. */
@@ -239,11 +265,13 @@ export function pageData(
   const windowDays = resolved === "all" ? 3650 : resolved;
   const data = cached(storePath(), window, tag);
   const outcomes = outcomeRows(windowDays);
+  const crewGap = eventsGap();
   const effective = effectiveLane(resolved, windowDays);
   return {
     ...data,
     outcomes,
     outcomeCoverage: outcomeCoverage(windowDays),
+    crewGap,
     // Two-axis join: memoized cost data × fresh crew gates. Lives out here
     // with the other events.db read for the same reason outcomes does.
     priceFirstPass: priceVsFirstPass(data.arms, qualityByModel(windowDays)),

@@ -19,6 +19,32 @@ function rate(num: number, total: number): number | null {
   return Math.round((num / total) * 1e4) / 1e4;
 }
 
+/**
+ * The hole in crew's own event history: the archive table ends before the
+ * live table begins. Work items in the hole run zero CI gates — they drop
+ * out of the anchors rather than skew them, but a reader deserves to know
+ * the outage exists. Detected from the data (never hardcoded) so it heals
+ * itself if crew backfills.
+ */
+export function eventsGap(dbPath?: string): { from: string; to: string } | null {
+  try {
+    return withEventsDb((db) => {
+      const row = db
+        .prepare(
+          `SELECT (SELECT MAX(created_at) FROM work_item_events_archive) AS arch_end,
+                  (SELECT MIN(created_at) FROM work_item_events) AS live_start`,
+        )
+        .get() as { arch_end: string | null; live_start: string | null } | undefined;
+      if (!row?.arch_end || !row.live_start) return null;
+      const gapDays = (Date.parse(row.live_start) - Date.parse(row.arch_end)) / 86_400_000;
+      if (gapDays <= 2) return null;
+      return { from: row.arch_end.slice(0, 10), to: row.live_start.slice(0, 10) };
+    }, dbPath);
+  } catch {
+    return null;
+  }
+}
+
 export interface QualityRow {
   model: string;
   review_pass: number;

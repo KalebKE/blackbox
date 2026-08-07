@@ -87,6 +87,8 @@ export default async function EfficiencyPage({
     armsFrontier,
     coverageFrom,
     effective,
+    editsOutcomeLink,
+    crewGap,
     chips,
     storeTotals,
   } = pageData(window, tagParam);
@@ -544,7 +546,10 @@ export default async function EfficiencyPage({
             </div>
             <div className="chart-sub">
               n = edits measured · codex reads are inferred from tool args, so
-              its bars run low against claude&apos;s
+              its bars run low against claude&apos;s ·{" "}
+              {editsOutcomeLink === null
+                ? "not yet correlated with clean rate — a behavior signal, not an outcome claim"
+                : `clean-rate link untested-weak (rho ${editsOutcomeLink.rho >= 0 ? "+" : ""}${editsOutcomeLink.rho} across ${editsOutcomeLink.models} models) — a behavior signal, not an outcome claim`}
             </div>
             <EditsChart
               rows={edits.slice(0, 10).map((e) => ({
@@ -569,6 +574,8 @@ export default async function EfficiencyPage({
                 ? `${outcomeCoverage.attributed} of ${outcomeCoverage.total} work items attributable to a model`
                 : "no crew work items in window"}
               {" · "}rework = failed gates ÷ gates run
+              {crewGap !== null &&
+                ` · crew history hole ${crewGap.from} → ${crewGap.to}: those work items ran no gates`}
             </div>
             <OutcomeChart
               rows={outcomes.map((o) => ({
@@ -594,7 +601,8 @@ export default async function EfficiencyPage({
               edits without prior read · dashed = agent-rules promoted
             </div>
             <div className="chart-sub" style={{ marginTop: 10, color: "#8a8a92" }}>
-              by model — lower is better; read as bands, not trends
+              by model — read as bands, not trends; what matters is whether a
+              band SHIFTS after a dashed rules-promotion, not who sits lowest
             </div>
             <EditsTrendChart trends={editsTrend} />
             <div className="chart-sub" style={{ marginTop: 18, color: "#8a8a92" }}>

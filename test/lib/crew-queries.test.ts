@@ -8,7 +8,7 @@ import {
   insertEvent,
   insertExecution,
 } from "../helpers/fixture-db";
-import { implCoverage, qualityByModel } from "@/lib/crew-queries";
+import { eventsGap, implCoverage, qualityByModel } from "@/lib/crew-queries";
 
 let tmp: { dir: string; cleanup: () => void };
 let eventsPath: string;
@@ -141,5 +141,36 @@ describe("qualityByModel on node_executions", () => {
     expect(qualityByModel(30, p)).toEqual([]);
     expect(qualityByModel(365, p)).toHaveLength(1);
     expect(qualityByModel(30, path.join(tmp.dir, "nope.db"))).toEqual([]);
+  });
+});
+
+describe("eventsGap", () => {
+  it("reports the archive-end -> live-start hole when it exceeds 2 days", () => {
+    insertArchivedEvent(eventsPath, {
+      work_item_id: "wi-old",
+      event_type: "ci_passed",
+      created_at: "2026-06-28T10:00:00Z",
+    });
+    insertEvent(eventsPath, {
+      work_item_id: "wi-new",
+      event_type: "ci_passed",
+      created_at: "2026-07-22T10:00:00Z",
+    });
+    expect(eventsGap(eventsPath)).toEqual({ from: "2026-06-28", to: "2026-07-22" });
+  });
+
+  it("stays silent for contiguous history or an absent store", () => {
+    insertArchivedEvent(eventsPath, {
+      work_item_id: "wi-old",
+      event_type: "ci_passed",
+      created_at: "2026-06-28T10:00:00Z",
+    });
+    insertEvent(eventsPath, {
+      work_item_id: "wi-new",
+      event_type: "ci_passed",
+      created_at: "2026-06-29T10:00:00Z",
+    });
+    expect(eventsGap(eventsPath)).toBeNull();
+    expect(eventsGap(path.join(tmp.dir, "nope.db"))).toBeNull();
   });
 });

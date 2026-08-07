@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import path from "node:path";
 import { tmpDir } from "../helpers/tmp";
-import { reworkMatrices } from "@/lib/quality";
+import { reworkMatrices, spearman } from "@/lib/quality";
 import { parseVerdict, runJudge, calibrate } from "@/lib/judge";
 import {
   insertEventTags,
@@ -246,5 +246,32 @@ describe("judge", () => {
     expect(c.qualityClean).toEqual({ mean: 5, n: 1 });
     expect(c.qualityReworked).toEqual({ mean: 2, n: 1 });
     expect(c.complexityBySp.S.n).toBe(2);
+  });
+});
+
+describe("spearman", () => {
+  it("is +1 on a monotone increasing relation, -1 on decreasing", () => {
+    const inc = [1, 2, 3, 4, 5].map((x) => ({ x, y: x * x }));
+    const dec = [1, 2, 3, 4, 5].map((x) => ({ x, y: -x }));
+    expect(spearman(inc)).toBe(1);
+    expect(spearman(dec)).toBe(-1);
+  });
+
+  it("refuses tiny samples and degenerate (all-tied) axes", () => {
+    expect(spearman([{ x: 1, y: 2 }, { x: 2, y: 1 }])).toBeNull();
+    expect(spearman([1, 2, 3, 4, 5].map((x) => ({ x, y: 7 })))).toBeNull();
+  });
+
+  it("handles ties with average ranks", () => {
+    // x ties in the middle; relation still broadly increasing.
+    const r = spearman([
+      { x: 1, y: 1 },
+      { x: 2, y: 3 },
+      { x: 2, y: 2 },
+      { x: 3, y: 4 },
+      { x: 4, y: 5 },
+    ]);
+    expect(r).not.toBeNull();
+    expect(r!).toBeGreaterThan(0.8);
   });
 });

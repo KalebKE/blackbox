@@ -344,3 +344,45 @@ export function reworkMatrices(
     };
   }, dbPath);
 }
+
+/**
+ * Spearman rank correlation with average ranks for ties. Null when fewer
+ * than 5 pairs — a rank correlation on 3 points is a coin with extra steps.
+ *
+ * Used to test the dashboard's own calibration rule: a process signal
+ * (edits-without-prior-read) may only claim a direction ("lower is better")
+ * if it actually correlates with the outcome measure (clean rate). Checked
+ * live 2026-08-07: rho = +0.54 across 7 models — the WRONG sign for the
+ * claim and not significant at that n, so the page states the null result
+ * instead of the direction.
+ */
+export function spearman(pairs: { x: number; y: number }[]): number | null {
+  const n = pairs.length;
+  if (n < 5) return null;
+  const rank = (vals: number[]): number[] => {
+    const idx = vals.map((v, i) => ({ v, i })).sort((a, b) => a.v - b.v);
+    const ranks = new Array<number>(n);
+    let k = 0;
+    while (k < n) {
+      let j = k;
+      while (j + 1 < n && idx[j + 1].v === idx[k].v) j++;
+      const avg = (k + j) / 2 + 1;
+      for (let m = k; m <= j; m++) ranks[idx[m].i] = avg;
+      k = j + 1;
+    }
+    return ranks;
+  };
+  const rx = rank(pairs.map((p) => p.x));
+  const ry = rank(pairs.map((p) => p.y));
+  const mean = (n + 1) / 2;
+  let num = 0;
+  let dx = 0;
+  let dy = 0;
+  for (let i = 0; i < n; i++) {
+    num += (rx[i] - mean) * (ry[i] - mean);
+    dx += (rx[i] - mean) ** 2;
+    dy += (ry[i] - mean) ** 2;
+  }
+  if (dx === 0 || dy === 0) return null;
+  return Math.round((num / Math.sqrt(dx * dy)) * 100) / 100;
+}
