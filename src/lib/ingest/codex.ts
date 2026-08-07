@@ -30,7 +30,10 @@ import { runBehavior } from "./behavior";
  * - `total_token_usage.output_tokens` CONTAINS reasoning_output_tokens
  *   (Responses API: input + output == total). Stored output is the VISIBLE
  *   remainder so output + reasoning never double-counts — the same column
- *   semantics lmstudio.ts uses.
+ *   semantics lmstudio.ts uses. Verified on 9,292/9,292 token_count
+ *   snapshots across 300 rollouts, holding for BOTH the `openai` and
+ *   `litellm` providers — no rollout was found where reasoning was a
+ *   sibling of output rather than nested inside it.
  * - Sessions with session_meta.model_provider === "litellm" ran through the
  *   local LiteLLM proxy, whose own log is ingested per-request with reported
  *   costs; emitting them here would count every call twice. Skipped.

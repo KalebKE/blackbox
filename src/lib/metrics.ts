@@ -116,7 +116,17 @@ function dayExpr(col: string): string {
  */
 function windowClause(col: string, window: MetricsWindow): { clause: string; binds: string[] } {
   if (window === "all") return { clause: "", binds: [] };
-  return { clause: `WHERE ${col} >= ?`, binds: [localMidnight(window - 1).toISOString()] };
+  return { clause: `WHERE ${col} >= ?`, binds: [windowCutoffIso(window) as string] };
+}
+
+/**
+ * The instant a numeric window starts — local midnight of its first day.
+ * Exported so other modules cut on exactly the same boundary; two modules
+ * with their own idea of "30 days" is how a KPI and a chart end up covering
+ * different ranges.
+ */
+export function windowCutoffIso(window: MetricsWindow): string | null {
+  return window === "all" ? null : localMidnight(window - 1).toISOString();
 }
 
 function joinWhere(clause: string, pred: string): string {

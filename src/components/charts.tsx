@@ -1292,3 +1292,127 @@ export function CreationShareChart({
     </svg>
   );
 }
+
+// -------------------------------------------------------------------
+// Pareto frontier: cost per clean delivery vs clean rate, per arm
+// -------------------------------------------------------------------
+
+/**
+ * Two axes, because one cannot answer "is this arm worth it". An arm is only
+ * beaten when something else is BOTH cheaper per clean delivery and cleaner;
+ * anything not dominated stays on the frontier, and the frontier is the whole
+ * recommendation. Ranking by either axis alone rewards either the cheapest
+ * model or the most cautious one, and neither is the question.
+ */
+export function ParetoChart({
+  rows,
+  frontier,
+}: {
+  rows: {
+    arm: string;
+    n: number;
+    clean_rate: number | null;
+    cost_per_clean: number | null;
+    reliable: boolean;
+  }[];
+  frontier: string[];
+}): JSX.Element {
+  const w = 1240;
+  const h = 380;
+  const padL = 56;
+  const padR = 210;
+  const padT = 16;
+  const padB = 46;
+  const pw = w - padL - padR;
+  const ph = h - padT - padB;
+
+  const pts = rows.filter(
+    (r): r is typeof r & { clean_rate: number; cost_per_clean: number } =>
+      r.clean_rate !== null && r.cost_per_clean !== null,
+  );
+  if (pts.length === 0) {
+    return (
+      <svg viewBox={`0 0 ${w} 60`} style={svgStyle}>
+        <text x={0} y={30} fontSize={12} fill="#5c5c64">
+          no settled deliveries in window
+        </text>
+      </svg>
+    );
+  }
+
+  const maxCost = niceCeil(Math.max(...pts.map((p) => p.cost_per_clean), 1));
+  const sx = (v: number) => padL + pw * Math.min(v / maxCost, 1);
+  const sy = (v: number) => padT + ph * (1 - v); // clean rate is already 0..1
+  const maxN = Math.max(...pts.map((p) => p.n), 1);
+  const rOf = (n: number) => 4 + 9 * Math.sqrt(Math.min(n, maxN) / maxN);
+
+  const onFront = new Set(frontier);
+  const line = pts
+    .filter((p) => onFront.has(p.arm))
+    .sort((a, b) => a.cost_per_clean - b.cost_per_clean);
+
+  const grid = [];
+  for (let g = 0; g <= 4; g++) {
+    const y = padT + (ph * g) / 4;
+    grid.push(
+      <g key={`y${g}`}>
+        <line x1={padL} x2={w - padR} y1={y} y2={y} stroke="#17171b" strokeWidth={1} />
+        <text x={padL - 8} y={y + 4} textAnchor="end" fontSize={12} fill="#5c5c64">
+          {100 - g * 25}%
+        </text>
+      </g>,
+    );
+    const x = padL + (pw * g) / 4;
+    grid.push(
+      <text key={`x${g}`} x={x} y={h - padB + 18} textAnchor="middle" fontSize={12} fill="#5c5c64">
+        ${axisLabel((maxCost * g) / 4, maxCost / 4)}
+      </text>,
+    );
+  }
+
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} style={svgStyle}>
+      {grid}
+      {line.length > 1 && (
+        <polyline
+          points={line.map((p) => `${sx(p.cost_per_clean)},${sy(p.clean_rate)}`).join(" ")}
+          fill="none"
+          stroke="#34d399"
+          strokeWidth={1.5}
+          strokeDasharray="5 4"
+          opacity={0.8}
+        />
+      )}
+      {pts.map((p) => {
+        const front = onFront.has(p.arm);
+        const cx = sx(p.cost_per_clean);
+        const cy = sy(p.clean_rate);
+        return (
+          <g key={p.arm}>
+            <circle
+              cx={cx}
+              cy={cy}
+              r={rOf(p.n)}
+              fill={front ? "#34d399" : p.reliable ? "#60a5fa" : "#3a3a44"}
+              fillOpacity={front ? 0.9 : p.reliable ? 0.55 : 0.4}
+              stroke={front ? "#34d399" : "none"}
+              strokeWidth={1.5}
+            />
+            <text
+              x={cx + rOf(p.n) + 6}
+              y={cy + 4}
+              fontSize={12}
+              fill={front ? "#ededf0" : p.reliable ? "#8a8a92" : "#5c5c64"}
+            >
+              {p.arm.replace(/^claude-/, "")}
+              {!p.reliable && " (n<5)"}
+            </text>
+          </g>
+        );
+      })}
+      <text x={padL} y={h - 8} fontSize={12} fill="#5c5c64">
+        $ per clean delivery, failures included →
+      </text>
+    </svg>
+  );
+}

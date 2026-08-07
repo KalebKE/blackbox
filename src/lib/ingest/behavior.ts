@@ -12,8 +12,11 @@ import { parseJson } from "./util";
  * anthropics/claude-code#42796): an edit to a file whose path is not among
  * the last 20 read paths counts as an edit-without-prior-read.
  *
- *  - claude — exact port: tool_use blocks; Read pushes input.file_path into
- *    the window; Edit/Write/MultiEdit/NotebookEdit are edits.
+ *  - claude — tool_use blocks paired with their tool_results. The RESULT is
+ *    what counts: a Write reporting "created successfully" is a file
+ *    creation, one reporting "has been updated" is an overwrite-edit, and a
+ *    call the harness errored or the operator rejected is neither. Reads
+ *    seed the window only when they succeeded.
  *  - codex — approximation (noted in the coverage matrix): edits are the
  *    `*** Update/Add/Delete File:` targets inside apply_patch arguments; a
  *    file counts as "read" when its path appears as a substring in any of the
@@ -109,6 +112,57 @@ export function runBehavior(
 // Claude transcripts (tool_use blocks in assistant messages)
 // -------------------------------------------------------------------
 
+/** What the harness said actually happened, keyed by tool_use id. */
+interface ToolOutcome {
+  ok: boolean;
+  created: boolean;
+  overwrote: boolean;
+}
+
+function resultText(c: unknown): string {
+  if (typeof c === "string") return c;
+  if (!Array.isArray(c)) return "";
+  return c
+    .map((x) =>
+      typeof x === "object" && x !== null && typeof (x as Record<string, unknown>).text === "string"
+        ? ((x as Record<string, unknown>).text as string)
+        : "",
+    )
+    .join(" ");
+}
+
+/**
+ * Index every tool_result by the tool_use it answers.
+ *
+ * These are USER-type records — the assistant states an intent, the harness
+ * reports the outcome, and only the second one is a fact. Measured on real
+ * transcripts: ~2.7% of Writes overwrite a file the session never read, so
+ * inferring creation from "no prior read" is wrong that often; and failed or
+ * user-denied calls were being counted as edits that never occurred.
+ */
+function collectResults(lines: Record<string, unknown>[]): Map<string, ToolOutcome> {
+  const out = new Map<string, ToolOutcome>();
+  for (const obj of lines) {
+    if (obj.type !== "user") continue;
+    const msg = obj.message;
+    if (typeof msg !== "object" || msg === null) continue;
+    const content = (msg as Record<string, unknown>).content;
+    if (!Array.isArray(content)) continue;
+    for (const block of content) {
+      if (typeof block !== "object" || block === null) continue;
+      const b = block as Record<string, unknown>;
+      if (b.type !== "tool_result" || typeof b.tool_use_id !== "string") continue;
+      const text = resultText(b.content);
+      out.set(b.tool_use_id, {
+        ok: b.is_error !== true,
+        created: /created successfully/i.test(text),
+        overwrote: /updated successfully|has been updated/i.test(text),
+      });
+    }
+  }
+  return out;
+}
+
 function claudeSignals(lines: Record<string, unknown>[]): Signals {
   const s: Signals = {
     session_id: null,
@@ -122,6 +176,7 @@ function claudeSignals(lines: Record<string, unknown>[]): Signals {
   };
   const recentReads: string[] = [];
   const authored = new Set<string>();
+  const results = collectResults(lines);
 
   for (const obj of lines) {
     if (obj.type !== "assistant") continue;
@@ -154,15 +209,23 @@ function claudeSignals(lines: Record<string, unknown>[]): Signals {
       const path = claudePath(b.input);
       if (path === null) continue;
 
+      // A call the harness rejected or that errored out did not happen: it
+      // read nothing and edited nothing. It still counts as a tool CALL.
+      const res = typeof b.id === "string" ? results.get(b.id) : undefined;
+      if (res && !res.ok) continue;
+
       if (CLAUDE_READ_TOOLS.has(name)) {
         pushWindow(recentReads, path);
       } else if (CLAUDE_EDIT_TOOLS.has(name)) {
         const known = recentReads.includes(path) || authored.has(path);
-        if (name === "write" && !known) {
-          // Claude Code refuses to overwrite an existing file without a prior
-          // Read, so a Write to a path this session has neither read nor
-          // written is a CREATION. Counting it as a cold edit measured
-          // scaffolding volume, not discipline.
+        // The result text is ground truth: "created successfully" means the
+        // file did not exist, "has been updated" means it did. The
+        // never-read inference is only a FALLBACK for calls whose result the
+        // transcript doesn't carry (a session still in flight, an older
+        // format), and it is wrong ~2.7% of the time.
+        const creation =
+          res?.created === true || (res?.overwrote !== true && name === "write" && !known);
+        if (creation) {
           s.writes_new += 1;
           authored.add(path);
           continue;

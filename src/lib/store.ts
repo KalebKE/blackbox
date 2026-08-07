@@ -14,7 +14,7 @@ import { config, openWritable } from "./db";
  * (v3), repo_events (v6).
  */
 
-export const SCHEMA_VERSION = 9;
+export const SCHEMA_VERSION = 10;
 
 const DDL = [
   `CREATE TABLE IF NOT EXISTS usage_events (
@@ -216,6 +216,7 @@ export function ensureSchema(db: Database.Database): void {
   if (v < 8 || !columnExists(db, "session_behavior", "writes_new"))
     migrateV8(db);
   if (v < 9 || v9Pending(db)) migrateV9(db);
+  if (v < 10 || v10Pending(db)) migrateV10(db);
   if (v < SCHEMA_VERSION) db.pragma(`user_version = ${SCHEMA_VERSION}`);
 }
 
@@ -373,6 +374,31 @@ function migrateV9(db: Database.Database): void {
   db.exec("DROP TABLE IF EXISTS session_behavior");
   for (const stmt of V3_DDL) db.exec(stmt);
   putOffset(db, "_migrations", V9_SENTINEL, new Date().toISOString());
+}
+
+// v10: re-derive session_behavior under tool_result ground truth.
+//
+// Until now the behavior pass read only the assistant's INTENT — the tool_use
+// blocks — and inferred outcomes from them. Two things were therefore wrong in
+// every stored row: a Write to a path the session never read was assumed to be
+// a file creation (measured wrong ~2.7% of the time — pipeline scaffolding
+// overwrites plan.md without reading it), and calls the harness rejected or
+// that errored were counted as edits that never happened. The transcripts
+// carry the harness's own answer; the pass now reads it.
+//
+// Counts cannot be patched in place, so the derived table and its file cursors
+// go and the next scan rebuilds them. Usage cursors are untouched — only the
+// behavior pass re-runs.
+const V10_SENTINEL = "v10_behavior_rederive";
+
+function v10Pending(db: Database.Database): boolean {
+  return getOffset(db, "_migrations", V10_SENTINEL) === null;
+}
+
+function migrateV10(db: Database.Database): void {
+  db.exec("DELETE FROM ingest_offsets WHERE cursor_key LIKE 'behavior:%'");
+  db.exec("DELETE FROM session_behavior");
+  putOffset(db, "_migrations", V10_SENTINEL, new Date().toISOString());
 }
 
 // v1 → v2: the re-derivable cwd fact, tag join tables, lane→tag backfill.

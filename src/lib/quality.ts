@@ -8,9 +8,10 @@ import { withStore } from "./store";
  * fix/revert commit touches its files within 7 days (stamped by the git
  * scanner). Objective, verifier-class signal — implicit operator feedback
  * recorded by git itself. Complexity = two axes: SIZE (SP buckets) and TASK
- * TYPE (conventional-commit bucket). Rows attribute each unit to the model
- * with the largest token share in its delivery segment (same segmentation as
- * per-model SP in metrics.ts).
+ * TYPE (conventional-commit bucket). Each unit's outcome is split across the
+ * models in its delivery segment BY TOKEN SHARE (same segmentation as
+ * per-model SP in metrics.ts), so `n` is a weight, not a count — a delivery
+ * three models worked on contributes a third of itself to each.
  */
 
 export type QualityWindow = number | "all";
@@ -209,18 +210,6 @@ function langOf(diffJson: string | null): string {
   return best;
 }
 
-function dominantModel(u: UnitShares): string | null {
-  let best: string | null = null;
-  let bestShare = 0;
-  for (const [model, share] of u.shares) {
-    if (share > bestShare) {
-      best = model;
-      bestShare = share;
-    }
-  }
-  return best;
-}
-
 export const SIZE_BUCKETS = [
   { key: "XS", sub: "1 SP" },
   { key: "S", sub: "2 SP" },
@@ -262,7 +251,7 @@ function sizeBucket(points: number): string {
   return "L/XL";
 }
 
-function dispersionBucket(dirs: number): string {
+export function dispersionBucket(dirs: number): string {
   if (dirs <= 1) return "Focused"; // incl. 0 (no file list)
   if (dirs <= 3) return "Local";
   if (dirs <= 7) return "Spread";
@@ -310,17 +299,24 @@ export function reworkMatrices(
       cols: readonly { key: string; sub: string }[],
       bucketOf: (u: UnitShares) => string,
     ): RateMatrix => {
+      // SHARE-WEIGHTED, not winner-take-all. A unit whose segment split
+      // 40/30/30 across models used to credit the plurality model with the
+      // whole outcome and the other two with nothing — so a model doing a
+      // third of the work carried none of the blame for a rework, and the
+      // 40% model carried all of it. Each model now carries exactly its
+      // share, and the shares still sum to one delivery.
       const byModel = new Map<string, Map<string, { clean: number; n: number }>>();
       for (const u of units) {
-        const model = dominantModel(u);
-        if (model === null) continue;
         const bucket = bucketOf(u);
-        const buckets = byModel.get(model) ?? new Map();
-        const cell = buckets.get(bucket) ?? { clean: 0, n: 0 };
-        cell.n += 1;
-        if (u.rework_ref === null) cell.clean += 1;
-        buckets.set(bucket, cell);
-        byModel.set(model, buckets);
+        for (const [model, share] of u.shares) {
+          if (share <= 0) continue;
+          const buckets = byModel.get(model) ?? new Map();
+          const cell = buckets.get(bucket) ?? { clean: 0, n: 0 };
+          cell.n += share;
+          if (u.rework_ref === null) cell.clean += share;
+          buckets.set(bucket, cell);
+          byModel.set(model, buckets);
+        }
       }
 
       const rows = [...byModel.entries()]

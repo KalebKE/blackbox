@@ -207,6 +207,52 @@ Hard telemetry only (thresholds documented in `src/lib/discipline.ts`):
    target for everything above. The optional LLM-as-judge (`blackbox judge`)
    is gated on agreeing with this ground truth before it may surface.
 
+## Cost of output, and comparing against skeleton-crew
+
+`$ / size pt` divides by **diff-size buckets** (files and lines changed). It
+sizes work; it does not measure output. A large mechanical rename and a subtle
+concurrency fix of the same length are the same number of size points. The
+ladder is mirrored byte-for-byte with skeleton-crew's `Crew.Corpus`
+(`corpus.ex` `@files_buckets` / `@lines_buckets`), so both systems agree on
+what a realized point is — **do not change one side's bucket edges without the
+other**, and the same goes for the rework rule (`stampRework` ↔
+`Crew.Corpus.Rework`). Neither has a compile-time link; a silent divergence
+just makes the two calibration surfaces incomparable.
+
+**Cost of Output** is the output measure. A COMPLETION is a git delivery; it is
+CLEAN when the rework verifier left it alone (no fix or revert touched its
+files within 7 days). The headline is window spend ÷ clean deliveries, so
+failures stay in the numerator — spend on abandoned attempts, dead ends and
+reworked deliveries cannot be averaged away. Deliveries younger than the
+verifier window are PENDING and excluded from the rate rather than assumed
+clean, which is what the old change-failure-rate silently did.
+
+**Which Arm Earns Its Rate** plots each (model, effort) arm on two axes: clean
+rate against cost per clean delivery. An arm is only beaten when another is
+BOTH cheaper and cleaner, so the frontier is the recommendation and everything
+off it is strictly dominated. Difficulty is bucketed by DISPERSION (distinct
+directories touched), never by size points — bucketing by the estimator's own
+output would rank arms by the metric under test.
+
+### These numbers are independent of skeleton-crew, on purpose
+
+Blackbox derives all of the above from sources it owns: git history, its own
+transcripts, its own rate table. It does **not** read the pipeline's
+conclusions. Crew's own corpus scans the same git history independently
+(`git_scan.ex` — "BlackBox reports efficiency; the pipeline optimizes for
+itself"). That means the two can be compared rather than one restating the
+other:
+
+| blackbox | skeleton-crew | expect |
+|---|---|---|
+| `$ / clean delivery` | `$ / merged issue` (`mix crew.arms`) | same order; crew's is per-issue, blackbox's per-commit |
+| clean rate (rework verifier) | clean-review rate (`impl_visits <= 1`) | DIFFERENT definitions — rework vs review bounce-back — so expect different levels that move together |
+| arm frontier | `Crew.Arms` matrix | agreement is evidence; disagreement is a question worth asking, not a bug |
+
+Both are observational. Neither randomizes which arm gets which task, so repo
+mix and calendar era are confounds in both — crew documents this in
+`docs/model-routing.md` and the same caveat is printed on blackbox's chart.
+
 ## Tests & verification
 
 ```bash

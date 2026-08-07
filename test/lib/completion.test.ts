@@ -1,0 +1,314 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import path from "node:path";
+import { tmpDir } from "../helpers/tmp";
+import {
+  armPerformance,
+  costOfOutput,
+  paretoFrontier,
+  REWORK_WINDOW_DAYS,
+  type ArmRow,
+} from "@/lib/completion";
+import { fleetSummary } from "@/lib/metrics";
+import {
+  insertEventTags,
+  insertUsageEvents,
+  setWorkUnitRework,
+  upsertModelRate,
+  upsertWorkUnit,
+  withStore,
+} from "@/lib/store";
+
+let tmp: { dir: string; cleanup: () => void };
+let store: string;
+
+beforeEach(() => {
+  tmp = tmpDir("completion");
+  store = path.join(tmp.dir, "store.db");
+  withStore((db) => {
+    // $1 per million input tokens keeps the arithmetic legible.
+    upsertModelRate(db, {
+      model: "model-a",
+      input_per_m: 1,
+      output_per_m: 1,
+      cache_read_per_m: 1,
+      cache_write_per_m: 1,
+    });
+  }, store);
+});
+
+afterEach(() => tmp.cleanup());
+
+/** N days before now, as an ISO instant (so window math is stable). */
+function daysAgo(n: number): string {
+  const d = new Date();
+  d.setHours(12, 0, 0, 0);
+  d.setDate(d.getDate() - n);
+  return d.toISOString();
+}
+
+function usage(tokensM: number, ts: string, dedup: string, tag = "proj"): void {
+  withStore((db) => {
+    const n = insertUsageEvents(db, [
+      {
+        ts,
+        source: "claude",
+        agent: "claude-code",
+        model: "model-a",
+        input_tokens: tokensM * 1_000_000,
+        dedup_key: dedup,
+      },
+    ]);
+    if (n === 1) {
+      const id = (
+        db.prepare("SELECT id FROM usage_events WHERE dedup_key = ?").get(dedup) as { id: number }
+      ).id;
+      insertEventTags(db, id, [tag]);
+    }
+  }, store);
+}
+
+function delivery(ref: string, at: string, over: object = {}): void {
+  withStore((db) => {
+    upsertWorkUnit(db, {
+      source: "git",
+      project: "proj",
+      ref,
+      points: 2,
+      points_method: "estimated",
+      delivered_at: at,
+      task_type: "feat",
+      tags: ["proj"],
+      ...over,
+    });
+  }, store);
+}
+
+describe("costOfOutput", () => {
+  it("charges every dollar in the window against the deliveries that survived", () => {
+    // $10 of spend, two settled deliveries, one of them reworked.
+    usage(4, daysAgo(40), "u1");
+    delivery("proj@a", daysAgo(39));
+    usage(6, daysAgo(38), "u2");
+    delivery("proj@b", daysAgo(37));
+    withStore((db) => setWorkUnitRework(db, "git", "proj@b", "proj@fix"), store);
+
+    const c = costOfOutput("all", null, store);
+    expect(c.deliveries).toBe(2);
+    expect(c.clean).toBe(1);
+    expect(c.reworked).toBe(1);
+    expect(c.pending).toBe(0);
+    // Failure-inclusive: the reworked delivery's $6 still counts against the
+    // one delivery that actually held up.
+    expect(c.spend_usd).toBeCloseTo(10, 2);
+    expect(c.cost_per_clean).toBeCloseTo(10, 2);
+    expect(c.clean_rate).toBeCloseTo(0.5, 3);
+  });
+
+  it("excludes deliveries too young to have been reworked yet", () => {
+    // Settled and clean.
+    usage(1, daysAgo(40), "u1");
+    delivery("proj@old", daysAgo(39));
+    // Delivered yesterday: the 7-day verifier has not had its chance.
+    usage(1, daysAgo(2), "u2");
+    delivery("proj@new", daysAgo(1));
+
+    const c = costOfOutput("all", null, store);
+    expect(c.deliveries).toBe(2);
+    expect(c.pending).toBe(1);
+    // Counting the pending one as clean would inflate the rate to 100%.
+    expect(c.clean).toBe(1);
+    expect(c.clean_rate).toBeCloseTo(1, 3);
+    expect(c.settled).toBe(1);
+  });
+
+  it("a young delivery ALREADY reworked is settled, not pending", () => {
+    usage(1, daysAgo(3), "u1");
+    delivery("proj@quick", daysAgo(2));
+    withStore((db) => setWorkUnitRework(db, "git", "proj@quick", "proj@fix"), store);
+
+    const c = costOfOutput("all", null, store);
+    expect(c.pending).toBe(0);
+    expect(c.reworked).toBe(1);
+    expect(c.clean_rate).toBeCloseTo(0, 3);
+  });
+
+  it("names expensive failures: waste segments and the open tail", () => {
+    // A fix delivery — its whole segment is waste by task_type.
+    usage(2, daysAgo(40), "u1");
+    delivery("proj@feat", daysAgo(39), { task_type: "feat" });
+    usage(3, daysAgo(38), "u2");
+    delivery("proj@fix", daysAgo(37), { task_type: "fix" });
+    // Spend after the last delivery: nothing has shipped from it yet.
+    usage(5, daysAgo(2), "u3");
+
+    const c = costOfOutput("all", null, store);
+    expect(c.spend_usd).toBeCloseTo(10, 2);
+    expect(c.waste_usd).toBeCloseTo(3, 2); // the fix segment
+    expect(c.open_tail_usd).toBeCloseTo(5, 2); // unshipped trailing spend
+    // Invariant: every dollar lands in exactly one of the three lanes.
+    expect(c.shipped_usd + c.waste_usd + c.open_tail_usd).toBeCloseTo(c.spend_usd, 2);
+  });
+
+  it("measures the rework multiplier (what a failure really cost)", () => {
+    // $2 to build it, $6 in the fix that reworked it → 4x.
+    usage(2, daysAgo(40), "u1");
+    delivery("proj@bad", daysAgo(39));
+    usage(6, daysAgo(38), "u2");
+    delivery("proj@thefix", daysAgo(37), { task_type: "fix" });
+    withStore((db) => setWorkUnitRework(db, "git", "proj@bad", "proj@thefix"), store);
+
+    const c = costOfOutput("all", null, store);
+    expect(c.rework_multiplier).toBeCloseTo(4, 2);
+  });
+
+  it("is all zeros and nulls on an empty window, never NaN", () => {
+    const c = costOfOutput(30, null, store);
+    expect(c.deliveries).toBe(0);
+    expect(c.clean_rate).toBeNull();
+    expect(c.cost_per_clean).toBeNull();
+    expect(c.rework_multiplier).toBeNull();
+    expect(c.spend_usd).toBe(0);
+  });
+
+  it("scopes to a tag when given one", () => {
+    usage(4, daysAgo(40), "u1", "proj");
+    delivery("proj@a", daysAgo(39));
+    usage(9, daysAgo(40), "u2", "other-repo");
+
+    expect(costOfOutput("all", "proj", store).spend_usd).toBeCloseTo(4, 2);
+    expect(costOfOutput("all", null, store).spend_usd).toBeCloseTo(13, 2);
+  });
+
+  it("total spend reconciles with the fleet KPI — no multi-tag double-count", () => {
+    // The same event carrying two tags is one dollar, not two. This is the
+    // invariant that separates a cost metric from the per-tag comparison
+    // tables (which deliberately fan out and say so).
+    usage(4, daysAgo(40), "u1", "proj");
+    withStore((db) => {
+      const id = (
+        db.prepare("SELECT id FROM usage_events WHERE dedup_key = 'u1'").get() as { id: number }
+      ).id;
+      insertEventTags(db, id, ["skeleton-crew", "interactive"]);
+    }, store);
+    delivery("proj@a", daysAgo(39));
+
+    const c = costOfOutput("all", null, store);
+    const fleet = fleetSummary("all", null, store);
+    expect(c.spend_usd).toBeCloseTo(4, 2);
+    expect(c.spend_usd).toBeCloseTo(fleet.cost_usd, 2);
+  });
+
+  it("a narrower window counts less spend, not the same spend", () => {
+    usage(9, daysAgo(90), "old");
+    delivery("proj@old", daysAgo(89));
+    usage(2, daysAgo(5), "recent");
+    delivery("proj@recent", daysAgo(4));
+
+    expect(costOfOutput("all", null, store).spend_usd).toBeCloseTo(11, 2);
+    expect(costOfOutput(30, null, store).spend_usd).toBeCloseTo(2, 2);
+  });
+
+  it("exports the verifier window it censors on", () => {
+    expect(REWORK_WINDOW_DAYS).toBe(7);
+  });
+});
+
+describe("armPerformance", () => {
+  const arm = (
+    model: string,
+    effort: string | null,
+    tokensM: number,
+    ts: string,
+    dedup: string,
+  ) => {
+    withStore((db) => {
+      const n = insertUsageEvents(db, [
+        {
+          ts,
+          source: "claude",
+          agent: "claude-code",
+          model,
+          requested_effort: effort,
+          input_tokens: tokensM * 1_000_000,
+          dedup_key: dedup,
+        },
+      ]);
+      if (n === 1) {
+        const id = (
+          db.prepare("SELECT id FROM usage_events WHERE dedup_key = ?").get(dedup) as { id: number }
+        ).id;
+        insertEventTags(db, id, ["proj"]);
+      }
+    }, store);
+  };
+
+  beforeEach(() => {
+    withStore((db) => {
+      upsertModelRate(db, {
+        model: "model-b",
+        input_per_m: 1,
+        output_per_m: 1,
+        cache_read_per_m: 1,
+        cache_write_per_m: 1,
+      });
+    }, store);
+  });
+
+  it("keys on (model, effort) — effort is a choice, not a model property", () => {
+    arm("model-a", "high", 2, daysAgo(40), "a1");
+    delivery("proj@one", daysAgo(39));
+    arm("model-a", "low", 3, daysAgo(38), "a2");
+    delivery("proj@two", daysAgo(37));
+
+    const rows = armPerformance("all", null, store);
+    expect(rows.map((r) => r.arm).sort()).toEqual(["model-a / high", "model-a / low"]);
+    expect(rows.find((r) => r.effort === "high")!.usd).toBeCloseTo(2, 2);
+    expect(rows.find((r) => r.effort === "low")!.usd).toBeCloseTo(3, 2);
+  });
+
+  it("splits one delivery across arms by share and keeps dollars with the burner", () => {
+    arm("model-a", "high", 7.5, daysAgo(40), "s1");
+    arm("model-b", "high", 2.5, daysAgo(40) .replace("T12", "T13"), "s2");
+    delivery("proj@split", daysAgo(39));
+
+    const rows = new Map(armPerformance("all", null, store).map((r) => [r.arm, r]));
+    expect(rows.get("model-a / high")!.n).toBeCloseTo(0.75, 2);
+    expect(rows.get("model-b / high")!.n).toBeCloseTo(0.25, 2);
+    expect(rows.get("model-a / high")!.usd).toBeCloseTo(7.5, 2);
+    expect(rows.get("model-b / high")!.usd).toBeCloseTo(2.5, 2);
+  });
+
+  it("excludes pending deliveries from the rate but keeps their dollars", () => {
+    arm("model-a", "high", 4, daysAgo(2), "p1");
+    delivery("proj@young", daysAgo(1));
+
+    const [row] = armPerformance("all", null, store);
+    expect(row.n).toBe(0); // nothing settled
+    expect(row.clean_rate).toBeNull();
+    expect(row.usd).toBeCloseTo(4, 2); // money was still spent
+  });
+
+  it("buckets by dispersion, not by story points", () => {
+    arm("model-a", "high", 1, daysAgo(40), "d1");
+    delivery("proj@focused", daysAgo(39), {
+      points: 8, // large SP — must NOT drive the bucket
+      diff_stats_json: JSON.stringify({ files: ["src/a.ts", "src/b.ts"] }),
+    });
+
+    const [row] = armPerformance("all", null, store);
+    expect(row.cells.Focused.n).toBeCloseTo(1, 2);
+    expect(row.cells["Cross-cutting"].n).toBe(0);
+  });
+
+  it("frontier keeps only arms nothing else beats on both axes", () => {
+    const rows = [
+      { arm: "cheap-clean", reliable: true, cost_per_clean: 10, clean_rate: 0.9 },
+      { arm: "pricey-dirty", reliable: true, cost_per_clean: 50, clean_rate: 0.5 },
+      { arm: "pricey-cleanest", reliable: true, cost_per_clean: 80, clean_rate: 0.95 },
+      { arm: "unreliable", reliable: false, cost_per_clean: 1, clean_rate: 1 },
+    ] as ArmRow[];
+    // pricey-dirty is beaten by cheap-clean on both axes; the two extremes
+    // survive because neither dominates the other.
+    expect(paretoFrontier(rows).sort()).toEqual(["cheap-clean", "pricey-cleanest"]);
+  });
+});

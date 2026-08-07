@@ -19,7 +19,25 @@ afterEach(() => {
   tmp.cleanup();
 });
 
-const toolUse = (name: string, input: object) => ({ type: "tool_use", name, input });
+const toolUse = (name: string, input: object, id?: string) => ({
+  type: "tool_use",
+  ...(id ? { id } : {}),
+  name,
+  input,
+});
+
+// tool_result lines are USER-type transcript records; shapes below are
+// copied from real transcripts (captured 2026-08-06).
+const toolResult = (toolUseId: string, content: string, isError = false) => ({
+  type: "user",
+  timestamp: "2026-07-01T12:00:30.000Z",
+  sessionId: "sess-c",
+  message: {
+    content: [
+      { type: "tool_result", tool_use_id: toolUseId, content, ...(isError ? { is_error: true } : {}) },
+    ],
+  },
+});
 
 const claudeAssistant = (blocks: object[], model = "claude-opus-4-8", ts = "2026-07-01T12:00:00.000Z") => ({
   type: "assistant",
@@ -85,6 +103,70 @@ describe("claude", () => {
 
     runBehavior(db, "claude", p);
     expect(row("claude")).toEqual([["sess-c", "claude-opus-4-8", 1, 2, 1, 0, 0]]);
+  });
+
+  it("a Write whose result says 'updated' is a cold OVERWRITE, not a creation", () => {
+    // The real counterexample class (15/561 writes measured): pipeline
+    // scaffolding like plan.md gets overwritten with no prior read. The
+    // harness's own tool_result text is ground truth — trust it over the
+    // never-read inference.
+    const p = writeLines("t.jsonl", [
+      claudeAssistant([toolUse("Write", { file_path: "/plan.md" }, "tu-1")]),
+      toolResult("tu-1", "The file /plan.md has been updated successfully. (file state is current)"),
+    ]);
+
+    runBehavior(db, "claude", p);
+    expect(row("claude")).toEqual([["sess-c", "claude-opus-4-8", 1, 1, 1, 1, 0]]);
+  });
+
+  it("a Write whose result says 'created' is a creation even after a stale read", () => {
+    const p = writeLines("t.jsonl", [
+      claudeAssistant([
+        toolUse("Read", { file_path: "/n.ex" }),
+        toolUse("Write", { file_path: "/n.ex" }, "tu-2"),
+      ]),
+      toolResult("tu-2", "File created successfully at: /n.ex"),
+    ]);
+
+    runBehavior(db, "claude", p);
+    expect(row("claude")).toEqual([["sess-c", "claude-opus-4-8", 1, 2, 0, 0, 1]]);
+  });
+
+  it("errored and denied tool calls are not edits at all", () => {
+    const p = writeLines("t.jsonl", [
+      claudeAssistant([
+        toolUse("Read", { file_path: "/a.ex" }),
+        toolUse("Edit", { file_path: "/a.ex" }, "tu-ok"),
+        toolUse("Edit", { file_path: "/cold.ex" }, "tu-err"),
+        toolUse("Write", { file_path: "/w.ex" }, "tu-denied"),
+      ]),
+      toolResult("tu-ok", "The file /a.ex has been updated successfully."),
+      toolResult("tu-err", "Error: File has not been read yet. Read it first before writing to it.", true),
+      toolResult(
+        "tu-denied",
+        "The user doesn't want to proceed with this tool use. The tool use was rejected.",
+        true,
+      ),
+    ]);
+
+    runBehavior(db, "claude", p);
+    // One real edit; the failed Edit and the rejected Write never happened.
+    expect(row("claude")).toEqual([["sess-c", "claude-opus-4-8", 1, 4, 1, 0, 0]]);
+  });
+
+  it("a failed Read does not seed the window", () => {
+    const p = writeLines("t.jsonl", [
+      claudeAssistant([
+        toolUse("Read", { file_path: "/gone.ex" }, "tu-r"),
+        toolUse("Edit", { file_path: "/gone.ex" }, "tu-e"),
+      ]),
+      toolResult("tu-r", "Error: file does not exist", true),
+      toolResult("tu-e", "The file /gone.ex has been updated successfully."),
+    ]);
+
+    runBehavior(db, "claude", p);
+    // The read failed, so the edit is cold.
+    expect(row("claude")).toEqual([["sess-c", "claude-opus-4-8", 1, 2, 1, 1, 0]]);
   });
 
   it("read window is capped at 20 paths", () => {

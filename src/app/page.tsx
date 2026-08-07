@@ -13,6 +13,7 @@ import {
   RateHeatmap,
   ModeSplitChart,
   CreationShareChart,
+  ParetoChart,
 } from "@/components/charts";
 import { startBackgroundScan } from "@/lib/ingest";
 import { MODE_SPLIT_TAGS, type MetricsWindow } from "@/lib/metrics";
@@ -79,6 +80,9 @@ export default async function EfficiencyPage({
     creation,
     modeSplit,
     cache,
+    output,
+    arms,
+    armsFrontier,
     coverageFrom,
     chips,
     storeTotals,
@@ -93,8 +97,8 @@ export default async function EfficiencyPage({
   const peakDay = stacked.reduce((mx, r) => Math.max(mx, r.billable + r.cached), 0);
 
   const kpis: { label: string; value: string; accent?: boolean }[] = [
-    { label: "Tokens/SP", value: summary.tokens_per_sp > 0 ? fmtTokens(summary.tokens_per_sp) : "—" },
-    { label: "$/SP", value: summary.cost_per_sp > 0 ? fmtMoney(summary.cost_per_sp) : "—", accent: true },
+    { label: "Tokens / size pt", value: summary.tokens_per_sp > 0 ? fmtTokens(summary.tokens_per_sp) : "—" },
+    { label: "$ / size pt", value: summary.cost_per_sp > 0 ? fmtMoney(summary.cost_per_sp) : "—" },
     { label: "SP/Day", value: fmtSp(summary.sp_per_day) },
     { label: "Spend/Day", value: fmtMoney(summary.spend_per_day), accent: true },
     { label: "SP Delivered", value: fmtSp(summary.sp_delivered) },
@@ -123,7 +127,11 @@ export default async function EfficiencyPage({
           ))}
         </div>
         <div className="caption" style={{ marginBottom: 14 }}>
-          All tokens in window ÷ story points delivered.
+          All tokens in window ÷ story points delivered. <strong>Size points are
+          diff-size buckets</strong> — files and lines changed — mirrored with
+          skeleton-crew&apos;s ladder so both systems measure the same unit. They
+          size work; they do not measure output. For output see Cost of Output
+          below.
           {window === "all" && coverageFrom && (
             <>
               {" "}
@@ -146,6 +154,88 @@ export default async function EfficiencyPage({
           </div>
           <div className="chart-label">Efficiency Trend</div>
           <HeroChart rows={daily} />
+        </div>
+      </section>
+
+      {/* COST OF OUTPUT */}
+      <section className="section">
+        <div className="section-header">Cost of Output ({windowLabel})</div>
+        <div className="kpi-grid">
+          <div className="kpi-card kpi-accent">
+            <div className="kpi-label">$ / Clean Delivery</div>
+            <div className="kpi-value">
+              {output.cost_per_clean === null ? "—" : fmtMoney(output.cost_per_clean)}
+            </div>
+          </div>
+          <div className="kpi-card">
+            <div className="kpi-label">Clean Rate</div>
+            <div className="kpi-value">
+              {output.clean_rate === null ? "—" : fmtPct(output.clean_rate)}
+            </div>
+          </div>
+          <div className="kpi-card">
+            <div className="kpi-label">Settled / Pending</div>
+            <div className="kpi-value">
+              {fmtCount(output.settled)} / {fmtCount(output.pending)}
+            </div>
+          </div>
+          <div className="kpi-card kpi-accent">
+            <div className="kpi-label">Rework Multiplier</div>
+            <div className="kpi-value">
+              {output.rework_multiplier === null ? "—" : `${output.rework_multiplier.toFixed(2)}x`}
+            </div>
+          </div>
+          <div className="kpi-card">
+            <div className="kpi-label">Waste (fix/revert)</div>
+            <div className="kpi-value">{fmtMoney(output.waste_usd)}</div>
+          </div>
+          <div className="kpi-card">
+            <div className="kpi-label">Unshipped (open tail)</div>
+            <div className="kpi-value">{fmtMoney(output.open_tail_usd)}</div>
+          </div>
+          <div className="kpi-card">
+            <div className="kpi-label">Shipped</div>
+            <div className="kpi-value">{fmtMoney(output.shipped_usd)}</div>
+          </div>
+        </div>
+        <div className="caption">
+          A delivery is CLEAN when no fix or revert touched its files within 7 days.
+          Every dollar in the window is the numerator — spend on abandoned attempts
+          and reworked deliveries is included, not averaged away. Deliveries younger
+          than 7 days are PENDING: the verifier has not finished looking, so they are
+          left out of the rate rather than assumed clean. Waste + unshipped + shipped
+          = {fmtMoney(output.spend_usd)}, the window&apos;s real spend.
+        </div>
+      </section>
+
+      {/* MODEL × EFFORT PERFORMANCE */}
+      <section className="section">
+        <div className="section-header">Which Arm Earns Its Rate ({windowLabel})</div>
+        <div className="chart-card">
+          <div className="legend">
+            <span>
+              <span className="legend-swatch" style={{ background: "#34d399" }} />
+              on the frontier
+            </span>
+            <span>
+              <span className="legend-swatch" style={{ background: "#60a5fa" }} />
+              dominated
+            </span>
+            <span>
+              <span className="legend-swatch" style={{ background: "#3a3a44" }} />
+              n &lt; 5
+            </span>
+          </div>
+          <div className="chart-label">Clean Rate vs Cost per Clean Delivery</div>
+          <ParetoChart rows={arms} frontier={armsFrontier} />
+          <div className="caption">
+            One point per (model, effort) arm; area is share-weighted delivery
+            count. An arm is only beaten when something else is BOTH cheaper and
+            cleaner — the green frontier is what survives that test.
+            <strong> Observational, not an experiment:</strong> you choose which arm
+            gets which task, so repo mix and calendar era move with the arm. Read
+            these as evidence to explain, not a ranking to act on.
+          </div>
         </div>
       </section>
 

@@ -82,6 +82,43 @@ describe("reworkMatrices", () => {
     expect(typeRow!.cells.feat.reliable).toBe(false); // n < 5
   });
 
+  it("splits a delivery across models by token share, not winner-take-all", () => {
+    // A 40/30/30 segment used to credit the 40% model with 100% of the
+    // outcome and give the other two nothing — so a model that did a third
+    // of the work carried none of the blame, and the plurality winner
+    // carried all of it. n is now the share, so it sums to one delivery.
+    seedUsage("model-a", 4_000_000, "2026-07-10T09:00:00Z", "s1");
+    seedUsage("model-b", 3_000_000, "2026-07-10T09:30:00Z", "s2");
+    seedUsage("model-c", 3_000_000, "2026-07-10T09:45:00Z", "s3");
+    seedUnit("proj@split", { task_type: "feat", points: 2 });
+
+    const { byType } = reworkMatrices("all", store);
+    const by = new Map(byType.rows.map((r) => [r.model, r]));
+    expect([...by.keys()].sort()).toEqual(["model-a", "model-b", "model-c"]);
+    expect(by.get("model-a")!.cells.feat.n).toBeCloseTo(0.4, 3);
+    expect(by.get("model-b")!.cells.feat.n).toBeCloseTo(0.3, 3);
+    expect(by.get("model-c")!.cells.feat.n).toBeCloseTo(0.3, 3);
+    // Clean delivery, so every share is clean.
+    expect(by.get("model-c")!.cells.feat.rate).toBeCloseTo(1, 3);
+    // Shares sum to exactly the one delivery observed.
+    const total = [...by.values()].reduce((t, r) => t + r.cells.feat.n, 0);
+    expect(total).toBeCloseTo(1, 6);
+  });
+
+  it("charges rework proportionally to the models that produced it", () => {
+    seedUsage("model-a", 7_500_000, "2026-07-10T09:00:00Z", "r1");
+    seedUsage("model-b", 2_500_000, "2026-07-10T09:30:00Z", "r2");
+    seedUnit("proj@bad", { task_type: "feat", points: 2 });
+    withStore((db) => setWorkUnitRework(db, "git", "proj@bad", "proj@fix9"), store);
+
+    const { byType } = reworkMatrices("all", store);
+    const by = new Map(byType.rows.map((r) => [r.model, r]));
+    // Both are 0% clean; the 75% model just carries three times the weight.
+    expect(by.get("model-a")!.cells.feat.rate).toBeCloseTo(0, 3);
+    expect(by.get("model-a")!.cells.feat.n).toBeCloseTo(0.75, 3);
+    expect(by.get("model-b")!.cells.feat.n).toBeCloseTo(0.25, 3);
+  });
+
   it("dispersion buckets by distinct directories touched", () => {
     seedUsage("model-a", 1_000_000, "2026-07-10T10:00:00Z", "e1");
     seedUnit("proj@one", {

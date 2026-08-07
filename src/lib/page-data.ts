@@ -21,6 +21,7 @@ import {
   reasoningIntensity,
 } from "@/lib/discipline";
 import { deliveryHealth, reworkMatrices } from "@/lib/quality";
+import { armPerformance, costOfOutput, paretoFrontier } from "@/lib/completion";
 import { memoByStoreVersion } from "@/lib/memo";
 import { storePath, withStoreSnapshot } from "@/lib/store";
 
@@ -61,6 +62,7 @@ function assemble(window: MetricsWindow, tag: string | null) {
 function assembleInner(window: MetricsWindow, tag: string | null) {
   const summary = fleetSummary(window, tag);
   const daily = dailySeries(window, tag);
+  const arms = armPerformance(window, tag);
   // Reuse the tail of the series already in hand whenever it reaches back far
   // enough; only a narrower window than the stacked view needs its own query.
   const wide = window === "all" || window >= 14;
@@ -95,6 +97,13 @@ function assembleInner(window: MetricsWindow, tag: string | null) {
     creation: creationShare(window),
     modeSplit: modeSplitSeries(window),
     cache: cacheEconomics(window, tag),
+    // Cost of OUTPUT — dollars per delivery that survived the rework
+    // verifier, with the failures still in the numerator. Independent of
+    // skeleton-crew by construction (git history + our own usage), so the two
+    // systems' numbers can be compared rather than one restating the other.
+    output: costOfOutput(window, tag),
+    arms,
+    armsFrontier: paretoFrontier(arms),
     chips: coverage(),
     storeTotals: totals(),
   };

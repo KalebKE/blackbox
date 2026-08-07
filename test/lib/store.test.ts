@@ -433,6 +433,62 @@ describe("v8 migration (session_behavior per-file rows + proxy dedup)", () => {
   });
 });
 
+describe("v10 migration (re-derive behavior under tool_result ground truth)", () => {
+  it("clears behavior cursors and rows so the corrected rules take effect", () => {
+    const raw = new Database(dbPath);
+    raw.exec(`
+      CREATE TABLE session_behavior (
+        source TEXT NOT NULL, session_id TEXT NOT NULL, model TEXT NOT NULL,
+        session_at TEXT, turns INTEGER DEFAULT 0, tool_calls INTEGER DEFAULT 0,
+        edits_total INTEGER DEFAULT 0, edits_wo_read INTEGER DEFAULT 0,
+        writes_new INTEGER DEFAULT 0, file TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (source, session_id, model, file)
+      );
+      INSERT INTO session_behavior (source, session_id, model, edits_total, file)
+        VALUES ('claude','s1','opus',5,'/f.jsonl');
+      CREATE TABLE ingest_offsets (
+        source TEXT, cursor_key TEXT, cursor_value TEXT, PRIMARY KEY (source, cursor_key)
+      );
+      INSERT INTO ingest_offsets VALUES
+        ('claude','behavior:/f.jsonl','123'),
+        ('claude','last_scan_at','2026'),
+        ('claude','/some/transcript.jsonl','999'),
+        -- v9 already ran to completion on this store, so ONLY a v10 can
+        -- trigger the re-derive.
+        ('_migrations','v9_codex_rederive','2026-08-06T00:00:00Z');
+      CREATE TABLE usage_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, source TEXT, lane TEXT,
+        agent TEXT, model TEXT, session_id TEXT, project TEXT,
+        input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0,
+        cache_read_tokens INTEGER DEFAULT 0, cache_write_tokens INTEGER DEFAULT 0,
+        cache_write_1h_tokens INTEGER DEFAULT 0,
+        reasoning_tokens INTEGER DEFAULT 0, cost_usd_reported REAL,
+        work_ref TEXT, raw_ref TEXT, cwd TEXT, thinking_chars INTEGER,
+        thinking_turns INTEGER, requested_effort TEXT, dedup_key TEXT UNIQUE
+      );
+      INSERT INTO usage_events (agent, model, dedup_key) VALUES ('codex','gpt-5.5','keep-me');
+      PRAGMA user_version = 9;
+    `);
+    raw.close();
+
+    withStore((db) => {
+      // Counts derived under the pre-tool_result rules are wrong (errored
+      // edits counted, overwrites miscounted as creations) and cannot be
+      // patched in place — the files must be re-parsed.
+      expect(db.prepare("SELECT COUNT(*) AS n FROM session_behavior").get()).toEqual({ n: 0 });
+      const cursors = (
+        db
+          .prepare("SELECT cursor_key AS k FROM ingest_offsets WHERE source != '_migrations' ORDER BY k")
+          .all() as { k: string }[]
+      ).map((r) => r.k);
+      // usage cursors and the scan stamp survive — only behavior re-derives.
+      expect(cursors).toEqual(["/some/transcript.jsonl", "last_scan_at"]);
+      // v10 must NOT re-purge codex the way v9 did — that work is done.
+      expect(db.prepare("SELECT COUNT(*) AS n FROM usage_events").get()).toEqual({ n: 1 });
+    }, dbPath);
+  });
+});
+
 describe("v9 migration (re-derive codex + behavior under corrected semantics)", () => {
   it("purges codex usage and the cursors that would block a rebuild", () => {
     const raw = new Database(dbPath);
