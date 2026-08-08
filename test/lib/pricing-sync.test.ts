@@ -79,6 +79,38 @@ function seedEvents(models: [string, string][]): void {
   }, dbPath);
 }
 
+// Provider-prefixed entries: one first-party (zai), two resellers of the
+// same model (openrouter cheaper, novita pricier), one reseller-only model.
+const SUFFIX_DB: PriceDb = {
+  ...PRICE_DB,
+  "zai/glm-4.7": {
+    input_cost_per_token: 6e-7,
+    output_cost_per_token: 2.2e-6,
+    cache_read_input_token_cost: 1.1e-7,
+    litellm_provider: "zai",
+  },
+  "openrouter/z-ai/glm-4.7": {
+    input_cost_per_token: 4e-7,
+    output_cost_per_token: 1.75e-6,
+    litellm_provider: "openrouter",
+  },
+  "novita/zai-org/glm-4.7": {
+    input_cost_per_token: 2.25e-6,
+    output_cost_per_token: 2.5e-6,
+    litellm_provider: "novita",
+  },
+  "cloudflare/@cf/zai-org/glm-9.9": {
+    input_cost_per_token: 1.4e-6,
+    output_cost_per_token: 4.4e-6,
+    litellm_provider: "cloudflare",
+  },
+  "deepinfra/zai-org/glm-9.9": {
+    input_cost_per_token: 1.2e-6,
+    output_cost_per_token: 4e-6,
+    litellm_provider: "deepinfra",
+  },
+};
+
 describe("candidateKeys", () => {
   it("strips the harness context-window suffix", () => {
     expect(candidateKeys("claude-opus-5[1m]")).toContain("claude-opus-5");
@@ -112,10 +144,24 @@ describe("lookupLive", () => {
     expect(lookupLive(PRICE_DB, "claude-opus-5[1m]")?.key).toBe("claude-opus-5");
   });
 
-  it("leaves the 1h rate null for providers without one", () => {
-    // only reachable via the azure/ key, which candidateKeys does not build,
-    // so this is a genuine miss — the report should call it unpriced.
-    expect(lookupLive(PRICE_DB, "gpt-5.6-sol")).toBeNull();
+  it("falls back to a provider-prefixed key when the bare key is absent", () => {
+    // azure is a reseller, but a reseller's real rate beats a silent $0 —
+    // the resolved key is carried in the report so the borrow is visible.
+    expect(lookupLive(PRICE_DB, "gpt-5.6-sol")?.key).toBe("azure/gpt-5.6-sol");
+  });
+
+  it("prefers the first-party provider over resellers of the same model", () => {
+    // openrouter is cheaper here — preference is about provenance, not price.
+    const hit = lookupLive(SUFFIX_DB, "glm-4.7");
+    expect(hit?.key).toBe("zai/glm-4.7");
+    expect(hit?.rate.input_per_m).toBeCloseTo(0.6, 4);
+  });
+
+  it("takes the cheapest reseller when only resellers carry the model", () => {
+    // Same anchor rule the yaml's local shadow rates use (cheapest serious
+    // host) — an optimistic floor, never $0.
+    const hit = lookupLive(SUFFIX_DB, "glm-9.9");
+    expect(hit?.key).toBe("deepinfra/zai-org/glm-9.9");
   });
 
   it("returns null for a model absent upstream", () => {

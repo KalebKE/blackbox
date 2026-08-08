@@ -174,18 +174,76 @@ export function candidateKeys(model: string): string[] {
   return [...new Set(out)];
 }
 
+/**
+ * Providers that RESELL other houses' models (routers, clouds, aggregators).
+ * A first-party entry (zai/, moonshot/, gemini/, deepseek/...) is preferred
+ * over these; when only resellers carry a model, the cheapest one is used —
+ * the same "cheapest serious host" anchor the yaml's local shadow rates use.
+ * This is a routing heuristic over upstream key shapes, not pricing data.
+ */
+const RESELLERS = new Set([
+  "openrouter", "cloudflare", "azure", "azure_ai", "bedrock", "bedrock_converse",
+  "vertex_ai", "vertex_ai-language-models", "deepinfra", "novita", "fireworks_ai",
+  "together_ai", "github_copilot", "sagemaker", "replicate", "gmi", "libertai",
+  "groq", "baseten", "nscale", "hyperbolic", "lambda_ai", "nebius", "cerebras",
+  "sambanova", "featherless_ai", "openrouter_free",
+]);
+
+function priced(e: DbEntry | undefined): e is DbEntry & { input_cost_per_token: number } {
+  return !!e && typeof e.input_cost_per_token === "number";
+}
+
+/**
+ * Last rung of the live lookup: scan for `<any prefix>/<stem>` keys.
+ * candidateKeys covers the bare id and the anthropic/openai spellings; every
+ * OTHER house publishes under its own prefix (zai/glm-4.7, moonshot/kimi-k2.6,
+ * gemini/gemini-2.5-flash), which used to read as "not upstream either" and
+ * silently price real metered traffic at $0. First-party beats resellers;
+ * reseller-only resolves to the cheapest offer rather than nothing.
+ */
+function suffixScan(db: PriceDb, stems: string[]): { key: string; e: DbEntry } | null {
+  for (const stem of stems) {
+    const tail = "/" + stem;
+    const matches = Object.entries(db).filter(([k, e]) => k.endsWith(tail) && priced(e));
+    if (matches.length === 0) continue;
+    const firstParty = matches.filter(([, e]) => e.litellm_provider && !RESELLERS.has(e.litellm_provider));
+    const pool = firstParty.length > 0 ? firstParty : matches;
+    const cost = (e: DbEntry) => (e.input_cost_per_token ?? 0) + (e.output_cost_per_token ?? 0);
+    pool.sort(([ka, a], [kb, b]) => cost(a) - cost(b) || ka.length - kb.length || ka.localeCompare(kb));
+    const [key, e] = pool[0];
+    return { key, e };
+  }
+  return null;
+}
+
 export function lookupLive(db: PriceDb, model: string): { key: string; rate: Rate } | null {
-  for (const k of candidateKeys(model)) {
+  const keys = candidateKeys(model);
+  let hit: { key: string; e: DbEntry } | null = null;
+  for (const k of keys) {
     const e = db[k];
-    if (!e || typeof e.input_cost_per_token !== "number") continue;
+    if (priced(e)) {
+      hit = { key: k, e };
+      break;
+    }
+  }
+  // Stems for the suffix scan: the bare and undated spellings only — the
+  // provider-prefixed and dotted candidate forms are key GUESSES, not ids.
+  if (hit === null) {
+    const stems = keys.filter((k) => !k.includes("/") && !/^(us\.)?anthropic\./.test(k));
+    hit = suffixScan(db, stems);
+  }
+  if (hit === null) return null;
+  {
+    const { key: k, e } = hit;
+    const input = e.input_cost_per_token ?? 0; // both paths guarantee priced(e)
     return {
       key: k,
       rate: {
-        input_per_m: tidy(e.input_cost_per_token * PER_M),
+        input_per_m: tidy(input * PER_M),
         output_per_m: tidy((e.output_cost_per_token ?? 0) * PER_M),
         cache_read_per_m: tidy((e.cache_read_input_token_cost ?? 0) * PER_M),
         cache_write_per_m: tidy(
-          (e.cache_creation_input_token_cost ?? e.input_cost_per_token) * PER_M,
+          (e.cache_creation_input_token_cost ?? input) * PER_M,
         ),
         cache_write_1h_per_m:
           e.cache_creation_input_token_cost_above_1hr != null
@@ -194,7 +252,6 @@ export function lookupLive(db: PriceDb, model: string): { key: string; rate: Rat
       },
     };
   }
-  return null;
 }
 
 // -------------------------------------------------------------------
@@ -206,7 +263,7 @@ export function hostedModels(db: Database.Database): string[] {
   const rows = db
     .prepare(
       `SELECT DISTINCT model FROM usage_events
-       WHERE model IS NOT NULL AND model <> '' AND cost_usd_reported IS NULL
+       WHERE model IS NOT NULL AND model <> '' AND COALESCE(cost_usd_reported, 0) = 0
        ORDER BY model`,
     )
     .all() as { model: string }[];

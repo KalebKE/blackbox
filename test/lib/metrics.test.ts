@@ -872,3 +872,50 @@ describe("spendByAgent", () => {
     expect(by.get("gemini")).toBeCloseTo(2.0, 2);
   });
 });
+
+describe("reported-$0 distrust", () => {
+  it("prices reported-$0 rows with token volume from rates instead of trusting the zero", () => {
+    // litellm reports cost 0.0 for models absent from ITS price DB — that is
+    // "unknown", not "free". Seen live: 572 glm-5.2 events, 53M tokens, $0.
+    withStore((db) => {
+      upsertModelRate(db, {
+        model: "glm-5.2",
+        input_per_m: 1.4,
+        output_per_m: 4.4,
+        cache_read_per_m: 0.26,
+        cache_write_per_m: 1.4,
+        effective_date: "1970-01-01",
+        source: "pricing.yaml@test",
+      });
+      insertUsageEvents(db, [
+        {
+          ts: "2026-07-01T02:00:00Z",
+          source: "litellm",
+          lane: "interactive",
+          agent: "litellm",
+          model: "glm-5.2",
+          session_id: "s9",
+          project: "web",
+          input_tokens: 1_000_000,
+          output_tokens: 1_000_000,
+          cache_read_tokens: 0,
+          cache_write_tokens: 0,
+          reasoning_tokens: 0,
+          cost_usd_reported: 0, // the lie under test
+          work_ref: null,
+          raw_ref: "/x",
+          dedup_key: "z1",
+        },
+      ]);
+    }, dbPath);
+    const rows = byModel("all", dbPath) as { key: string; cost_usd: number }[];
+    const glm = rows.find((r) => r.key === "glm-5.2")!;
+    expect(glm.cost_usd).toBeCloseTo(5.8, 1); // 1M in @1.40 + 1M out @4.40
+  });
+
+  it("still trusts positive reported costs verbatim", () => {
+    const rows = byModel("all", dbPath) as { key: string; cost_usd: number }[];
+    const gem = rows.find((r) => r.key === "gemini-x");
+    expect(gem?.cost_usd).toBeCloseTo(2.0, 2); // seeded reported 2.0
+  });
+});

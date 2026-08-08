@@ -17,7 +17,7 @@ import { unitModelShares } from "./quality";
  *
  * The headline lens is waste-inclusive: `tokens_total` counts every tag's
  * tokens, divided by story points delivered in the window. Cost honors
- * per-row `cost_usd_reported` when present (push/litellm sources) and
+ * per-row `cost_usd_reported` when POSITIVE (push/litellm sources) and
  * otherwise prices tokens via `model_rates`.
  *
  * `window` is a day count or "all". ISO8601 UTC strings sort
@@ -167,13 +167,13 @@ function epochCol(epochs: string[], a: string): string {
 // Column expression (parameterized by table alias) shared by every aggregate.
 function sumCols(a: string, epochs: string[]): string {
   return `
-    SUM(CASE WHEN ${a}cost_usd_reported IS NULL THEN ${a}input_tokens ELSE 0 END) AS p_input,
-    SUM(CASE WHEN ${a}cost_usd_reported IS NULL THEN ${a}output_tokens ELSE 0 END) AS p_output,
-    SUM(CASE WHEN ${a}cost_usd_reported IS NULL THEN ${a}cache_read_tokens ELSE 0 END) AS p_cache_read,
-    SUM(CASE WHEN ${a}cost_usd_reported IS NULL THEN ${a}cache_write_tokens ELSE 0 END) AS p_cache_write,
-    SUM(CASE WHEN ${a}cost_usd_reported IS NULL THEN COALESCE(${a}cache_write_1h_tokens, 0) ELSE 0 END) AS p_cache_write_1h,
-    SUM(CASE WHEN ${a}cost_usd_reported IS NULL THEN ${a}reasoning_tokens ELSE 0 END) AS p_reasoning,
-    COALESCE(SUM(${a}cost_usd_reported), 0) AS reported,
+    SUM(CASE WHEN COALESCE(${a}cost_usd_reported, 0) = 0 THEN ${a}input_tokens ELSE 0 END) AS p_input,
+    SUM(CASE WHEN COALESCE(${a}cost_usd_reported, 0) = 0 THEN ${a}output_tokens ELSE 0 END) AS p_output,
+    SUM(CASE WHEN COALESCE(${a}cost_usd_reported, 0) = 0 THEN ${a}cache_read_tokens ELSE 0 END) AS p_cache_read,
+    SUM(CASE WHEN COALESCE(${a}cost_usd_reported, 0) = 0 THEN ${a}cache_write_tokens ELSE 0 END) AS p_cache_write,
+    SUM(CASE WHEN COALESCE(${a}cost_usd_reported, 0) = 0 THEN COALESCE(${a}cache_write_1h_tokens, 0) ELSE 0 END) AS p_cache_write_1h,
+    SUM(CASE WHEN COALESCE(${a}cost_usd_reported, 0) = 0 THEN ${a}reasoning_tokens ELSE 0 END) AS p_reasoning,
+    COALESCE(SUM(CASE WHEN ${a}cost_usd_reported > 0 THEN ${a}cost_usd_reported END), 0) AS reported,
     -- COALESCE per column: SQL NULL propagates through +, so one NULL token
     -- column would drop the WHOLE row from the token total while its cost
     -- still counted.
@@ -867,7 +867,7 @@ export function cacheEconomics(
       SUM(COALESCE(${a}cache_write_tokens, 0)) AS writes,
       SUM(COALESCE(${a}cache_write_1h_tokens, 0)) AS writes1h`;
     const priced = (a: string) =>
-      `${a}agent NOT IN ${localAgentsSql()} AND ${a}cost_usd_reported IS NULL`;
+      `${a}agent NOT IN ${localAgentsSql()} AND COALESCE(${a}cost_usd_reported, 0) = 0`;
 
     let rows: { model: string | null; epoch: string; reads: number; writes: number; writes1h: number }[];
     if (tag == null) {

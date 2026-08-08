@@ -168,7 +168,10 @@ function pricedSegments(
 
   const priceOf = (row: (typeof rows)[number]): number => {
     if (local.includes(row.agent ?? "")) return 0; // shadow dollars are not spend
-    if (row.reported !== null) return row.reported;
+    // Trust a reported cost only when it is POSITIVE. litellm reports 0.0
+    // (not NULL) for models absent from ITS price DB — that is "unknown",
+    // not "free"; those rows get priced from our rates like NULL ones.
+    if (row.reported !== null && row.reported > 0) return row.reported;
     const epoch = epochs.filter((d) => d <= row.ts).at(-1) ?? epochs[0] ?? "1970-01-01";
     return costFromRates(matchAt(rates, row.model ?? "", epoch), {
       input_tokens: row.i,
