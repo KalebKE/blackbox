@@ -243,6 +243,10 @@ export const paths = {
   pricingCacheFile: (): string =>
     process.env.BLACKBOX_PRICING_CACHE ??
     path.join(home, ".blackbox", "litellm-prices.json"),
+  /** Cached, pre-converted copy of OpenRouter's public models API. */
+  openrouterCacheFile: (): string =>
+    process.env.BLACKBOX_OPENROUTER_CACHE ??
+    path.join(process.env.BLACKBOX_HOME ?? path.join(home, ".blackbox"), "openrouter-prices.json"),
   /** Cached copy of the community subscription-plan catalog. */
   subscriptionCacheFile: (): string =>
     process.env.BLACKBOX_SUBS_CACHE ??

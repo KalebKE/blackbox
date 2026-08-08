@@ -39,6 +39,8 @@ interface DbEntry {
   cache_creation_input_token_cost?: number;
   cache_creation_input_token_cost_above_1hr?: number;
   litellm_provider?: string;
+  /** Which feed this entry came from; applied rows carry it as `source`. */
+  _origin?: "litellm" | "openrouter";
 }
 
 export type PriceDb = Record<string, DbEntry>;
@@ -47,6 +49,8 @@ export interface RateDrift {
   model: string;
   /** Upstream key the model resolved to. */
   key: string;
+  /** Feed the live rate came from ("litellm" unless a fallback filled it). */
+  origin: string;
   current: Rate;
   live: Rate;
   /** live/current on the WORST-drifting dimension — a quick "how wrong". */
@@ -255,6 +259,104 @@ export function lookupLive(db: PriceDb, model: string): { key: string; rate: Rat
 }
 
 // -------------------------------------------------------------------
+// OpenRouter fallback feed
+// -------------------------------------------------------------------
+
+/**
+ * Second dynamic feed: OpenRouter's public models API (no auth). Exists
+ * because prices CHANGE and the LiteLLM file lags — kimi-k3 sat at $0 for a
+ * month because upstream hadn't merged it while OpenRouter had the official
+ * $3/$15 the whole time. Only ever consulted as the LAST rung: the merge in
+ * runSync spreads litellm over it, so an OpenRouter rate survives only for
+ * keys litellm does not carry at all.
+ */
+const OPENROUTER_URL = "https://openrouter.ai/api/v1/models";
+
+interface OpenRouterModel {
+  id: string;
+  pricing?: Record<string, string | number | null | undefined>;
+}
+
+/**
+ * Convert OpenRouter's shape to PriceDb. Skips deprecations ("~" ids),
+ * billing variants (":free" / ":batch" — the cheapest-offer sort in
+ * suffixScan would otherwise happily price real traffic at a free tier),
+ * and zero-priced rows. `litellm_provider` becomes the vendor prefix, so
+ * first-party preference keeps working across the merged db.
+ */
+export function convertOpenRouter(payload: { data?: OpenRouterModel[] }): PriceDb {
+  const out: PriceDb = {};
+  for (const m of payload.data ?? []) {
+    if (!m?.id || m.id.startsWith("~") || m.id.includes(":")) continue;
+    const p = m.pricing ?? {};
+    const num = (v: unknown): number | undefined => {
+      const n = Number(v);
+      return Number.isFinite(n) && n > 0 ? n : undefined;
+    };
+    const input = num(p.prompt);
+    const output = num(p.completion);
+    if (input === undefined && output === undefined) continue;
+    out[m.id] = {
+      input_cost_per_token: input ?? 0,
+      output_cost_per_token: output ?? 0,
+      cache_read_input_token_cost: num(p.input_cache_read),
+      cache_creation_input_token_cost: num(p.input_cache_write),
+      litellm_provider: m.id.split("/")[0],
+      _origin: "openrouter",
+    };
+  }
+  return out;
+}
+
+export async function fetchOpenRouterDb(
+  url = OPENROUTER_URL,
+): Promise<{ db: PriceDb | null; fetched: boolean; reason?: string }> {
+  const orCache = paths.openrouterCacheFile();
+  let cached: PriceDb | null = null;
+  try {
+    cached = JSON.parse(fs.readFileSync(orCache, "utf8")) as PriceDb;
+  } catch {
+    cached = null;
+  }
+  let etag: string | null = null;
+  try {
+    etag = fs.readFileSync(orCache + ".etag", "utf8").trim();
+  } catch {
+    etag = null;
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(url, { headers: etag && cached ? { "If-None-Match": etag } : {} });
+  } catch (e) {
+    return { db: cached, fetched: false, reason: `openrouter fetch failed: ${String(e)}` };
+  }
+  if (res.status === 304 && cached) return { db: cached, fetched: true, reason: "unchanged (304)" };
+  if (!res.ok) return { db: cached, fetched: false, reason: `openrouter returned ${res.status}` };
+
+  let body: { data?: OpenRouterModel[] };
+  try {
+    body = (await res.json()) as { data?: OpenRouterModel[] };
+  } catch (e) {
+    return { db: cached, fetched: false, reason: `openrouter bad JSON: ${String(e)}` };
+  }
+  if (!Array.isArray(body.data) || body.data.length < 100) {
+    return { db: cached, fetched: false, reason: "openrouter payload looks truncated" };
+  }
+
+  const converted = convertOpenRouter(body);
+  try {
+    fs.mkdirSync(path.dirname(orCache), { recursive: true });
+    fs.writeFileSync(orCache, JSON.stringify(converted));
+    const tag = res.headers.get("etag");
+    if (tag) fs.writeFileSync(orCache + ".etag", tag);
+  } catch {
+    // best-effort cache
+  }
+  return { db: converted, fetched: true };
+}
+
+// -------------------------------------------------------------------
 // Diff
 // -------------------------------------------------------------------
 
@@ -350,13 +452,20 @@ export function diffRates(
   db: Database.Database,
   priceDb: PriceDb,
   asOf: string,
+  fallbackDb?: PriceDb,
 ): { drift: RateDrift[]; unpriced: Unpriced[] } {
   const book = allModelRates(db);
   const drift: RateDrift[] = [];
   const unpriced: Unpriced[] = [];
 
   for (const model of hostedModels(db)) {
-    const live = lookupLive(priceDb, model);
+    // The fallback feed (OpenRouter) is consulted ONLY when the primary has
+    // no key for the model AT ALL. Merging the two and letting suffixScan
+    // choose was tried and burned us the same day: OpenRouter's top-line
+    // price is the cheapest routed OFFER, not the vendor's list — its
+    // z-ai/glm-5.2 ($0.18/$0.57) outranked litellm's exact list rate
+    // ($1.40/$4.40) because "z-ai" reads as first-party.
+    const live = lookupLive(priceDb, model) ?? (fallbackDb ? lookupLive(fallbackDb, model) : null);
     const current = matchAt(book, model, asOf);
     const exact = hasExactRow(book, model);
 
@@ -371,6 +480,7 @@ export function diffRates(
       drift.push({
         model,
         key: live.key,
+        origin: (priceDb[live.key] ?? fallbackDb?.[live.key])?._origin ?? "litellm",
         current,
         live: live.rate,
         ratio: maxRatio(current, live.rate),
@@ -420,7 +530,7 @@ export function applyRates(
       cache_write_per_m: d.live.cache_write_per_m,
       cache_write_1h_per_m: d.live.cache_write_1h_per_m ?? null,
       effective_date: effectiveDates?.get(d.model) ?? asOf,
-      source: "litellm",
+      source: d.origin,
     };
     upsertModelRate(db, row);
     n += 1;

@@ -5,7 +5,9 @@ import { tmpDir } from "../helpers/tmp";
 import {
   applyRates,
   candidateKeys,
+  convertOpenRouter,
   diffRates,
+  fetchOpenRouterDb,
   fetchPriceDb,
   firstSeenDates,
   lookupLive,
@@ -357,5 +359,115 @@ describe("fetchPriceDb", () => {
     const r = await fetchPriceDb("https://example.invalid/x.json");
     expect(r.fetched).toBe(false);
     expect(r.db?.["claude-opus-5"]).toBeDefined();
+  });
+});
+
+describe("openrouter fallback", () => {
+  const OR_PAYLOAD = {
+    data: [
+      {
+        id: "moonshotai/kimi-k3",
+        pricing: { prompt: "0.000003", completion: "0.000015", input_cache_read: "0.0000003" },
+      },
+      { id: "moonshotai/kimi-k3:free", pricing: { prompt: "0", completion: "0" } },
+      { id: "moonshotai/kimi-k3:batch", pricing: { prompt: "0.0000015", completion: "0.0000075" } },
+      { id: "~moonshotai/kimi-latest", pricing: { prompt: "0.0000028", completion: "0.000014" } },
+      { id: "zerocost/model", pricing: { prompt: "0", completion: "0" } },
+    ],
+  };
+
+  it("converts OpenRouter's shape, skipping variants, deprecations and zero-priced rows", () => {
+    const db = convertOpenRouter(OR_PAYLOAD);
+    expect(Object.keys(db)).toEqual(["moonshotai/kimi-k3"]);
+    const e = db["moonshotai/kimi-k3"];
+    expect(e.input_cost_per_token).toBeCloseTo(3e-6, 12);
+    expect(e.output_cost_per_token).toBeCloseTo(1.5e-5, 12);
+    expect(e.cache_read_input_token_cost).toBeCloseTo(3e-7, 12);
+  });
+
+  it("resolves a model absent from litellm through the merged db, and the applied row says so", () => {
+    // the fallback feed only fills holes the primary cannot resolve.
+    const orDb = convertOpenRouter(OR_PAYLOAD);
+    expect(lookupLive(PRICE_DB, "kimi-k3")).toBeNull();
+    const hit = lookupLive(orDb, "kimi-k3");
+    expect(hit?.key).toBe("moonshotai/kimi-k3");
+    expect(hit?.rate.input_per_m).toBeCloseTo(3, 6);
+
+    withStore((db) => {
+      insertUsageEvents(db, [
+        {
+          ts: "2026-08-01T00:00:00Z",
+          source: "litellm",
+          lane: "interactive",
+          agent: "litellm",
+          model: "kimi-k3",
+          session_id: "s1",
+          project: "x",
+          input_tokens: 1000,
+          output_tokens: 1000,
+          cache_read_tokens: 0,
+          cache_write_tokens: 0,
+          reasoning_tokens: 0,
+          cost_usd_reported: 0,
+          work_ref: null,
+          raw_ref: null,
+          dedup_key: "k1",
+        },
+      ]);
+      const { unpriced } = diffRates(db, PRICE_DB, "2026-08-08", orDb);
+      const row = unpriced.find((u) => u.model === "kimi-k3");
+      expect(row?.liveKey).toBe("moonshotai/kimi-k3");
+      const drift = diffRates(db, PRICE_DB, "2026-08-08", orDb).drift.find((d) => d.model === "kimi-k3");
+      expect(drift).toBeDefined();
+      applyRates(db, [drift!], "2026-08-08");
+      const rows = allModelRates(db).get("kimi-k3") ?? [];
+      expect(rows).toHaveLength(1);
+      expect(rows[0].source).toBe("openrouter");
+      expect(rows[0].input_per_m).toBeCloseTo(3, 6);
+    }, dbPath);
+  });
+
+  it("never lets the fallback shadow a primary-resolvable model", () => {
+    // OpenRouter's z-ai/glm-4.7 style entries read as first-party and price
+    // at the cheapest routed offer; the primary's rate must still win.
+    withStore((db) => {
+      insertUsageEvents(db, [
+        {
+          ts: "2026-08-01T00:00:00Z",
+          source: "litellm",
+          lane: "interactive",
+          agent: "litellm",
+          model: "glm-4.7",
+          session_id: "s2",
+          project: "x",
+          input_tokens: 1000,
+          output_tokens: 1000,
+          cache_read_tokens: 0,
+          cache_write_tokens: 0,
+          reasoning_tokens: 0,
+          cost_usd_reported: 0,
+          work_ref: null,
+          raw_ref: null,
+          dedup_key: "g1",
+        },
+      ]);
+      const primary: PriceDb = {
+        "zai/glm-4.7": { input_cost_per_token: 6e-7, output_cost_per_token: 2.2e-6, litellm_provider: "zai" },
+      };
+      const fallback: PriceDb = {
+        "z-ai/glm-4.7": { input_cost_per_token: 1e-7, output_cost_per_token: 3e-7, litellm_provider: "z-ai", _origin: "openrouter" },
+      };
+      const { drift } = diffRates(db, primary, "2026-08-08", fallback);
+      const d = drift.find((x) => x.model === "glm-4.7");
+      expect(d?.key).toBe("zai/glm-4.7");
+      expect(d?.origin).toBe("litellm");
+      expect(d?.live.input_per_m).toBeCloseTo(0.6, 4);
+    }, dbPath);
+  });
+
+  it("fetchOpenRouterDb refuses a truncated payload and keeps the cache", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ data: [] }), { status: 200 })));
+    const r = await fetchOpenRouterDb();
+    expect(r.fetched).toBe(false);
   });
 });

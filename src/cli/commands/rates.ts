@@ -4,8 +4,10 @@ import { withStore } from "../../lib/store";
 import {
   applyRates,
   diffRates,
+  fetchOpenRouterDb,
   fetchPriceDb,
   firstSeenDates,
+  type PriceDb,
   type RateDrift,
   type SyncReport,
   type Unpriced,
@@ -115,7 +117,14 @@ async function runSync(argv: string[]): Promise<number> {
   const backfill = hasFlag(argv, "--backfill-initial");
   const asOf = today();
 
-  const { db: priceDb, fetched, reason } = await fetchPriceDb(DB_URL);
+  const { db: priceDb, fetched: lFetched, reason: lReason } = await fetchPriceDb(DB_URL);
+  // Second feed, LAST rung — passed to diffRates as an explicit fallback,
+  // never merged: OpenRouter prices are the cheapest routed offer, and a
+  // merge let them shadow litellm's exact list rates (see diffRates).
+  const or = await fetchOpenRouterDb();
+  if (!or.fetched && !json) console.warn(`openrouter feed not refreshed: ${or.reason}`);
+  const fetched = lFetched || or.fetched;
+  const reason = lReason ?? or.reason;
   // Piggyback the subscription-plan catalog on the same daily touchpoint.
   // Failure is a shrug: the effective-dollar lane just keeps its cached fees.
   const subs = await fetchPlans();
@@ -134,7 +143,7 @@ async function runSync(argv: string[]): Promise<number> {
   }
 
   return withStore((store) => {
-    const { drift, unpriced } = diffRates(store, priceDb, asOf);
+    const { drift, unpriced } = diffRates(store, priceDb, asOf, or.db ?? undefined);
     let applied = 0;
     if (apply && fetched) {
       applied = applyRates(store, drift, asOf, backfill ? firstSeenDates(store) : undefined);
