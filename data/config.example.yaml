@@ -74,6 +74,13 @@ repos:
 #   skeleton_crew:
 #     root: ~/.skeleton-crew
 
+# --- Agent Loop Telemetry API -----------------------------------------
+# Bearer auth is required by default. Only enable the loopback bypass when
+# the dashboard is bound directly to localhost, never behind a proxy.
+# agent_loop:
+#   bearer_token: replace-me
+#   allow_loopback_unauthenticated: false
+
 # --- Judge (optional LLM-as-judge, explicit spend via `blackbox judge`) --
 # judge:
 #   url: http://localhost:4000/v1/chat/completions

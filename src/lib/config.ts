@@ -91,6 +91,13 @@ const configSchema = z
       })
       .passthrough()
       .optional(),
+    agent_loop: z
+      .object({
+        bearer_token: z.string().optional(),
+        allow_loopback_unauthenticated: z.boolean().optional(),
+      })
+      .passthrough()
+      .optional(),
     integrations: z
       .object({
         skeleton_crew: z.object({ root: z.string().optional() }).passthrough().optional(),
@@ -101,6 +108,25 @@ const configSchema = z
   .passthrough();
 
 export type BlackboxConfig = z.infer<typeof configSchema>;
+
+export interface AgentLoopApiConfig {
+  bearerToken: string | null;
+  allowLoopbackUnauthenticated: boolean;
+}
+
+/** Authentication boundary for the independently deployable telemetry API. */
+export function agentLoopApiConfig(): AgentLoopApiConfig {
+  const cfg = loadConfig().agent_loop;
+  const envBypass = process.env.BLACKBOX_AGENT_LOOP_ALLOW_LOOPBACK;
+  return {
+    bearerToken:
+      process.env.BLACKBOX_AGENT_LOOP_TOKEN?.trim() || cfg?.bearer_token?.trim() || null,
+    allowLoopbackUnauthenticated:
+      envBypass === undefined
+        ? (cfg?.allow_loopback_unauthenticated ?? false)
+        : !["0", "false", "no", "off"].includes(envBypass.trim().toLowerCase()),
+  };
+}
 
 /**
  * A section key whose children are all commented out parses as null

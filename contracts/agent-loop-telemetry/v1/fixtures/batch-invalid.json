@@ -1,0 +1,17 @@
+{
+  "schema_version": "1.0",
+  "observations": [
+    {
+      "schema_version": "1.0",
+      "event_id": "evt-invalid-no-run",
+      "event_name": "agent_loop.run.completed",
+      "occurred_at": "2026-08-08T18:10:02.000-07:00",
+      "producer": { "name": "example", "version": "1", "environment": "test" },
+      "loop": { "name": "software-delivery", "version": "1" },
+      "task_id": "wi-invalid",
+      "episode_id": "wi-invalid:1",
+      "attributes": {},
+      "payload": { "status": "completed" }
+    }
+  ]
+}

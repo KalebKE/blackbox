@@ -1,0 +1,172 @@
+{
+  "schema_version": "1.0",
+  "observations": [
+    {
+      "schema_version": "1.0",
+      "event_id": "evt-wi-42-admitted",
+      "event_name": "agent_loop.task.admitted",
+      "occurred_at": "2026-08-08T18:00:00.000Z",
+      "producer": { "name": "skeleton-crew", "version": "0.9.0", "environment": "dev" },
+      "loop": { "name": "software-delivery", "version": "3" , "pipeline": "default" },
+      "task_id": "wi-42",
+      "episode_id": "wi-42:1",
+      "attempt_id": "1",
+      "attributes": { "repo": "example", "task_type": "fix", "labels": ["backend"] },
+      "payload": {
+        "repo": "example",
+        "task_type": "fix",
+        "complexity": { "dispersion": "local", "estimated_files": 3 },
+        "unknown_future_field": { "must": "survive" }
+      }
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "evt-wi-42-route",
+      "event_name": "agent_loop.route.decided",
+      "occurred_at": "2026-08-08T18:00:01.000Z",
+      "producer": { "name": "skeleton-crew", "version": "0.9.0", "environment": "dev" },
+      "loop": { "name": "software-delivery", "version": "3" },
+      "task_id": "wi-42",
+      "episode_id": "wi-42:1",
+      "attempt_id": "1",
+      "stage": "implementing",
+      "trace_id": "0af7651916cd43dd8448eb211c80319c",
+      "span_id": "b7ad6b7169203331",
+      "attributes": {},
+      "payload": {
+        "selected": { "arm_id": "openai/gpt-5.6-sol/high/codex", "model": "gpt-5.6-sol", "provider": "openai", "effort": "high", "agent": "codex", "runtime": "codex", "scaffold_version": "crew-3", "prompt_profile_version": "implementing-2", "tool_profile_version": "coding-full-1", "policy_version": "pareto-explore-1", "billing_plan_id": "chatgpt-pro", "billing_mode": "subscription" },
+        "candidates": [
+          { "arm_id": "openai/gpt-5.6-sol/high/codex", "model": "gpt-5.6-sol", "provider": "openai", "effort": "high", "eligible": true, "selection_probability": 0.5 },
+          { "arm_id": "anthropic/claude-sonnet-4-6/high/claude-code", "model": "claude-sonnet-4-6", "provider": "anthropic", "effort": "high", "eligible": true, "selection_probability": 0.5 }
+        ],
+        "selection_probability": 0.5,
+        "policy": { "name": "pareto-explore", "version": "1" },
+        "budgets": { "total_tokens": 200000, "cost_usd": 20, "duration_ms": 1800000 }
+      }
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "evt-wi-42-run-start",
+      "event_name": "agent_loop.run.started",
+      "occurred_at": "2026-08-08T18:00:02.000Z",
+      "producer": { "name": "skeleton-crew", "version": "0.9.0", "environment": "dev" },
+      "loop": { "name": "software-delivery", "version": "3" },
+      "task_id": "wi-42",
+      "episode_id": "wi-42:1",
+      "attempt_id": "1",
+      "run_id": "run-wi-42-impl-1",
+      "stage": "implementing",
+      "attributes": {},
+      "payload": {
+        "arm": { "arm_id": "openai/gpt-5.6-sol/high/codex", "model": "gpt-5.6-sol", "provider": "openai", "effort": "high", "agent": "codex" },
+        "status": "running"
+      }
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "evt-wi-42-run-complete",
+      "event_name": "agent_loop.run.completed",
+      "occurred_at": "2026-08-08T18:10:02.000Z",
+      "producer": { "name": "skeleton-crew", "version": "0.9.0", "environment": "dev" },
+      "loop": { "name": "software-delivery", "version": "3" },
+      "task_id": "wi-42",
+      "episode_id": "wi-42:1",
+      "attempt_id": "1",
+      "run_id": "run-wi-42-impl-1",
+      "stage": "implementing",
+      "attributes": {},
+      "payload": {
+        "arm": { "arm_id": "openai/gpt-5.6-sol/high/codex", "model": "gpt-5.6-sol", "provider": "openai", "effort": "high", "agent": "codex" },
+        "status": "completed",
+        "duration_ms": 600000,
+        "usage": {
+          "input_tokens": 12000,
+          "output_tokens": 3200,
+          "cache_read_tokens": 8000,
+          "cache_write_tokens": 0,
+          "cache_write_1h_tokens": 0,
+          "reasoning_tokens": 1400,
+          "tool_calls": 18
+        },
+        "costs": {
+          "charged_usd": 0,
+          "marginal_usd": 0,
+          "api_equivalent_usd": 1.84,
+          "currency": "USD",
+          "billing_plan_id": "chatgpt-pro",
+          "billing_mode": "subscription",
+          "price_book_version": "2026-08-08"
+        }
+      }
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "evt-wi-42-eval",
+      "event_name": "agent_loop.evaluation.recorded",
+      "occurred_at": "2026-08-08T18:11:00.000Z",
+      "producer": { "name": "skeleton-crew", "version": "0.9.0", "environment": "dev" },
+      "loop": { "name": "software-delivery", "version": "3" },
+      "task_id": "wi-42",
+      "episode_id": "wi-42:1",
+      "attempt_id": "1",
+      "run_id": "run-wi-42-impl-1",
+      "stage": "local_review",
+      "attributes": {},
+      "payload": {
+        "verdict": "pass",
+        "score": 0.97,
+        "evaluator": { "name": "local-review", "version": "2" },
+        "metrics": { "tests_passed": 42, "tests_failed": 0 }
+      }
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "evt-wi-42-completed",
+      "event_name": "agent_loop.task.completed",
+      "occurred_at": "2026-08-08T18:15:00.000Z",
+      "producer": { "name": "skeleton-crew", "version": "0.9.0", "environment": "dev" },
+      "loop": { "name": "software-delivery", "version": "3" },
+      "task_id": "wi-42",
+      "episode_id": "wi-42:1",
+      "attempt_id": "1",
+      "run_id": "run-wi-42-impl-1",
+      "stage": "merged",
+      "attributes": {},
+      "payload": {
+        "status": "merged",
+        "success": true,
+        "delivered_ref": "example@abc123",
+        "merge_sha": "abc123def456",
+        "costs": {
+          "charged_usd": 0.08,
+          "marginal_usd": 0.08,
+          "api_equivalent_usd": 2.04,
+          "currency": "USD",
+          "billing_plan_id": null,
+          "billing_mode": "mixed",
+          "price_book_version": "2026-08-08"
+        }
+      }
+    },
+    {
+      "schema_version": "1.0",
+      "event_id": "evt-wi-42-quality",
+      "event_name": "agent_loop.quality.updated",
+      "occurred_at": "2026-08-15T18:15:00.000Z",
+      "producer": { "name": "blackbox", "version": "0.3.0", "environment": "dev" },
+      "loop": { "name": "software-delivery", "version": "3" },
+      "task_id": "wi-42",
+      "episode_id": "wi-42:1",
+      "run_id": "run-wi-42-impl-1",
+      "attributes": {},
+      "payload": {
+        "quality": {
+          "clean": true,
+          "reworked": false,
+          "verifier": "git-seven-day-rework",
+          "observed_after_ms": 604800000
+        }
+      }
+    }
+  ]
+}

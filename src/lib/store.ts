@@ -11,10 +11,11 @@ import { config, openWritable } from "./db";
  *
  * Tables: usage_events, work_units, model_rates, ingest_offsets,
  * usage_event_tags / session_tags / work_unit_tags (v2), session_behavior
- * (v3), repo_events (v6).
+ * (v3), repo_events (v6), and the agent-loop observation ledger/read models
+ * (v11).
  */
 
-export const SCHEMA_VERSION = 10;
+export const SCHEMA_VERSION = 11;
 
 const DDL = [
   `CREATE TABLE IF NOT EXISTS usage_events (
@@ -217,6 +218,13 @@ export function ensureSchema(db: Database.Database): void {
     migrateV8(db);
   if (v < 9 || v9Pending(db)) migrateV9(db);
   if (v < 10 || v10Pending(db)) migrateV10(db);
+  if (
+    v < 11 ||
+    !tableExists(db, "agent_loop_observations") ||
+    !columnExists(db, "agent_loop_decisions", "billing_mode") ||
+    !triggerExists(db, "agent_loop_observations_no_update")
+  )
+    migrateV11(db);
   if (v < SCHEMA_VERSION) db.pragma(`user_version = ${SCHEMA_VERSION}`);
 }
 
@@ -224,6 +232,13 @@ function tableExists(db: Database.Database, table: string): boolean {
   const row = db
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
     .get(table);
+  return row !== undefined;
+}
+
+function triggerExists(db: Database.Database, trigger: string): boolean {
+  const row = db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = ?")
+    .get(trigger);
   return row !== undefined;
 }
 
@@ -399,6 +414,188 @@ function migrateV10(db: Database.Database): void {
   db.exec("DELETE FROM ingest_offsets WHERE cursor_key LIKE 'behavior:%'");
   db.exec("DELETE FROM session_behavior");
   putOffset(db, "_migrations", V10_SENTINEL, new Date().toISOString());
+}
+
+// v11: Agent Loop Telemetry Contract v1.
+//
+// The observation ledger is immutable: an event_id is inserted once and its
+// complete envelope is retained. The tables beside it are disposable read
+// models rebuilt deterministically from that ledger; no producer depends on
+// Blackbox's private schema and Blackbox never has to write another service's
+// database to learn from its runs.
+const V11_DDL = [
+  `CREATE TABLE IF NOT EXISTS agent_loop_observations (
+    event_id TEXT PRIMARY KEY,
+    schema_version TEXT NOT NULL,
+    event_name TEXT NOT NULL,
+    occurred_at TEXT NOT NULL,
+    producer_name TEXT NOT NULL,
+    producer_version TEXT NOT NULL,
+    producer_environment TEXT NOT NULL,
+    loop_name TEXT NOT NULL,
+    loop_version TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    episode_id TEXT NOT NULL,
+    attempt_id TEXT,
+    run_id TEXT,
+    stage TEXT,
+    trace_id TEXT,
+    span_id TEXT,
+    attributes_json TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    envelope_json TEXT NOT NULL,
+    content_sha256 TEXT NOT NULL,
+    received_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_agent_loop_observations_time
+     ON agent_loop_observations(occurred_at, event_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_agent_loop_observations_task
+     ON agent_loop_observations(task_id, episode_id, occurred_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_agent_loop_observations_name
+     ON agent_loop_observations(event_name, occurred_at)`,
+  `CREATE TRIGGER IF NOT EXISTS agent_loop_observations_no_update
+     BEFORE UPDATE ON agent_loop_observations
+     BEGIN SELECT RAISE(ABORT, 'agent_loop_observations is immutable'); END`,
+  `CREATE TRIGGER IF NOT EXISTS agent_loop_observations_no_delete
+     BEFORE DELETE ON agent_loop_observations
+     BEGIN SELECT RAISE(ABORT, 'agent_loop_observations is immutable'); END`,
+  `CREATE TABLE IF NOT EXISTS agent_loop_tasks (
+    task_id TEXT NOT NULL,
+    episode_id TEXT NOT NULL,
+    admitted_event_id TEXT,
+    occurred_at TEXT,
+    producer_name TEXT,
+    loop_name TEXT,
+    loop_version TEXT,
+    repo TEXT,
+    task_type TEXT,
+    attributes_json TEXT NOT NULL DEFAULT '{}',
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (task_id, episode_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS agent_loop_decisions (
+    event_id TEXT PRIMARY KEY,
+    occurred_at TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    episode_id TEXT NOT NULL,
+    attempt_id TEXT,
+    stage TEXT,
+    trace_id TEXT,
+    span_id TEXT,
+    arm_id TEXT NOT NULL,
+    model TEXT NOT NULL,
+    provider TEXT,
+    effort TEXT,
+    agent TEXT,
+    runtime TEXT,
+    scaffold_version TEXT,
+    prompt_profile_version TEXT,
+    tool_profile_version TEXT,
+    policy_name TEXT,
+    policy_version TEXT,
+    billing_plan_id TEXT,
+    billing_mode TEXT,
+    selection_probability REAL,
+    candidates_json TEXT NOT NULL DEFAULT '[]',
+    budgets_json TEXT NOT NULL DEFAULT '{}',
+    payload_json TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_agent_loop_decisions_task
+     ON agent_loop_decisions(task_id, episode_id, occurred_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_agent_loop_decisions_arm
+     ON agent_loop_decisions(arm_id, occurred_at)`,
+  `CREATE TABLE IF NOT EXISTS agent_loop_runs (
+    run_id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    episode_id TEXT NOT NULL,
+    attempt_id TEXT,
+    stage TEXT,
+    trace_id TEXT,
+    span_id TEXT,
+    started_event_id TEXT,
+    completed_event_id TEXT,
+    started_at TEXT,
+    completed_at TEXT,
+    status TEXT,
+    arm_id TEXT,
+    model TEXT,
+    provider TEXT,
+    effort TEXT,
+    agent TEXT,
+    runtime TEXT,
+    scaffold_version TEXT,
+    prompt_profile_version TEXT,
+    tool_profile_version TEXT,
+    policy_version TEXT,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_write_1h_tokens INTEGER NOT NULL DEFAULT 0,
+    reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+    tool_calls INTEGER NOT NULL DEFAULT 0,
+    charged_usd REAL NOT NULL DEFAULT 0,
+    marginal_usd REAL NOT NULL DEFAULT 0,
+    api_equivalent_usd REAL NOT NULL DEFAULT 0,
+    currency TEXT,
+    billing_plan_id TEXT,
+    billing_mode TEXT,
+    price_book_version TEXT,
+    duration_ms INTEGER,
+    error TEXT,
+    payload_json TEXT NOT NULL DEFAULT '{}'
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_agent_loop_runs_task
+     ON agent_loop_runs(task_id, episode_id, completed_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_agent_loop_runs_arm
+     ON agent_loop_runs(arm_id, completed_at)`,
+  `CREATE TABLE IF NOT EXISTS agent_loop_evaluations (
+    event_id TEXT PRIMARY KEY,
+    occurred_at TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    episode_id TEXT NOT NULL,
+    attempt_id TEXT,
+    run_id TEXT,
+    stage TEXT,
+    verdict TEXT NOT NULL,
+    score REAL,
+    evaluator_name TEXT,
+    evaluator_version TEXT,
+    metrics_json TEXT NOT NULL DEFAULT '{}',
+    payload_json TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_agent_loop_evaluations_run
+     ON agent_loop_evaluations(run_id, occurred_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_agent_loop_evaluations_task
+     ON agent_loop_evaluations(task_id, episode_id, occurred_at)`,
+  `CREATE TABLE IF NOT EXISTS agent_loop_outcomes (
+    task_id TEXT NOT NULL,
+    episode_id TEXT NOT NULL,
+    completion_event_id TEXT,
+    quality_event_id TEXT,
+    run_id TEXT,
+    status TEXT,
+    success INTEGER,
+    delivered_ref TEXT,
+    merge_sha TEXT,
+    completed_at TEXT,
+    quality_updated_at TEXT,
+    quality_json TEXT NOT NULL DEFAULT '{}',
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (task_id, episode_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_agent_loop_outcomes_completed
+     ON agent_loop_outcomes(completed_at, success)`,
+];
+
+function migrateV11(db: Database.Database): void {
+  for (const stmt of V11_DDL) db.exec(stmt);
+  if (!columnExists(db, "agent_loop_decisions", "billing_plan_id")) {
+    db.exec("ALTER TABLE agent_loop_decisions ADD COLUMN billing_plan_id TEXT");
+  }
+  if (!columnExists(db, "agent_loop_decisions", "billing_mode")) {
+    db.exec("ALTER TABLE agent_loop_decisions ADD COLUMN billing_mode TEXT");
+  }
 }
 
 // v1 → v2: the re-derivable cwd fact, tag join tables, lane→tag backfill.

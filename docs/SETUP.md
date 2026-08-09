@@ -77,6 +77,8 @@ The full commented reference is [`data/config.example.yaml`](../data/config.exam
 | `subscriptions` | — | `{}` | agent → plan id (e.g. `claude-code: claude-max-20x`); turns list-$ into effective-$ on the dashboard. Catalog cached at `~/.blackbox/subscription-plans.json` (`BLACKBOX_SUBS_CACHE`), refreshed by `blackbox rates --check` |
 | `judge.url / model` | `BLACKBOX_JUDGE_URL/KEY` | localhost:4000, `gemini-flash` | optional LLM-as-judge |
 | `integrations.skeleton_crew.root` | `BLACKBOX_EVENTS_DB` (db path) | `~/.skeleton-crew` | optional pipeline integration; absent = everything interactive |
+| `agent_loop.bearer_token` | `BLACKBOX_AGENT_LOOP_TOKEN` | unset | Bearer token for Agent Loop ingestion/evidence API |
+| `agent_loop.allow_loopback_unauthenticated` | `BLACKBOX_AGENT_LOOP_ALLOW_LOOPBACK` | `false` | explicit localhost-only development bypass; never enable behind a proxy/public listener |
 
 Config precedence everywhere: **env var > config.yaml section > legacy file >
 default**. Legacy fallback is per-section: once a `repos:` section exists in
