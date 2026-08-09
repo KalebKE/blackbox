@@ -141,55 +141,13 @@ export default async function EfficiencyPage({
       {/* COST OF OUTPUT */}
       <section className="section">
         <div className="section-header">Cost of Output ({windowLabel})</div>
-        <div className="kpi-grid">
+        <div className="kpi-grid kpi-grid-2row">
           <div className="kpi-card kpi-accent">
             <div className="kpi-label">$ / Clean Delivery</div>
             <div className="kpi-value">
               {output.cost_per_clean === null ? "—" : fmtMoney(output.cost_per_clean)}
             </div>
           </div>
-          <div className="kpi-card">
-            <div className="kpi-label">Clean Rate</div>
-            <div className="kpi-value">
-              {output.clean_rate === null ? "—" : fmtPct(output.clean_rate)}
-            </div>
-          </div>
-          <div className="kpi-card">
-            <div className="kpi-label">Settled / Pending</div>
-            <div className="kpi-value">
-              {fmtCount(output.settled)} / {fmtCount(output.pending)}
-            </div>
-          </div>
-          <div className="kpi-card kpi-accent">
-            <div className="kpi-label">Rework Multiplier</div>
-            <div className="kpi-value">
-              {output.rework_multiplier === null ? "—" : `${output.rework_multiplier.toFixed(2)}x`}
-            </div>
-          </div>
-          <div className="kpi-card">
-            <div className="kpi-label">Waste (fix/revert)</div>
-            <div className="kpi-value">{fmtMoney(output.waste_usd)}</div>
-          </div>
-          <div className="kpi-card">
-            <div className="kpi-label">Unshipped (open tail)</div>
-            <div className="kpi-value">{fmtMoney(output.open_tail_usd)}</div>
-          </div>
-          <div className="kpi-card">
-            <div className="kpi-label">Shipped</div>
-            <div className="kpi-value">{fmtMoney(output.shipped_usd)}</div>
-          </div>
-          <div className="kpi-card">
-            <div className="kpi-label">Deliveries/Day</div>
-            <div className="kpi-value">
-              {output.deliveries_per_day === null ? "—" : output.deliveries_per_day.toFixed(1)}
-            </div>
-          </div>
-          {effective !== null && (
-            <div className="kpi-card kpi-accent">
-              <div className="kpi-label">Effective Spend</div>
-              <div className="kpi-value">{fmtMoney(effective.spendUsd)}</div>
-            </div>
-          )}
           {effective !== null && (
             <div className="kpi-card kpi-accent">
               <div className="kpi-label">Effective $ / Clean</div>
@@ -199,9 +157,51 @@ export default async function EfficiencyPage({
             </div>
           )}
           <div className="kpi-card">
+            <div className="kpi-label">Clean Rate</div>
+            <div className="kpi-value">
+              {output.clean_rate === null ? "—" : fmtPct(output.clean_rate)}
+            </div>
+          </div>
+          <div className="kpi-card kpi-accent">
+            <div className="kpi-label">Rework Multiplier</div>
+            <div className="kpi-value">
+              {output.rework_multiplier === null ? "—" : `${output.rework_multiplier.toFixed(2)}x`}
+            </div>
+          </div>
+          <div className="kpi-card">
+            <div className="kpi-label">Settled / Pending</div>
+            <div className="kpi-value">
+              {fmtCount(output.settled)} / {fmtCount(output.pending)}
+            </div>
+          </div>
+          <div className="kpi-card">
             <div className="kpi-label">Median Time-to-Fix</div>
             <div className="kpi-value">
               {output.median_fix_hours === null ? "—" : `${output.median_fix_hours.toFixed(1)}h`}
+            </div>
+          </div>
+          <div className="kpi-card">
+            <div className="kpi-label">Shipped</div>
+            <div className="kpi-value">{fmtMoney(output.shipped_usd)}</div>
+          </div>
+          <div className="kpi-card">
+            <div className="kpi-label">Waste (fix/revert)</div>
+            <div className="kpi-value">{fmtMoney(output.waste_usd)}</div>
+          </div>
+          <div className="kpi-card">
+            <div className="kpi-label">Unshipped (open tail)</div>
+            <div className="kpi-value">{fmtMoney(output.open_tail_usd)}</div>
+          </div>
+          {effective !== null && (
+            <div className="kpi-card kpi-accent">
+              <div className="kpi-label">Effective Spend</div>
+              <div className="kpi-value">{fmtMoney(effective.spendUsd)}</div>
+            </div>
+          )}
+          <div className="kpi-card">
+            <div className="kpi-label">Deliveries/Day</div>
+            <div className="kpi-value">
+              {output.deliveries_per_day === null ? "—" : output.deliveries_per_day.toFixed(1)}
             </div>
           </div>
         </div>

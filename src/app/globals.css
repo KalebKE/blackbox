@@ -113,6 +113,20 @@ svg text { font-family: var(--font-mono), "JetBrains Mono", ui-monospace, monosp
   gap: 12px;
   margin-bottom: 16px;
 }
+/* Cost of Output carries 11 KPIs. auto-fit packs them into one line on a
+   wide screen, which wraps labels mid-phrase ("$ / CLEAN\nDELIVERY") and
+   splits values across lines. Pin the column count like .chart-grid and
+   .signal-grid do, so it reads as two deliberate rows instead. */
+.kpi-grid-2row { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+@media (max-width: 1500px) {
+  .kpi-grid-2row { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (max-width: 1000px) {
+  .kpi-grid-2row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 700px) {
+  .kpi-grid-2row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .kpi-card { border: 1px solid var(--border-strong); background: var(--bg-kpi); padding: 12px 14px; }
 .kpi-card.kpi-accent { border-left: 2px solid var(--accent-blue); }
 .kpi-card.kpi-warn { border-left: 2px solid var(--accent-orange); }
