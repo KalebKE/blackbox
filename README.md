@@ -187,7 +187,8 @@ model-discipline structure as JSON.
 
 For orchestrators, the versioned Agent Loop API is a separate authenticated
 boundary: `POST /api/v1/observations/batch`, `GET /api/v1/observations/schema`,
-and `GET /api/v1/evidence/arms`. The generic `/agent-loops` dashboard renders
+standard OTLP/HTTP `POST /v1/logs` and `POST /v1/traces`, and
+`GET /api/v1/evidence/arms`. The generic `/agent-loops` dashboard renders
 the same projections and routing evidence. The contract records the
 initial routing decision, all retry/escalation resources, terminal outcome,
 and delayed quality without a shared database or compile-time dependency. See

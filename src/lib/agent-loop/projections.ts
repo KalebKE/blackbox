@@ -122,6 +122,21 @@ function projectDecision(db: Database.Database, o: AgentLoopObservation): void {
     json(p.budgets),
     json(o.payload),
   );
+  db.prepare(
+    `UPDATE agent_loop_tasks SET
+       route_event_id = ?, route_arm_id = ?, route_model = ?,
+       route_provider = ?, route_runtime = ?, route_stage = ?
+     WHERE task_id = ? AND episode_id = ? AND route_event_id IS NULL`,
+  ).run(
+    o.event_id,
+    str(selected.arm_id),
+    str(selected.model),
+    str(selected.provider),
+    str(selected.runtime),
+    o.stage ?? null,
+    o.task_id,
+    o.episode_id,
+  );
 }
 
 interface RunProjection {
@@ -284,6 +299,17 @@ function projectRun(db: Database.Database, o: AgentLoopObservation): void {
        (${RUN_COLUMNS.join(", ")})
      VALUES (${RUN_COLUMNS.map((c) => `@${c}`).join(", ")})`,
   ).run(row);
+  db.prepare(
+    `UPDATE agent_loop_tasks SET
+       fallback_run_id = COALESCE(fallback_run_id, @run_id),
+       fallback_arm_id = COALESCE(@arm_id, fallback_arm_id),
+       fallback_model = COALESCE(@model, fallback_model),
+       fallback_provider = COALESCE(@provider, fallback_provider),
+       fallback_runtime = COALESCE(@runtime, fallback_runtime),
+       fallback_stage = COALESCE(@stage, fallback_stage)
+     WHERE task_id = @task_id AND episode_id = @episode_id
+       AND (fallback_run_id IS NULL OR fallback_run_id = @run_id)`,
+  ).run(row);
 }
 
 function projectEvaluation(db: Database.Database, o: AgentLoopObservation): void {
@@ -383,6 +409,31 @@ function counts(db: Database.Database): ProjectionCounts {
   };
 }
 
+function rebuildHealth(db: Database.Database): void {
+  db.exec(`
+    DELETE FROM agent_loop_event_health;
+    INSERT INTO agent_loop_event_health
+      (event_name, observations, latest_occurred_at, latest_received_at)
+    SELECT event_name, COUNT(*), MAX(occurred_at), MAX(received_at)
+    FROM agent_loop_observations GROUP BY event_name;
+    INSERT OR REPLACE INTO agent_loop_projection_health
+      (singleton, runs_missing_arm_identity, decisions_missing_propensity,
+       legacy_identity_decisions, legacy_identity_runs, updated_at)
+    SELECT 1,
+      (SELECT COUNT(*) FROM agent_loop_runs
+       WHERE arm_id IS NULL OR model IS NULL OR TRIM(arm_id) = '' OR TRIM(model) = ''),
+      (SELECT COUNT(*) FROM agent_loop_decisions WHERE selection_probability IS NULL),
+      (SELECT COUNT(*) FROM agent_loop_decisions
+       WHERE LOWER(TRIM(arm_id)) IN ('', 'nil', 'null', 'unknown')
+          OR LOWER(TRIM(model)) IN ('', 'nil', 'null', 'unknown')),
+      (SELECT COUNT(*) FROM agent_loop_runs
+       WHERE arm_id IS NULL OR model IS NULL
+          OR LOWER(TRIM(COALESCE(arm_id, ''))) IN ('', 'nil', 'null', 'unknown')
+          OR LOWER(TRIM(COALESCE(model, ''))) IN ('', 'nil', 'null', 'unknown')),
+      STRFTIME('%Y-%m-%dT%H:%M:%fZ', 'now');
+  `);
+}
+
 function rebuild(db: Database.Database): ProjectionCounts {
   db.exec(`
     DELETE FROM agent_loop_tasks;
@@ -422,6 +473,7 @@ function rebuild(db: Database.Database): ProjectionCounts {
     )
       projectOutcome(db, o);
   }
+  rebuildHealth(db);
   return counts(db);
 }
 

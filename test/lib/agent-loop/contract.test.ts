@@ -63,6 +63,8 @@ describe("Agent Loop Telemetry Contract v1", () => {
     expect(openapi.paths).toHaveProperty("/api/v1/observations/batch");
     expect(openapi.paths).toHaveProperty("/api/v1/evidence/arms");
     expect(openapi.paths).toHaveProperty("/api/v1/observations/schema");
+    expect(openapi.paths).toHaveProperty("/v1/logs");
+    expect(openapi.paths).toHaveProperty("/v1/traces");
     expect(openapi.components.schemas.ObservationBatch.properties.observations.maxItems).toBe(500);
   });
 });

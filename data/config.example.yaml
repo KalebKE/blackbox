@@ -80,6 +80,7 @@ repos:
 # agent_loop:
 #   bearer_token: replace-me
 #   allow_loopback_unauthenticated: false
+#   otlp_max_body_bytes: 67108864
 
 # --- Judge (optional LLM-as-judge, explicit spend via `blackbox judge`) --
 # judge:

@@ -17,6 +17,10 @@ interface SearchParams {
   task_type?: string;
   loop?: string;
   stage?: string;
+  provider?: string;
+  model?: string;
+  runtime?: string;
+  transport?: string;
 }
 
 function optional(value: string | undefined): string | null {
@@ -66,6 +70,10 @@ export default async function AgentLoopsPage({
     task_type: optional(params.task_type),
     loop: optional(params.loop),
     stage: optional(params.stage),
+    provider: optional(params.provider),
+    model: optional(params.model),
+    runtime: optional(params.runtime),
+    transport: optional(params.transport),
   };
   const { evidence, health, recent_decisions, expensive_failures } =
     agentLoopDashboardData(filters);
@@ -85,7 +93,7 @@ export default async function AgentLoopsPage({
           <option value="30">30 days</option>
           <option value="all">All time</option>
         </select>
-        {(["repo", "task_type", "loop", "stage"] as const).map((name) => (
+        {(["repo", "task_type", "loop", "stage", "provider", "model", "runtime", "transport"] as const).map((name) => (
           <label className="filter-label loop-filter-field" key={name}>
             <span>{name.replace("_", " ")}:</span>
             <input
@@ -135,6 +143,18 @@ export default async function AgentLoopsPage({
             <div className="kpi-value">{fmtCount(health.runs_missing_arm_identity)}</div>
           </div>
           <div
+            className={`kpi-card${health.legacy_identity_decisions + health.legacy_identity_runs > 0 ? " kpi-warn" : ""}`}
+          >
+            <div className="kpi-label">Legacy nil / unknown identity</div>
+            <div className="kpi-value">
+              {fmtCount(health.legacy_identity_decisions)} / {fmtCount(health.legacy_identity_runs)}
+            </div>
+          </div>
+          <div className={`kpi-card${health.open_quarantine > 0 ? " kpi-warn" : ""}`}>
+            <div className="kpi-label">Open quarantine</div>
+            <div className="kpi-value">{fmtCount(health.open_quarantine)}</div>
+          </div>
+          <div
             className={`kpi-card${health.decisions_missing_propensity > 0 ? " kpi-warn" : ""}`}
           >
             <div className="kpi-label">Routes missing propensity</div>
@@ -165,7 +185,64 @@ export default async function AgentLoopsPage({
           earliest run identity. Unattributed means neither identity exists. The page reads only
           Blackbox&apos;s immutable ledger and rebuildable projections; it does not scan another
           application&apos;s database. Raw ledger and identity-health counts are global; episode and
-          arm coverage follows the filters above.
+          arm coverage follows the filters above. Nil/unknown legacy identities remain visible as
+          health debt but are excluded from arm economics and every frontier.
+        </div>
+        <div className="table-wrap">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Transport / signal</th>
+                <th>Service / gateway</th>
+                <th>Provider / model / runtime</th>
+                <th>Receipts / records</th>
+                <th>Accepted / duplicate / opaque</th>
+                <th>Replay cursor / lag</th>
+                <th>Outbox / quarantine</th>
+                <th>Latest receipt</th>
+              </tr>
+            </thead>
+            <tbody>
+              {health.transport_sources.length === 0 && (
+                <tr className="muted-row">
+                  <td colSpan={8}>no OTLP transport health received yet</td>
+                </tr>
+              )}
+              {health.transport_sources.map((source) => (
+                <tr key={source.source_key}>
+                  <td>{source.transport}<div className="cell-sub">{source.signal}</div></td>
+                  <td>
+                    {source.service_name ?? "—"}
+                    <div className="cell-sub">
+                      {source.gateway_name ?? source.collector_name ?? "direct client"}
+                      {source.gateway_version ? ` · ${source.gateway_version}` : ""}
+                    </div>
+                    <div className="cell-sub">
+                      {[source.gateway_instance, source.semconv_version && `semconv ${source.semconv_version}`]
+                        .filter(Boolean)
+                        .join(" · ") || "—"}
+                    </div>
+                  </td>
+                  <td>
+                    {[source.provider, source.model, source.runtime].filter(Boolean).join(" / ") || "—"}
+                  </td>
+                  <td>{fmtCount(source.receipts)} / {fmtCount(source.records)}</td>
+                  <td>
+                    {fmtCount(source.accepted)} / {fmtCount(source.duplicates)} / {fmtCount(source.opaque)}
+                    {source.quarantined > 0 && <div className="cell-sub failure-ratio">{source.quarantined} quarantined</div>}
+                  </td>
+                  <td>{source.latest_replay_cursor ?? "—"} / {source.replay_lag_events ?? "—"}</td>
+                  <td>
+                    {source.outbox_pending ?? "—"} / {source.quarantine_pending ?? "—"}
+                    {source.outbox_oldest_age_ms !== null && (
+                      <div className="cell-sub">oldest {duration(source.outbox_oldest_age_ms)}</div>
+                    )}
+                  </td>
+                  <td className="kpi-time">{source.latest_receipt_at.replace("T", " ")}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       </section>
 

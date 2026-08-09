@@ -10,6 +10,38 @@ servers:
 security:
   - bearerAuth: []
 paths:
+  /v1/logs:
+    post:
+      operationId: exportOtlpLogs
+      summary: Export OTLP logs; canonical Agent Loop envelopes are extracted from LogRecord.body
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+          application/x-protobuf:
+            schema: { type: string, format: binary }
+      responses:
+        "200": { description: OTLP success or partial success, in the request format. }
+        "400": { description: Malformed or over-limit OTLP request. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "415": { description: Unsupported media type. }
+  /v1/traces:
+    post:
+      operationId: exportOtlpTraces
+      summary: Export OTLP traces for correlated transport and data health
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+          application/x-protobuf:
+            schema: { type: string, format: binary }
+      responses:
+        "200": { description: OTLP success or partial success, in the request format. }
+        "400": { description: Malformed or over-limit OTLP request. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "415": { description: Unsupported media type. }
   /api/v1/observations/batch:
     post:
       operationId: ingestAgentLoopObservations
@@ -82,6 +114,10 @@ paths:
         - { name: task_type, in: query, schema: { type: string } }
         - { name: loop, in: query, schema: { type: string } }
         - { name: stage, in: query, schema: { type: string } }
+        - { name: provider, in: query, schema: { type: string } }
+        - { name: model, in: query, schema: { type: string } }
+        - { name: runtime, in: query, schema: { type: string } }
+        - { name: transport, in: query, schema: { type: string } }
       responses:
         "200":
           description: Rebuildable evidence snapshot.

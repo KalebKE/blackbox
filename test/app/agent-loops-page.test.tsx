@@ -32,6 +32,9 @@ describe("agent loops dashboard", () => {
     expect(html).toContain("Execution &amp; final-owner drilldown");
     expect(html).toContain("Expensive failed episodes");
     expect(html).toContain("Recent route decision audit");
+    expect(html).toContain("Transport / signal");
+    expect(html).toContain("no OTLP transport health received yet");
+    expect(html).toContain("10.0m");
     expect(html).toContain("gpt-5.6-sol");
     expect(html).toContain("claude-sonnet-4-6");
     expect(html).toContain("evt-wi-42-route");

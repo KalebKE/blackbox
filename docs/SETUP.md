@@ -79,6 +79,7 @@ The full commented reference is [`data/config.example.yaml`](../data/config.exam
 | `integrations.skeleton_crew.root` | `BLACKBOX_EVENTS_DB` (db path) | `~/.skeleton-crew` | optional pipeline integration; absent = everything interactive |
 | `agent_loop.bearer_token` | `BLACKBOX_AGENT_LOOP_TOKEN` | unset | Bearer token for Agent Loop ingestion/evidence API |
 | `agent_loop.allow_loopback_unauthenticated` | `BLACKBOX_AGENT_LOOP_ALLOW_LOOPBACK` | `false` | explicit localhost-only development bypass; never enable behind a proxy/public listener |
+| `agent_loop.otlp_max_body_bytes` | `BLACKBOX_OTLP_MAX_BODY_BYTES` | `67108864` | compressed and decompressed OTLP/HTTP request ceiling |
 
 Config precedence everywhere: **env var > config.yaml section > legacy file >
 default**. Legacy fallback is per-section: once a `repos:` section exists in

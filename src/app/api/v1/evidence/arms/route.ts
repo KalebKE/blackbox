@@ -45,6 +45,10 @@ export async function GET(req: Request): Promise<NextResponse> {
     task_type: optional(search, "task_type"),
     loop: optional(search, "loop"),
     stage: optional(search, "stage"),
+    provider: optional(search, "provider"),
+    model: optional(search, "model"),
+    runtime: optional(search, "runtime"),
+    transport: optional(search, "transport"),
   };
   const snapshot = agentLoopEvidenceSnapshot(filters);
   // generated_at describes this serialization, not a change in evidence.

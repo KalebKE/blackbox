@@ -1,0 +1,40 @@
+{
+  "resourceLogs": [
+    {
+      "resource": { "attributes": [
+        { "key": "service.name", "value": { "stringValue": "opaque-fixture" } },
+        { "key": "gen_ai.provider.name", "value": { "stringValue": "moonshot" } },
+        { "key": "gen_ai.request.model", "value": { "stringValue": "kimi" } },
+        { "key": "crew.runtime.name", "value": { "stringValue": "claude-code" } }
+      ] },
+      "scopeLogs": [{ "logRecords": [{ "body": { "stringValue": "opaque moonshot log" } }] }]
+    },
+    {
+      "resource": { "attributes": [
+        { "key": "service.name", "value": { "stringValue": "opaque-fixture" } },
+        { "key": "gen_ai.provider.name", "value": { "stringValue": "zhipu" } },
+        { "key": "gen_ai.request.model", "value": { "stringValue": "glm" } },
+        { "key": "crew.runtime.name", "value": { "stringValue": "codex" } }
+      ] },
+      "scopeLogs": [{ "logRecords": [{ "body": { "stringValue": "opaque zhipu log" } }] }]
+    },
+    {
+      "resource": { "attributes": [
+        { "key": "service.name", "value": { "stringValue": "opaque-fixture" } },
+        { "key": "gen_ai.provider.name", "value": { "stringValue": "deepseek" } },
+        { "key": "gen_ai.request.model", "value": { "stringValue": "deepseek" } },
+        { "key": "crew.runtime.name", "value": { "stringValue": "opencode" } }
+      ] },
+      "scopeLogs": [{ "logRecords": [{ "body": { "stringValue": "opaque deepseek log" } }] }]
+    },
+    {
+      "resource": { "attributes": [
+        { "key": "service.name", "value": { "stringValue": "opaque-fixture" } },
+        { "key": "gen_ai.provider.name", "value": { "stringValue": "future-litellm-provider" } },
+        { "key": "gen_ai.request.model", "value": { "stringValue": "future/model-v9" } },
+        { "key": "crew.runtime.name", "value": { "stringValue": "future-runtime" } }
+      ] },
+      "scopeLogs": [{ "logRecords": [{ "body": { "stringValue": "opaque future log" } }] }]
+    }
+  ]
+}

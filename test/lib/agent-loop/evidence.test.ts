@@ -4,6 +4,7 @@ import { tmpDir } from "../../helpers/tmp";
 import { agentLoopEvidenceSnapshot } from "@/lib/agent-loop/evidence";
 import { agentLoopDashboardData } from "@/lib/agent-loop/dashboard";
 import { ingestAgentLoopBatch } from "@/lib/agent-loop/ingest";
+import { withStore } from "@/lib/store";
 
 let tmp: { dir: string; cleanup: () => void };
 let dbPath: string;
@@ -311,5 +312,161 @@ describe("agent loop routing evidence", () => {
     expect(
       agentLoopEvidenceSnapshot({ window: "all", repo: "different" }, dbPath).coverage.tasks,
     ).toBe(0);
+  });
+
+  it("filters exact opaque provider/model/runtime identities and excludes legacy nil arms", () => {
+    const identities = [
+      { arm_id: "moonshot/kimi", provider: "moonshot", model: "kimi", runtime: "claude-code" },
+      { arm_id: "zhipu/glm", provider: "zhipu", model: "glm", runtime: "codex" },
+      { arm_id: "deepseek/deepseek", provider: "deepseek", model: "deepseek", runtime: "opencode" },
+      {
+        arm_id: "future-litellm-provider/future-model",
+        provider: "future-litellm-provider",
+        model: "future/model-v9",
+        runtime: "future-runtime-v3",
+      },
+    ];
+    const episodes = identities.flatMap((identity, index) => {
+      const rows = routedEpisode(20 + index);
+      const route = rows[1];
+      route.payload = {
+        ...route.payload,
+        selected: { ...identity, effort: "opaque-effort" },
+      };
+      const firstRun = rows[2];
+      firstRun.payload = {
+        ...firstRun.payload,
+        arm: { ...identity, effort: "opaque-effort" },
+      };
+      return rows;
+    });
+    const legacy = routedEpisode(30);
+    legacy[1].payload = {
+      ...legacy[1].payload,
+      selected: { arm_id: "unknown", model: "nil", provider: "legacy" },
+    };
+    expect(
+      ingestAgentLoopBatch(
+        { schema_version: "1.0", observations: [...episodes, ...legacy] },
+        dbPath,
+      ),
+    ).toMatchObject({ accepted: 40, rejected_count: 0 });
+
+    for (const identity of identities) {
+      const snapshot = agentLoopEvidenceSnapshot(
+        {
+          window: "all",
+          provider: identity.provider,
+          model: identity.model,
+          runtime: identity.runtime,
+        },
+        dbPath,
+      );
+      expect(snapshot.coverage.tasks).toBe(1);
+      expect(snapshot.arms).toHaveLength(1);
+      expect(snapshot.arms[0]).toMatchObject(identity);
+    }
+    const all = agentLoopEvidenceSnapshot({ window: "all" }, dbPath);
+    expect(all.coverage).toMatchObject({ tasks: 5, unattributed_episodes: 1 });
+    expect(all.arms.some((arm) => arm.arm_id === "unknown")).toBe(false);
+    expect(all.frontiers.charged).not.toContain("unknown");
+    expect(agentLoopDashboardData({ window: "all" }, dbPath).health).toMatchObject({
+      legacy_identity_decisions: 1,
+    });
+
+    withStore((db) => {
+      db.prepare(
+        `INSERT INTO agent_loop_transport_receipts
+          (receipt_id,signal,transport,content_type,received_at,records_received)
+         VALUES ('filter-transport','logs','otlp_http_protobuf','application/x-protobuf',?,1)`,
+      ).run("2026-08-08T12:00:00.000Z");
+      db.prepare(
+        `INSERT INTO agent_loop_transport_records
+          (receipt_id,record_index,signal,transport,event_id,status,attributes_json)
+         VALUES ('filter-transport',0,'logs','otlp_http_protobuf',?,'accepted','{}')`,
+      ).run("evt-23-route");
+    }, dbPath);
+    expect(
+      agentLoopEvidenceSnapshot(
+        { window: "all", transport: "otlp_http_protobuf" },
+        dbPath,
+      ).arms[0],
+    ).toMatchObject({ provider: "future-litellm-provider", model: "future/model-v9" });
+    expect(
+      agentLoopEvidenceSnapshot(
+        { window: "all", transport: "some_future_transport" },
+        dbPath,
+      ).coverage.tasks,
+    ).toBe(0);
+  });
+
+  it("keeps the warm filtered dashboard under 250ms with a large unrelated projection", () => {
+    withStore((db) => {
+      db.transaction(() => {
+        const insertTask = db.prepare(
+          `INSERT INTO agent_loop_tasks
+            (task_id,episode_id,occurred_at,loop_name,repo,task_type,
+             route_event_id,route_arm_id,route_model,route_provider,route_runtime,
+             route_stage,attributes_json,payload_json)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?, '{}', '{}')`,
+        );
+        for (let index = 0; index < 8_000; index += 1) {
+          insertTask.run(
+            `bulk-${index}`,
+            `bulk-${index}:1`,
+            "2026-08-08T12:00:00.000Z",
+            "bulk-loop",
+            "unrelated-repo",
+            "bulk",
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+          );
+        }
+        insertTask.run(
+          "perf-target",
+          "perf-target:1",
+          "2026-08-08T12:00:00.000Z",
+          "delivery",
+          "target-repo",
+          "fix",
+          "perf-route",
+          "perf-arm",
+          "perf-model",
+          "future-litellm-provider",
+          "perf-runtime",
+          "implementing",
+        );
+        db.prepare(
+          `INSERT INTO agent_loop_decisions
+            (event_id,occurred_at,task_id,episode_id,arm_id,model,provider,runtime,
+             stage,selection_probability,candidates_json,budgets_json,payload_json)
+           VALUES (?,?,?,?,?,?,?,?,?,?, '[]', '{}', '{}')`,
+        ).run(
+          "perf-route",
+          "2026-08-08T12:00:01.000Z",
+          "perf-target",
+          "perf-target:1",
+          "perf-arm",
+          "perf-model",
+          "future-litellm-provider",
+          "perf-runtime",
+          "implementing",
+          1,
+        );
+      })();
+    }, dbPath);
+
+    const filters = { window: "all" as const, repo: "target-repo" };
+    agentLoopDashboardData(filters, dbPath);
+    const started = performance.now();
+    const dashboard = agentLoopDashboardData(filters, dbPath);
+    const elapsed = performance.now() - started;
+    expect(dashboard.evidence.coverage.tasks).toBe(1);
+    expect(dashboard.recent_decisions).toHaveLength(1);
+    expect(elapsed).toBeLessThan(250);
   });
 });
