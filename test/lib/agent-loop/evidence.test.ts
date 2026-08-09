@@ -293,4 +293,23 @@ describe("agent loop routing evidence", () => {
       decisions: 0,
     });
   });
+
+  it("preserves a producer-native repo_id for generic evidence filters", () => {
+    const observations = routedEpisode(9);
+    observations[0] = {
+      ...observations[0],
+      attributes: { repo_id: "app" },
+      payload: { task_type: "fix" },
+    };
+
+    expect(
+      ingestAgentLoopBatch({ schema_version: "1.0", observations }, dbPath),
+    ).toMatchObject({ accepted: 8, rejected_count: 0 });
+    expect(agentLoopEvidenceSnapshot({ window: "all", repo: "app" }, dbPath).coverage.tasks).toBe(
+      1,
+    );
+    expect(
+      agentLoopEvidenceSnapshot({ window: "all", repo: "different" }, dbPath).coverage.tasks,
+    ).toBe(0);
+  });
 });

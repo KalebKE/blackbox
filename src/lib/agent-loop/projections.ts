@@ -70,7 +70,10 @@ function ensureTask(db: Database.Database, o: AgentLoopObservation): void {
     o.producer.name,
     o.loop.name,
     o.loop.version,
-    str(p.repo) ?? str(o.attributes.repo),
+    str(p.repo) ??
+      str(p.repo_id) ??
+      str(o.attributes.repo) ??
+      str(o.attributes.repo_id),
     str(p.task_type) ?? str(o.attributes.task_type),
     json(o.attributes),
     json(o.payload),

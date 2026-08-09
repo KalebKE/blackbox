@@ -21,6 +21,11 @@ optional attempt/run/stage/trace/span IDs, and open `attributes` and `payload`
 objects. Unknown additive fields survive validation and are stored with the
 raw envelope.
 
+For task cohort filters, an admission may provide `repo` in its payload or
+attributes. Blackbox also accepts the common additive alias `repo_id`; this
+keeps producer-native repository identifiers available without changing the
+generic envelope.
+
 The seven v1 events are:
 
 1. `agent_loop.task.admitted`
