@@ -239,6 +239,38 @@ describe("tool results", () => {
     expect(l.state).toBe("failure");
     expect(l.activity).toBe("test");
   });
+
+  it("records PostToolUseFailure as a failed OUTCOME, not just a state", () => {
+    // Measured live: Claude Code fires PostToolUseFailure INSTEAD OF
+    // PostToolUse — a failed run produces no PostToolUse at all. Leaving
+    // success null here made every failure invisible to run scoring, so
+    // pass rates read ~100% by construction.
+    const l = one({
+      ...base,
+      hook_event_name: "PostToolUseFailure",
+      tool_name: "Bash",
+      tool_input: { command: "npx vitest run" },
+    });
+    expect(l.success).toBe(false);
+  });
+
+  it("still refuses a verdict when the failure was not the agent's work", () => {
+    const rejected = one({
+      ...base,
+      hook_event_name: "PostToolUseFailure",
+      tool_name: "Bash",
+      tool_input: { command: "npx vitest run" },
+      tool_response: "User rejected tool use",
+    });
+    expect(rejected.success).toBeUndefined();
+    const hookErr = one({
+      ...base,
+      hook_event_name: "PostToolUseFailure",
+      tool_name: "Edit",
+      tool_response: "Error: PreToolUse:Edit hook error:",
+    });
+    expect(hookErr.success).toBeUndefined();
+  });
 });
 
 describe("line shape and durability", () => {

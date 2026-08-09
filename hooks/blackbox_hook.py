@@ -143,6 +143,20 @@ def classify_tool(tool_name: str, tool_input: Any, permission_mode: str) -> tupl
 NO_VERDICT_MARKERS = ("user rejected", "hook error", "interrupted by user")
 
 
+def no_verdict(response: Any) -> bool:
+    """True when the payload says the agent's work was never actually judged.
+
+    Distinct from "no outcome reported": a missing response is silence, while
+    a rejected prompt, an interruption, or ANOTHER tool's hook erroring out is
+    positive evidence that this run cannot be scored against the model.
+    """
+    if isinstance(response, str):
+        return any(marker in response.strip().lower() for marker in NO_VERDICT_MARKERS)
+    if isinstance(response, dict):
+        return response.get("interrupted") is True
+    return False
+
+
 def structured_success(response: Any) -> bool | None:
     """Best-effort outcome of a tool call. None when the harness reported
     nothing usable — an unknown outcome must never read as a failure.
@@ -153,11 +167,11 @@ def structured_success(response: Any) -> bool | None:
     command succeeded, and a bare "Error: Exit code N" string when it did not.
     Codex and MCP servers do use explicit fields, so both paths are handled.
     """
+    if no_verdict(response):
+        return None
     if isinstance(response, str):
         text = response.strip().lower()
         if not text:
-            return None
-        if any(marker in text for marker in NO_VERDICT_MARKERS):
             return None
         # "Error: Exit code 1", and the zero case for harnesses that say so.
         if "exit code" in text:
@@ -167,10 +181,6 @@ def structured_success(response: Any) -> bool | None:
             return False
         return not text.startswith("error")
     if not isinstance(response, dict):
-        return None
-    # An interrupted command has no verdict — a killed test run is not a
-    # failing test run.
-    if response.get("interrupted") is True:
         return None
     for key in ("exit_code", "exitCode", "status_code", "statusCode"):
         value = response.get(key)
@@ -241,6 +251,12 @@ def map_hook(payload: dict[str, Any], provider: str, now_ms: int | None = None) 
     elif event_name == "PostToolUseFailure":
         state = "failure"
         _, activity = classify_tool(tool or "", payload.get("tool_input"), permission_mode)
+        # Claude Code fires this INSTEAD OF PostToolUse — a failed run emits
+        # no PostToolUse at all, so leaving the outcome unset here makes every
+        # failure invisible to run scoring and every pass rate read 100%.
+        # The event name is itself the verdict; the response is consulted only
+        # to spot the failures that are nobody's test failing.
+        success = None if no_verdict(payload.get("tool_response")) else False
     elif event_name == "Stop":
         state = "idle"
     elif event_name == "SubagentStart":

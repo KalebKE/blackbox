@@ -138,6 +138,16 @@ describe("activitySummary", () => {
     expect(runs.find((r) => r.activity === "build")!.pass_rate).toBe(1);
   });
 
+  it("scores failures that arrived as PostToolUseFailure", () => {
+    seed([
+      { ms: T0, event: "PostToolUse", activity: "test", success: 1 },
+      { ms: T0 + MIN, event: "PostToolUseFailure", activity: "test", success: 0 },
+    ]);
+    const test = activitySummary("all", dbPath).runs.find((r) => r.activity === "test")!;
+    expect(test.attempts).toBe(2);
+    expect(test.pass_rate).toBe(0.5);
+  });
+
   it("ignores announcements and unknown outcomes when scoring runs", () => {
     seed([
       // PreToolUse announced the same run PostToolUse completes.
@@ -257,6 +267,48 @@ describe("runsByModel", () => {
     expect(models[0].attempts).toBe(1);
     // Coverage travels beside the rows, the way costCurve reports it.
     expect(unattributed).toBe(1);
+  });
+
+  it("counts a failure that arrived as PostToolUseFailure", () => {
+    // The bias this guards: Claude Code sends PostToolUseFailure instead of
+    // PostToolUse on failure, so scoring only PostToolUse hid every failed
+    // run and every model scored 100%.
+    seedUsage([{ session: "s1", ts: "2026-08-08T10:00:00Z", model: "claude-opus-5" }]);
+    withStore((db) => {
+      insertAgentEvents(db, [
+        {
+          ts: "2026-08-08T11:00:00Z",
+          ms: Date.parse("2026-08-08T11:00:00Z"),
+          provider: "claude",
+          session_id: "s1",
+          agent_id: "main",
+          event: "PostToolUse",
+          tool: "Bash",
+          state: "success",
+          activity: "test",
+          success: true,
+          cwd: null,
+          dedup_key: "pass-1",
+        },
+        {
+          ts: "2026-08-08T11:05:00Z",
+          ms: Date.parse("2026-08-08T11:05:00Z"),
+          provider: "claude",
+          session_id: "s1",
+          agent_id: "main",
+          event: "PostToolUseFailure",
+          tool: "Bash",
+          state: "failure",
+          activity: "test",
+          success: false,
+          cwd: null,
+          dedup_key: "fail-1",
+        },
+      ]);
+    }, dbPath);
+    const row = runsByModel("all", dbPath).models.find((m) => m.activity === "test")!;
+    expect(row.attempts).toBe(2);
+    expect(row.pass_rate).toBe(0.5);
   });
 
   it("counts distinct sessions behind each model's rate", () => {
