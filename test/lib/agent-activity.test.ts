@@ -4,10 +4,11 @@ import { tmpDir } from "../helpers/tmp";
 import {
   IDLE_CAP_MS,
   activitySummary,
+  runsByModel,
   stateIntervals,
   type ActivityEvent,
 } from "@/lib/agent-activity";
-import { insertAgentEvents, withStore } from "@/lib/store";
+import { insertAgentEvents, insertUsageEvents, withStore } from "@/lib/store";
 
 let tmp: { dir: string; cleanup: () => void };
 let dbPath: string;
@@ -153,5 +154,123 @@ describe("activitySummary", () => {
   it("reports an empty summary rather than throwing on a store with no hooks", () => {
     const s = activitySummary("all", dbPath);
     expect(s).toMatchObject({ states: [], runs: [], sessions: 0, events: 0, from: null });
+  });
+});
+
+describe("runsByModel", () => {
+  /**
+   * Hooks never say which model was driving — the harness does not put it in
+   * the payload. The model has to come from the token telemetry of the same
+   * session, and a session can switch models mid-flight, so attribution is
+   * temporal: whichever model was last billed at or before the event.
+   */
+  function seedUsage(rows: { session: string; ts: string; model: string }[]): void {
+    withStore((db) => {
+      insertUsageEvents(
+        db,
+        rows.map((r, i) => ({
+          ts: r.ts,
+          source: "claude",
+          lane: null,
+          agent: "claude-code",
+          model: r.model,
+          session_id: r.session,
+          project: null,
+          input_tokens: 10,
+          output_tokens: 10,
+          cache_read_tokens: 0,
+          cache_write_tokens: 0,
+          reasoning_tokens: 0,
+          cost_usd_reported: null,
+          work_ref: null,
+          raw_ref: null,
+          dedup_key: `u-${i}`,
+        })),
+      );
+    }, dbPath);
+  }
+
+  function seedRuns(
+    rows: { session: string; ts: string; activity: string; success: boolean }[],
+  ): void {
+    withStore((db) => {
+      insertAgentEvents(
+        db,
+        rows.map((r, i) => ({
+          ts: r.ts,
+          ms: Date.parse(r.ts),
+          provider: "claude",
+          session_id: r.session,
+          agent_id: "main",
+          event: "PostToolUse",
+          tool: "Bash",
+          state: r.success ? "success" : "failure",
+          activity: r.activity,
+          success: r.success,
+          cwd: null,
+          dedup_key: `a-${i}`,
+        })),
+      );
+    }, dbPath);
+  }
+
+  it("credits each run to the model that was driving at that moment", () => {
+    seedUsage([
+      { session: "s1", ts: "2026-08-08T10:00:00Z", model: "claude-opus-5" },
+      { session: "s1", ts: "2026-08-08T12:00:00Z", model: "claude-fable-5" },
+    ]);
+    seedRuns([
+      { session: "s1", ts: "2026-08-08T11:00:00Z", activity: "test", success: false },
+      { session: "s1", ts: "2026-08-08T13:00:00Z", activity: "test", success: true },
+    ]);
+    const { models } = runsByModel("all", dbPath);
+    const opus = models.find((r) => r.model === "claude-opus-5")!;
+    const fable = models.find((r) => r.model === "claude-fable-5")!;
+    expect(opus.attempts).toBe(1);
+    expect(opus.pass_rate).toBe(0);
+    expect(fable.pass_rate).toBe(1);
+  });
+
+  it("attributes a run that fired before the first billed token", () => {
+    // SessionStart and the opening tool calls precede the first API response.
+    seedUsage([{ session: "s1", ts: "2026-08-08T12:00:00Z", model: "claude-opus-5" }]);
+    seedRuns([{ session: "s1", ts: "2026-08-08T11:00:00Z", activity: "build", success: true }]);
+    const { models } = runsByModel("all", dbPath);
+    expect(models).toHaveLength(1);
+    expect(models[0]).toMatchObject({ model: "claude-opus-5", activity: "build", attempts: 1 });
+  });
+
+  it("never guesses a model for a session with no telemetry", () => {
+    seedRuns([{ session: "orphan", ts: "2026-08-08T11:00:00Z", activity: "test", success: true }]);
+    const { models, unattributed } = runsByModel("all", dbPath);
+    expect(models).toHaveLength(0);
+    expect(unattributed).toBe(1);
+  });
+
+  it("reports how many runs it could not attribute", () => {
+    seedUsage([{ session: "s1", ts: "2026-08-08T10:00:00Z", model: "claude-opus-5" }]);
+    seedRuns([
+      { session: "s1", ts: "2026-08-08T11:00:00Z", activity: "test", success: true },
+      { session: "orphan", ts: "2026-08-08T11:00:00Z", activity: "test", success: false },
+    ]);
+    const { models, unattributed } = runsByModel("all", dbPath);
+    expect(models[0].attempts).toBe(1);
+    // Coverage travels beside the rows, the way costCurve reports it.
+    expect(unattributed).toBe(1);
+  });
+
+  it("counts distinct sessions behind each model's rate", () => {
+    seedUsage([
+      { session: "s1", ts: "2026-08-08T10:00:00Z", model: "claude-opus-5" },
+      { session: "s2", ts: "2026-08-08T10:00:00Z", model: "claude-opus-5" },
+    ]);
+    seedRuns([
+      { session: "s1", ts: "2026-08-08T11:00:00Z", activity: "test", success: true },
+      { session: "s2", ts: "2026-08-08T11:00:00Z", activity: "test", success: true },
+      { session: "s2", ts: "2026-08-08T11:30:00Z", activity: "test", success: false },
+    ]);
+    const row = runsByModel("all", dbPath).models[0];
+    expect(row.attempts).toBe(3);
+    expect(row.sessions).toBe(2);
   });
 });
