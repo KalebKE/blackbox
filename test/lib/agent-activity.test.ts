@@ -311,6 +311,33 @@ describe("runsByModel", () => {
     expect(row.pass_rate).toBe(0.5);
   });
 
+  it("flags a run whose model was ambiguous at that moment", () => {
+    // Subagents are the reason this matters: Claude Code puts a distinct
+    // agent_id only on SubagentStop, never on the subagent's own tool calls,
+    // so a haiku subagent running tests inside an opus session is
+    // indistinguishable from the parent. When two models are billed around
+    // the same instant, the attribution is a guess and says so.
+    seedUsage([
+      { session: "s1", ts: "2026-08-08T11:00:00Z", model: "claude-opus-5" },
+      { session: "s1", ts: "2026-08-08T11:00:30Z", model: "claude-haiku-4-5-20251001" },
+    ]);
+    seedRuns([{ session: "s1", ts: "2026-08-08T11:01:00Z", activity: "test", success: true }]);
+    const res = runsByModel("all", dbPath);
+    expect(res.ambiguous).toBe(1);
+    expect(res.models[0].attempts).toBe(1); // still counted, just disclosed
+  });
+
+  it("does not cry ambiguity when a session merely switched models earlier", () => {
+    seedUsage([
+      { session: "s1", ts: "2026-08-08T09:00:00Z", model: "claude-opus-5" },
+      { session: "s1", ts: "2026-08-08T15:00:00Z", model: "claude-haiku-4-5-20251001" },
+    ]);
+    seedRuns([{ session: "s1", ts: "2026-08-08T09:01:00Z", activity: "test", success: true }]);
+    const res = runsByModel("all", dbPath);
+    expect(res.ambiguous).toBe(0);
+    expect(res.models[0].model).toBe("claude-opus-5");
+  });
+
   it("counts distinct sessions behind each model's rate", () => {
     seedUsage([
       { session: "s1", ts: "2026-08-08T10:00:00Z", model: "claude-opus-5" },
