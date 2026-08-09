@@ -219,7 +219,12 @@ function foldRows(
   const acc = new Map<string, Group>();
   for (const r of rows) {
     const rate = matchAt(rates, r.model ?? "", r.epoch ?? "1970-01-01");
-    if (rate === ZERO_RATE && (r.tokens_all ?? 0) > 0 && !r.is_local) {
+    // Only the tokens WE have to price matter here. A model with no rate row
+    // whose every row carries a positive reported cost is fully costed by the
+    // proxy — warning "priced at $0" about it is simply false, and it cried
+    // wolf on every scan for glm-4.7, the gemini models and deepseek.
+    const needsRate = (r.p_input ?? 0) + (r.p_output ?? 0) + (r.p_cache_read ?? 0) > 0;
+    if (rate === ZERO_RATE && needsRate && !r.is_local) {
       const m = r.model ?? "(null)";
       if (!warnedZeroRate.has(m)) {
         warnedZeroRate.add(m);

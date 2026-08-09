@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import path from "node:path";
 import { tmpDir } from "../helpers/tmp";
 import {
@@ -654,6 +654,44 @@ describe("dated rates", () => {
     }, dbPath);
     // baseline 32.5 + 1M all-1h writes at $10/M (not $6.25)
     expect(fleetSummary("all", null, dbPath).cost_usd).toBeCloseTo(42.5, 3);
+  });
+});
+
+describe("zero-rate warning", () => {
+  it("stays quiet for a model whose cost came from reported dollars", () => {
+    // Measured live: glm-4.7 has no rate row but 152 rows of positive
+    // litellm-reported cost, and the scan warned "priced at $0" on every
+    // pass — for a model correctly costed at $0.92.
+    const t = tmpDir("zero-warn");
+    const p = path.join(t.dir, "store.db");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    withStore((db) => {
+      insertUsageEvents(db, [
+        {
+          ts: "2026-08-08T10:00:00Z",
+          source: "litellm",
+          lane: null,
+          agent: "litellm",
+          model: "some-unpriced-model",
+          session_id: "s1",
+          project: null,
+          input_tokens: 1000,
+          output_tokens: 1000,
+          cache_read_tokens: 0,
+          cache_write_tokens: 0,
+          reasoning_tokens: 0,
+          cost_usd_reported: 0.92, // the proxy priced it; we did not have to
+          work_ref: null,
+          raw_ref: null,
+          dedup_key: "zw1",
+        },
+      ]);
+    }, p);
+    byModel("all", p);
+    const said = warn.mock.calls.map((c) => String(c[0])).join("\n");
+    expect(said).not.toContain("some-unpriced-model");
+    warn.mockRestore();
+    t.cleanup();
   });
 });
 
