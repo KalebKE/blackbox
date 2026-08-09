@@ -33,6 +33,12 @@ divides by output — per fleet, per tag, per model.
 - **Model × Complexity — Rework-Free Rate** — four heatmaps: by delivery
   size (SP), task type (conventional-commit prefix), dispersion (directories
   touched), and language. Shows where each model's work survives contact.
+> **Day buckets are LOCAL calendar days.** Timestamps are stored as the
+> sources write them (UTC); bucketing on the raw string booked US evening work
+> to the next day's bar. Every daily/weekly aggregate converts with
+> `datetime(ts,'localtime')`, and the SQL window cuts at local midnight so the
+> charts and the KPI row cover exactly the same range.
+
 - **Model Health Signals** — unified **reasoning intensity** per model
   (reasoning tokens ÷ output; measured where the harness reports it, hollow
   markers where it's estimated from output-token differentials),
@@ -119,7 +125,7 @@ style names remain as aliases.
 | Source | What it reads | Telemetry captured |
 |--------|--------------|--------------------|
 | `claude` | `~/.claude/projects/**/*.jsonl` | tokens, thinking presence/depth¹, edits-without-read, cwd attribution |
-| `codex` | `~/.codex/sessions/**/rollout-*.jsonl` | tokens incl. **reasoning tokens**, **requested effort** (turn_context), edits-without-read (approx.) |
+| `codex` | `~/.codex/sessions/**/rollout-*.jsonl` | tokens (**reasoning subtracted from output** — the Responses API nests it, so storing both double-billed it), **requested effort** (turn_context), edits-without-read (approx.) |
 | `git` | your repo estate (cwd auto-discovery + `repos.include`) | **the sole delivery record**: first-parent commits on the default branch → pointed work units (`**N SP**` marker → diff-size heuristic), plus rules-promoted repo events for commits touching `docs/agent-rules.md`. `--fetch` backfills scan local AND origin refs, SHA-deduped |
 | `litellm` | `~/.omega/blackbox-usage.jsonl` | proxy-side spend log (any model routed through the proxy); litellm's cost wins over rate tables |
 | `lmstudio` | `~/.lmstudio/server-logs/**/*.log` | LM Studio's own per-completion records (id, model, usage incl. **reasoning tokens**) — zero client changes. Local usage is SHADOW-priced at market rates (pricing.yaml local section): shown per row and as the "Local Would-Cost" KPI, always excluded from real spend |
@@ -179,6 +185,15 @@ Duplicates are idempotent (`{"status":"duplicate"}`); invalid payloads → 422
 with per-field errors. `GET /api/v1/discipline?window=30` returns the full
 model-discipline structure as JSON.
 
+For orchestrators, the versioned Agent Loop API is a separate authenticated
+boundary: `POST /api/v1/observations/batch`, `GET /api/v1/observations/schema`,
+and `GET /api/v1/evidence/arms`. The generic `/agent-loops` dashboard renders
+the same projections and routing evidence. The contract records the
+initial routing decision, all retry/escalation resources, terminal outcome,
+and delayed quality without a shared database or compile-time dependency. See
+[`docs/agent-loop-telemetry-v1.md`](docs/agent-loop-telemetry-v1.md) for the
+contract, cost semantics, auth, fixtures, and OpenAPI document.
+
 ## Model discipline signals
 
 Hard telemetry only (thresholds documented in `src/lib/discipline.ts`):
@@ -191,10 +206,94 @@ Hard telemetry only (thresholds documented in `src/lib/discipline.ts`):
 2. **Thinking depth vs turn ratio** (claude) — presence + chars/turn
    (claude-code#42796 thresholds: ≥2000 healthy, <600 critical).
 3. **Edits without prior read** (claude + codex) — 20-read-path window;
-   6% healthy / 34% guessing anchors.
+   6% healthy / 34% guessing anchors. File CREATIONS are excluded from both
+   sides of the ratio and tracked separately as `writes_new`: nothing existed
+   to read, so counting them as cold edits measured scaffolding volume rather
+   than discipline (it was the metric's single largest distortion — the
+   fleet-wide rate fell from ~45% to ~16% when they were separated out).
+   The companion "creation share" line says which kind of week it was.
 4. **Outcome anchors** (pipeline) — review/CI pass + rework; the calibration
    target for everything above. The optional LLM-as-judge (`blackbox judge`)
    is gated on agreeing with this ground truth before it may surface.
+
+## Dashboard order
+
+The page leads with output, not volume: **Cost of Output** ($/clean delivery,
+weekly trend, waste/unshipped) → **Which Arm Earns Its Rate** (budget-slice
+heatmap + Two Ways to Win) → spend anatomy (mode split, cache economics,
+token volume) → **Size & Volume** (fleet totals and diff-size points,
+deliberately demoted — size is not output) → per-tag/per-model tables →
+rework matrices (type/dispersion/language; the by-size matrix was removed as
+circular) → behavior signals → coverage. Reasoning Intensity was retired
+from the page until it demonstrates correlation with outcomes; the function
+remains in the library.
+
+## Cost of output, and comparing against skeleton-crew
+
+`$ / size pt` divides by **diff-size buckets** (files and lines changed). It
+sizes work; it does not measure output. A large mechanical rename and a subtle
+concurrency fix of the same length are the same number of size points. The
+ladder is mirrored byte-for-byte with skeleton-crew's `Crew.Corpus`
+(`corpus.ex` `@files_buckets` / `@lines_buckets`), so both systems agree on
+what a realized point is — **do not change one side's bucket edges without the
+other**, and the same goes for the rework rule (`stampRework` ↔
+`Crew.Corpus.Rework`). Neither has a compile-time link; a silent divergence
+just makes the two calibration surfaces incomparable.
+
+**Cost of Output** is the output measure. A COMPLETION is a git delivery; it is
+CLEAN when the rework verifier left it alone (no fix or revert touched its
+files within 7 days). The headline is window spend ÷ clean deliveries, so
+failures stay in the numerator — spend on abandoned attempts, dead ends and
+reworked deliveries cannot be averaged away. Deliveries younger than the
+verifier window are PENDING and excluded from the rate rather than assumed
+clean, which is what the old change-failure-rate silently did.
+
+**Which Arm Earns Its Rate** plots each (model, effort) arm on two axes: clean
+rate against cost per clean delivery. An arm is only beaten when another is
+BOTH cheaper and cleaner, so the frontier is the recommendation and everything
+off it is strictly dominated. Difficulty is bucketed by DISPERSION (distinct
+directories touched), never by size points — bucketing by the estimator's own
+output would rank arms by the metric under test.
+
+**Effective dollars.** Every price above is a LIST price, and both major
+agents here are subscription-billed — list-$ is an upper bound, not cash.
+Declare what you actually pay in `config.yaml` and the dashboard adds the
+effective lane:
+
+```yaml
+subscriptions:
+  claude-code: claude-max-20x   # plan ids from the community catalog
+  codex: chatgpt-pro
+```
+
+Plan fees come from <https://www.aipricing.guru/subscriptions.json> (cached at
+`~/.blackbox/subscription-plans.json`, refreshed by `blackbox rates --check`;
+env `BLACKBOX_SUBS_CACHE`). Effective spend = each configured agent's monthly
+fee prorated over the window, plus everything unconfigured at list. Cost of
+Output gains **Effective Spend** and **Effective $ / Clean** KPIs plus a
+per-agent leverage line (list-$ ÷ fee — how much list-priced usage the flat
+fee bought), and the Two Ways to Win dots move to effective price with a
+faint ring left at list. Unconfigured, the page stays list-only with its
+"read $ as at most" caveat.
+
+### These numbers are independent of skeleton-crew, on purpose
+
+Blackbox derives all of the above from sources it owns: git history, its own
+transcripts, its own rate table. It does **not** read the pipeline's
+conclusions. Crew's own corpus scans the same git history independently
+(`git_scan.ex` — "BlackBox reports efficiency; the pipeline optimizes for
+itself"). That means the two can be compared rather than one restating the
+other:
+
+| blackbox | skeleton-crew | expect |
+|---|---|---|
+| `$ / clean delivery` | `$ / merged issue` (`mix crew.arms`) | same order; crew's is per-issue, blackbox's per-commit |
+| clean rate (rework verifier) | clean-review rate (`impl_visits <= 1`) | DIFFERENT definitions — rework vs review bounce-back — so expect different levels that move together |
+| arm frontier | `Crew.Arms` matrix | agreement is evidence; disagreement is a question worth asking, not a bug |
+
+Both are observational. Neither randomizes which arm gets which task, so repo
+mix and calendar era are confounds in both — crew documents this in
+`docs/model-routing.md` and the same caveat is printed on blackbox's chart.
 
 ## Tests & verification
 

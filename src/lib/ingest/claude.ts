@@ -107,6 +107,22 @@ export function parseLine(line: string): UsageEventRow | null {
   return rowFrom(obj, msg as Record<string, unknown>);
 }
 
+/**
+ * The 1-hour-TTL slice of cache creation.
+ *
+ * `usage.cache_creation_input_tokens` is the TOTAL; the breakdown lives in
+ * `usage.cache_creation.{ephemeral_1h,ephemeral_5m}_input_tokens`. Anthropic
+ * bills 1h writes at 2x input vs 1.25x for the 5m default, and in practice
+ * ~98% of this fleet's writes are 1h — collapsing them understates cost.
+ * Older transcripts predate the sub-object; they report 0 and bill entirely
+ * at the 5m rate, which is what they actually were.
+ */
+function cacheWrite1h(u: Record<string, unknown>): number {
+  const cc = u.cache_creation;
+  if (typeof cc !== "object" || cc === null) return 0;
+  return num((cc as Record<string, unknown>).ephemeral_1h_input_tokens);
+}
+
 function rowFrom(obj: Record<string, unknown>, msg: Record<string, unknown>): UsageEventRow | null {
   const usage = msg.usage;
   const msgId = msg.id;
@@ -145,6 +161,7 @@ function rowFrom(obj: Record<string, unknown>, msg: Record<string, unknown>): Us
     output_tokens: num(u.output_tokens),
     cache_read_tokens: num(u.cache_read_input_tokens),
     cache_write_tokens: num(u.cache_creation_input_tokens),
+    cache_write_1h_tokens: cacheWrite1h(u),
     reasoning_tokens: 0,
     thinking_chars: chars,
     thinking_turns: turns,

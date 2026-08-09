@@ -11,10 +11,11 @@ import { config, openWritable } from "./db";
  *
  * Tables: usage_events, work_units, model_rates, ingest_offsets,
  * usage_event_tags / session_tags / work_unit_tags (v2), session_behavior
- * (v3), repo_events (v6).
+ * (v3), repo_events (v6), and the agent-loop observation ledger/read models
+ * (v11).
  */
 
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 11;
 
 const DDL = [
   `CREATE TABLE IF NOT EXISTS usage_events (
@@ -30,6 +31,7 @@ const DDL = [
     output_tokens INTEGER DEFAULT 0,
     cache_read_tokens INTEGER DEFAULT 0,
     cache_write_tokens INTEGER DEFAULT 0,
+    cache_write_1h_tokens INTEGER DEFAULT 0,
     reasoning_tokens INTEGER DEFAULT 0,
     cost_usd_reported REAL,
     work_ref TEXT,
@@ -54,13 +56,15 @@ const DDL = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_work_units_delivered_at ON work_units(delivered_at)`,
   `CREATE TABLE IF NOT EXISTS model_rates (
-    model TEXT PRIMARY KEY,
+    model TEXT NOT NULL,
     input_per_m REAL,
     output_per_m REAL,
     cache_read_per_m REAL,
     cache_write_per_m REAL,
-    effective_date TEXT,
-    source TEXT
+    cache_write_1h_per_m REAL,
+    effective_date TEXT NOT NULL DEFAULT '1970-01-01',
+    source TEXT,
+    PRIMARY KEY (model, effective_date)
   )`,
   `CREATE TABLE IF NOT EXISTS ingest_offsets (
     source TEXT,
@@ -92,18 +96,23 @@ const V2_DDL = [
   `CREATE INDEX IF NOT EXISTS idx_work_unit_tags_tag ON work_unit_tags(tag, work_unit_id)`,
 ];
 
+// One row per transcript FILE (v8): a Claude session's agent-*.jsonl
+// subagent files share the parent sessionId and usually the same first
+// model — a (source, session_id, model) key made them REPLACE each other,
+// silently destroying every file's counts but the last-scanned one.
 const V3_DDL = [
   `CREATE TABLE IF NOT EXISTS session_behavior (
     source TEXT NOT NULL,
     session_id TEXT NOT NULL,
     model TEXT NOT NULL,
-    last_ts TEXT,
+    session_at TEXT,
     turns INTEGER DEFAULT 0,
     tool_calls INTEGER DEFAULT 0,
     edits_total INTEGER DEFAULT 0,
     edits_wo_read INTEGER DEFAULT 0,
-    file TEXT,
-    PRIMARY KEY (source, session_id, model)
+    writes_new INTEGER DEFAULT 0,
+    file TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (source, session_id, model, file)
   )`,
 ];
 
@@ -118,7 +127,10 @@ export interface UsageEventRow {
   input_tokens?: number;
   output_tokens?: number;
   cache_read_tokens?: number;
+  /** TOTAL cache-creation tokens across both TTLs. */
   cache_write_tokens?: number;
+  /** The 1-hour-TTL slice of cache_write_tokens (Anthropic bills it higher). */
+  cache_write_1h_tokens?: number;
   reasoning_tokens?: number;
   cost_usd_reported?: number | null;
   work_ref?: string | null;
@@ -135,11 +147,14 @@ export interface SessionBehaviorRow {
   source: string;
   session_id: string;
   model: string;
-  last_ts?: string | null;
+  /** The session's FIRST turn — the point counts are bucketed by. */
+  session_at?: string | null;
   turns?: number;
   tool_calls?: number;
   edits_total?: number;
   edits_wo_read?: number;
+  /** Writes that created a NEW file — not cold edits (nothing to read). */
+  writes_new?: number;
   file?: string | null;
 }
 
@@ -149,7 +164,8 @@ export interface WorkUnitRow {
   ref?: string | null;
   title?: string | null;
   points?: number | null;
-  points_method?: "explicit" | "label" | "estimated" | "constant" | "none" | null;
+  points_method?:
+    "explicit" | "label" | "estimated" | "constant" | "none" | null;
   started_at?: string | null;
   delivered_at?: string | null;
   diff_stats_json?: string | object | null;
@@ -163,8 +179,14 @@ export function storePath(): string {
   return config.storeDbPath();
 }
 
-function columnExists(db: Database.Database, table: string, col: string): boolean {
-  const rows = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+function columnExists(
+  db: Database.Database,
+  table: string,
+  col: string,
+): boolean {
+  const rows = db.prepare(`PRAGMA table_info(${table})`).all() as {
+    name: string;
+  }[];
   return rows.some((r) => r.name === col);
 }
 
@@ -185,10 +207,24 @@ export function ensureSchema(db: Database.Database): void {
   for (const stmt of DDL) db.exec(stmt);
   const v = schemaVersion(db);
   if (v < 2 || !columnExists(db, "usage_events", "cwd")) migrateV2(db);
-  if (v < 3 || !columnExists(db, "usage_events", "thinking_chars")) migrateV3(db);
+  if (v < 3 || !columnExists(db, "usage_events", "thinking_chars"))
+    migrateV3(db);
   if (v < 4 || !columnExists(db, "work_units", "task_type")) migrateV4(db);
   if (v < 5 || staleMethodCheck(db)) migrateV5(db);
   if (v < 6 || !tableExists(db, "repo_events")) migrateV6(db);
+  if (v < 7 || !columnExists(db, "model_rates", "cache_write_1h_per_m"))
+    migrateV7(db);
+  if (v < 8 || !columnExists(db, "session_behavior", "writes_new"))
+    migrateV8(db);
+  if (v < 9 || v9Pending(db)) migrateV9(db);
+  if (v < 10 || v10Pending(db)) migrateV10(db);
+  if (
+    v < 11 ||
+    !tableExists(db, "agent_loop_observations") ||
+    !columnExists(db, "agent_loop_decisions", "billing_mode") ||
+    !triggerExists(db, "agent_loop_observations_no_update")
+  )
+    migrateV11(db);
   if (v < SCHEMA_VERSION) db.pragma(`user_version = ${SCHEMA_VERSION}`);
 }
 
@@ -196,6 +232,13 @@ function tableExists(db: Database.Database, table: string): boolean {
   const row = db
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?")
     .get(table);
+  return row !== undefined;
+}
+
+function triggerExists(db: Database.Database, trigger: string): boolean {
+  const row = db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = ?")
+    .get(trigger);
   return row !== undefined;
 }
 
@@ -215,6 +258,344 @@ const V6_DDL = [
 
 function migrateV6(db: Database.Database): void {
   for (const stmt of V6_DDL) db.exec(stmt);
+}
+
+// v7: pricing becomes DATED and cache writes gain a TTL dimension.
+//
+//  * model_rates PK `model` → `(model, effective_date)`. A vendor price
+//    change now appends a row instead of overwriting, so historical cost
+//    stops silently repricing every time the rate table is refreshed.
+//    SQLite cannot ALTER a primary key — rebuild. Pre-v7 rows may carry a
+//    NULL effective_date; they collapse to the epoch so they stay the
+//    "always in force" floor under any later dated row.
+//  * `cache_write_1h_per_m` — Anthropic bills 1-hour prompt-cache writes at
+//    2x input vs 1.25x for the 5-minute default.
+//  * usage_events.cache_write_1h_tokens — the 1h slice of cache_write_tokens
+//    (which stays the TOTAL, so existing queries are unaffected). Populated
+//    by a `scan --full` re-derive from the transcripts.
+const V7_DDL = [
+  `CREATE TABLE IF NOT EXISTS model_rates_v7 (
+    model TEXT NOT NULL,
+    input_per_m REAL,
+    output_per_m REAL,
+    cache_read_per_m REAL,
+    cache_write_per_m REAL,
+    cache_write_1h_per_m REAL,
+    effective_date TEXT NOT NULL DEFAULT '1970-01-01',
+    source TEXT,
+    PRIMARY KEY (model, effective_date)
+  )`,
+];
+
+function migrateV7(db: Database.Database): void {
+  if (!columnExists(db, "usage_events", "cache_write_1h_tokens")) {
+    db.exec(
+      "ALTER TABLE usage_events ADD COLUMN cache_write_1h_tokens INTEGER DEFAULT 0",
+    );
+  }
+  if (columnExists(db, "model_rates", "cache_write_1h_per_m")) return;
+
+  for (const stmt of V7_DDL) db.exec(stmt);
+  db.exec(`
+    INSERT OR REPLACE INTO model_rates_v7
+      (model, input_per_m, output_per_m, cache_read_per_m, cache_write_per_m,
+       cache_write_1h_per_m, effective_date, source)
+    SELECT model, input_per_m, output_per_m, cache_read_per_m, cache_write_per_m,
+           NULL, COALESCE(effective_date, '1970-01-01'), source
+    FROM model_rates
+  `);
+  db.exec("DROP TABLE model_rates");
+  db.exec("ALTER TABLE model_rates_v7 RENAME TO model_rates");
+}
+
+// v8: three repairs found by the metrics audit.
+//  * session_behavior keyed per FILE (+ writes_new for file creations).
+//    Derived data — rebuilt empty; clearing the behavior:* cursors makes the
+//    next scan re-derive everything under the new key.
+//  * Purge codex-agent rows for models also served through the LiteLLM
+//    proxy: those sessions were ingested TWICE (cumulative codex rollups +
+//    litellm's own per-request log). litellm's rows carry reported costs and
+//    are authoritative; the codex scanner now skips proxied sessions, so
+//    the duplicates cannot come back.
+// Deliberately NO new indexes: the discipline/quality joins on session_id
+// were measured against the live 1.3M-row store with and without one and came
+// out identical (0.237s vs 0.236s) — SQLite already plans them as a grouped
+// scan. A covering index over the aggregate columns bought 8% for 106MB.
+// Neither earns its write cost.
+function migrateV8(db: Database.Database): void {
+  if (!columnExists(db, "session_behavior", "writes_new")) {
+    db.exec("DROP TABLE IF EXISTS session_behavior");
+    for (const stmt of V3_DDL) db.exec(stmt);
+    db.exec("DELETE FROM ingest_offsets WHERE cursor_key LIKE 'behavior:%'");
+  }
+  if (tableExists(db, "usage_event_tags")) {
+    db.exec(`
+      DELETE FROM usage_event_tags WHERE event_id IN (
+        SELECT id FROM usage_events WHERE agent = 'codex' AND model IN (
+          SELECT DISTINCT model FROM usage_events WHERE agent = 'litellm'))
+    `);
+  }
+  db.exec(`
+    DELETE FROM usage_events WHERE agent = 'codex' AND model IN (
+      SELECT DISTINCT model FROM usage_events WHERE agent = 'litellm')
+  `);
+}
+
+// v9: re-derive everything whose STORED numbers are wrong, not just whose
+// schema was.
+//
+//  * Codex rows were written with `output_tokens` still containing
+//    `reasoning_output_tokens`, so reasoning was billed twice. v8's MAX()
+//    conflict clause (which recovers streamed-partial usage) means a rescan
+//    can no longer walk those values back down — a corrected row would lose
+//    to the inflated one. The rollouts on disk are the source of truth, so
+//    the rows and their session cursors go and the next scan rebuilds them
+//    with reasoning subtracted, per-snapshot timestamps, and proxied sessions
+//    skipped.
+//  * `behavior:*` cursors are cleared again: v8 rebuilt session_behavior
+//    BEFORE writes_new was populated, so every file was already stamped and
+//    the new file-creation logic would never have run.
+//
+// Both are derived data. Nothing here is recoverable only from the database.
+/**
+ * v9 is guarded by MARKERS, not just the version stamp — a live-reloading dev
+ * server stamped 9 while running an earlier build of this migration, leaving
+ * the rename unapplied. The codex purge has no schema marker of its own, so it
+ * records a sentinel cursor; without one it would re-purge on every open.
+ */
+const V9_SENTINEL = "v9_codex_rederive";
+
+function v9Pending(db: Database.Database): boolean {
+  if (!tableExists(db, "session_behavior")) return true;
+  if (!columnExists(db, "session_behavior", "session_at")) return true;
+  return getOffset(db, "_migrations", V9_SENTINEL) === null;
+}
+
+function migrateV9(db: Database.Database): void {
+  if (tableExists(db, "usage_event_tags")) {
+    db.exec(
+      `DELETE FROM usage_event_tags WHERE event_id IN
+         (SELECT id FROM usage_events WHERE agent = 'codex')`,
+    );
+  }
+  db.exec("DELETE FROM usage_events WHERE agent = 'codex'");
+  // Session cursors only — the last_scan_at stamp is coverage metadata.
+  db.exec("DELETE FROM ingest_offsets WHERE source = 'codex' AND cursor_key != 'last_scan_at'");
+  db.exec("DELETE FROM ingest_offsets WHERE cursor_key LIKE 'behavior:%'");
+  // Recreate rather than DELETE: a store migrated by an intermediate build
+  // carries the pre-rename `last_ts` column, and v8's guard (writes_new
+  // exists) will not fire again to fix it. The table is derived data, so
+  // rebuilding it from the current DDL is always safe and always correct.
+  db.exec("DROP TABLE IF EXISTS session_behavior");
+  for (const stmt of V3_DDL) db.exec(stmt);
+  putOffset(db, "_migrations", V9_SENTINEL, new Date().toISOString());
+}
+
+// v10: re-derive session_behavior under tool_result ground truth.
+//
+// Until now the behavior pass read only the assistant's INTENT — the tool_use
+// blocks — and inferred outcomes from them. Two things were therefore wrong in
+// every stored row: a Write to a path the session never read was assumed to be
+// a file creation (measured wrong ~2.7% of the time — pipeline scaffolding
+// overwrites plan.md without reading it), and calls the harness rejected or
+// that errored were counted as edits that never happened. The transcripts
+// carry the harness's own answer; the pass now reads it.
+//
+// Counts cannot be patched in place, so the derived table and its file cursors
+// go and the next scan rebuilds them. Usage cursors are untouched — only the
+// behavior pass re-runs.
+const V10_SENTINEL = "v10_behavior_rederive";
+
+function v10Pending(db: Database.Database): boolean {
+  return getOffset(db, "_migrations", V10_SENTINEL) === null;
+}
+
+function migrateV10(db: Database.Database): void {
+  db.exec("DELETE FROM ingest_offsets WHERE cursor_key LIKE 'behavior:%'");
+  db.exec("DELETE FROM session_behavior");
+  putOffset(db, "_migrations", V10_SENTINEL, new Date().toISOString());
+}
+
+// v11: Agent Loop Telemetry Contract v1.
+//
+// The observation ledger is immutable: an event_id is inserted once and its
+// complete envelope is retained. The tables beside it are disposable read
+// models rebuilt deterministically from that ledger; no producer depends on
+// Blackbox's private schema and Blackbox never has to write another service's
+// database to learn from its runs.
+const V11_DDL = [
+  `CREATE TABLE IF NOT EXISTS agent_loop_observations (
+    event_id TEXT PRIMARY KEY,
+    schema_version TEXT NOT NULL,
+    event_name TEXT NOT NULL,
+    occurred_at TEXT NOT NULL,
+    producer_name TEXT NOT NULL,
+    producer_version TEXT NOT NULL,
+    producer_environment TEXT NOT NULL,
+    loop_name TEXT NOT NULL,
+    loop_version TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    episode_id TEXT NOT NULL,
+    attempt_id TEXT,
+    run_id TEXT,
+    stage TEXT,
+    trace_id TEXT,
+    span_id TEXT,
+    attributes_json TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    envelope_json TEXT NOT NULL,
+    content_sha256 TEXT NOT NULL,
+    received_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_agent_loop_observations_time
+     ON agent_loop_observations(occurred_at, event_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_agent_loop_observations_task
+     ON agent_loop_observations(task_id, episode_id, occurred_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_agent_loop_observations_name
+     ON agent_loop_observations(event_name, occurred_at)`,
+  `CREATE TRIGGER IF NOT EXISTS agent_loop_observations_no_update
+     BEFORE UPDATE ON agent_loop_observations
+     BEGIN SELECT RAISE(ABORT, 'agent_loop_observations is immutable'); END`,
+  `CREATE TRIGGER IF NOT EXISTS agent_loop_observations_no_delete
+     BEFORE DELETE ON agent_loop_observations
+     BEGIN SELECT RAISE(ABORT, 'agent_loop_observations is immutable'); END`,
+  `CREATE TABLE IF NOT EXISTS agent_loop_tasks (
+    task_id TEXT NOT NULL,
+    episode_id TEXT NOT NULL,
+    admitted_event_id TEXT,
+    occurred_at TEXT,
+    producer_name TEXT,
+    loop_name TEXT,
+    loop_version TEXT,
+    repo TEXT,
+    task_type TEXT,
+    attributes_json TEXT NOT NULL DEFAULT '{}',
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (task_id, episode_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS agent_loop_decisions (
+    event_id TEXT PRIMARY KEY,
+    occurred_at TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    episode_id TEXT NOT NULL,
+    attempt_id TEXT,
+    stage TEXT,
+    trace_id TEXT,
+    span_id TEXT,
+    arm_id TEXT NOT NULL,
+    model TEXT NOT NULL,
+    provider TEXT,
+    effort TEXT,
+    agent TEXT,
+    runtime TEXT,
+    scaffold_version TEXT,
+    prompt_profile_version TEXT,
+    tool_profile_version TEXT,
+    policy_name TEXT,
+    policy_version TEXT,
+    billing_plan_id TEXT,
+    billing_mode TEXT,
+    selection_probability REAL,
+    candidates_json TEXT NOT NULL DEFAULT '[]',
+    budgets_json TEXT NOT NULL DEFAULT '{}',
+    payload_json TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_agent_loop_decisions_task
+     ON agent_loop_decisions(task_id, episode_id, occurred_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_agent_loop_decisions_arm
+     ON agent_loop_decisions(arm_id, occurred_at)`,
+  `CREATE TABLE IF NOT EXISTS agent_loop_runs (
+    run_id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    episode_id TEXT NOT NULL,
+    attempt_id TEXT,
+    stage TEXT,
+    trace_id TEXT,
+    span_id TEXT,
+    started_event_id TEXT,
+    completed_event_id TEXT,
+    started_at TEXT,
+    completed_at TEXT,
+    status TEXT,
+    arm_id TEXT,
+    model TEXT,
+    provider TEXT,
+    effort TEXT,
+    agent TEXT,
+    runtime TEXT,
+    scaffold_version TEXT,
+    prompt_profile_version TEXT,
+    tool_profile_version TEXT,
+    policy_version TEXT,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_write_1h_tokens INTEGER NOT NULL DEFAULT 0,
+    reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+    tool_calls INTEGER NOT NULL DEFAULT 0,
+    charged_usd REAL NOT NULL DEFAULT 0,
+    marginal_usd REAL NOT NULL DEFAULT 0,
+    api_equivalent_usd REAL NOT NULL DEFAULT 0,
+    currency TEXT,
+    billing_plan_id TEXT,
+    billing_mode TEXT,
+    price_book_version TEXT,
+    duration_ms INTEGER,
+    error TEXT,
+    payload_json TEXT NOT NULL DEFAULT '{}'
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_agent_loop_runs_task
+     ON agent_loop_runs(task_id, episode_id, completed_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_agent_loop_runs_arm
+     ON agent_loop_runs(arm_id, completed_at)`,
+  `CREATE TABLE IF NOT EXISTS agent_loop_evaluations (
+    event_id TEXT PRIMARY KEY,
+    occurred_at TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    episode_id TEXT NOT NULL,
+    attempt_id TEXT,
+    run_id TEXT,
+    stage TEXT,
+    verdict TEXT NOT NULL,
+    score REAL,
+    evaluator_name TEXT,
+    evaluator_version TEXT,
+    metrics_json TEXT NOT NULL DEFAULT '{}',
+    payload_json TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_agent_loop_evaluations_run
+     ON agent_loop_evaluations(run_id, occurred_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_agent_loop_evaluations_task
+     ON agent_loop_evaluations(task_id, episode_id, occurred_at)`,
+  `CREATE TABLE IF NOT EXISTS agent_loop_outcomes (
+    task_id TEXT NOT NULL,
+    episode_id TEXT NOT NULL,
+    completion_event_id TEXT,
+    quality_event_id TEXT,
+    run_id TEXT,
+    status TEXT,
+    success INTEGER,
+    delivered_ref TEXT,
+    merge_sha TEXT,
+    completed_at TEXT,
+    quality_updated_at TEXT,
+    quality_json TEXT NOT NULL DEFAULT '{}',
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (task_id, episode_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_agent_loop_outcomes_completed
+     ON agent_loop_outcomes(completed_at, success)`,
+];
+
+function migrateV11(db: Database.Database): void {
+  for (const stmt of V11_DDL) db.exec(stmt);
+  if (!columnExists(db, "agent_loop_decisions", "billing_plan_id")) {
+    db.exec("ALTER TABLE agent_loop_decisions ADD COLUMN billing_plan_id TEXT");
+  }
+  if (!columnExists(db, "agent_loop_decisions", "billing_mode")) {
+    db.exec("ALTER TABLE agent_loop_decisions ADD COLUMN billing_mode TEXT");
+  }
 }
 
 // v1 → v2: the re-derivable cwd fact, tag join tables, lane→tag backfill.
@@ -245,7 +626,11 @@ function migrateV2(db: Database.Database): void {
 
 // v2 → v3: discipline telemetry columns + session_behavior.
 function migrateV3(db: Database.Database): void {
-  for (const col of ["thinking_chars INTEGER", "thinking_turns INTEGER", "requested_effort TEXT"]) {
+  for (const col of [
+    "thinking_chars INTEGER",
+    "thinking_turns INTEGER",
+    "requested_effort TEXT",
+  ]) {
     const name = col.split(" ")[0];
     if (!columnExists(db, "usage_events", name)) {
       db.exec(`ALTER TABLE usage_events ADD COLUMN ${col}`);
@@ -270,7 +655,9 @@ function migrateV4(db: Database.Database): void {
 /** Pre-v5 stores carry a CHECK that rejects the constant/none methods. */
 function staleMethodCheck(db: Database.Database): boolean {
   const row = db
-    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'work_units'")
+    .prepare(
+      "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'work_units'",
+    )
     .get() as { sql: string } | undefined;
   return row !== undefined && !row.sql.includes("'constant'");
 }
@@ -316,14 +703,59 @@ export function openStore(dbPath?: string): Database.Database {
   return db;
 }
 
-/** Open the store, run `fn`, close. Mirrors the reference's with_conn. */
-export function withStore<T>(fn: (db: Database.Database) => T, dbPath?: string): T {
-  const db = openStore(dbPath);
+/**
+ * Open the store, run `fn`, close. Mirrors the reference's with_conn.
+ *
+ * RE-ENTRANT: a nested call for the same path reuses the outer connection
+ * instead of opening its own. See `withStoreSnapshot` for why that matters —
+ * and note the outer caller owns the lifetime, so a nested call never closes.
+ */
+let activeStore: { path: string; db: Database.Database } | null = null;
+
+export function withStore<T>(
+  fn: (db: Database.Database) => T,
+  dbPath?: string,
+): T {
+  const path = dbPath ?? storePath();
+  if (activeStore !== null && activeStore.path === path) return fn(activeStore.db);
+
+  const db = openStore(path);
+  activeStore = { path, db };
   try {
     return fn(db);
   } finally {
+    activeStore = null;
     db.close();
   }
+}
+
+/**
+ * Run `fn` against a single CONSISTENT snapshot of the store.
+ *
+ * A page assembles a dozen independent aggregates. Each used to open its own
+ * connection, so a scan committing mid-assembly left the KPI row reading one
+ * version of the data and the chart beneath it reading another — measured on
+ * the live dashboard as a 769M-token disagreement between two numbers that
+ * are the same number. One connection is not enough on its own (WAL readers
+ * see each commit as it lands); the deferred read transaction is what pins
+ * the view. Writers are never blocked.
+ */
+export function withStoreSnapshot<T>(fn: () => T, dbPath?: string): T {
+  return withStore((db) => {
+    db.exec("BEGIN DEFERRED");
+    try {
+      const out = fn();
+      db.exec("COMMIT");
+      return out;
+    } catch (e) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // the transaction may already be gone; the original error is what matters
+      }
+      throw e;
+    }
+  }, dbPath);
 }
 
 /**
@@ -342,22 +774,48 @@ export function withStore<T>(fn: (db: Database.Database) => T, dbPath?: string):
  * reports 1 for both branches, and `last_insert_rowid()` is global across ALL
  * tables (collides with offsets/behavior inserts), so neither is reliable.
  */
-export function insertUsageEvents(db: Database.Database, rows: UsageEventRow[]): number {
+export function insertUsageEvents(
+  db: Database.Database,
+  rows: UsageEventRow[],
+): number {
   if (rows.length === 0) return 0;
 
   const exists = db.prepare("SELECT id FROM usage_events WHERE dedup_key = ?");
   const insert = db.prepare(`
     INSERT INTO usage_events
       (ts, source, lane, agent, model, session_id, project, input_tokens,
-       output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
+       output_tokens, cache_read_tokens, cache_write_tokens,
+       cache_write_1h_tokens, reasoning_tokens,
        cost_usd_reported, work_ref, raw_ref, cwd, thinking_chars,
        thinking_turns, requested_effort, dedup_key)
     VALUES (@ts, @source, @lane, @agent, @model, @session_id, @project,
        @input_tokens, @output_tokens, @cache_read_tokens, @cache_write_tokens,
-       @reasoning_tokens, @cost_usd_reported, @work_ref, @raw_ref, @cwd,
+       @cache_write_1h_tokens, @reasoning_tokens, @cost_usd_reported,
+       @work_ref, @raw_ref, @cwd,
        @thinking_chars, @thinking_turns, @requested_effort, @dedup_key)
     ON CONFLICT(dedup_key) DO UPDATE SET
       cwd = COALESCE(excluded.cwd, cwd),
+      -- Fill-only, never overwrite: a codex rollout may not name its model
+      -- until well after its first token_count events, so a later pass is
+      -- the first to know it. An unknown model prices at $0 and disappears
+      -- from every per-model cut, so learning it later has to be possible.
+      model = COALESCE(model, excluded.model),
+      -- Streamed messages can hit the transcript twice for one msgId:
+      -- an early line with placeholder usage (output_tokens: 1) and a later
+      -- line with the real numbers. Arrival order is not guaranteed, so the
+      -- larger value wins — measured one-directional (later >= first) across
+      -- every source, and idempotent under rescan.
+      input_tokens = MAX(COALESCE(excluded.input_tokens, 0), COALESCE(input_tokens, 0)),
+      output_tokens = MAX(COALESCE(excluded.output_tokens, 0), COALESCE(output_tokens, 0)),
+      cache_read_tokens = MAX(COALESCE(excluded.cache_read_tokens, 0), COALESCE(cache_read_tokens, 0)),
+      cache_write_tokens = MAX(COALESCE(excluded.cache_write_tokens, 0), COALESCE(cache_write_tokens, 0)),
+      reasoning_tokens = MAX(COALESCE(excluded.reasoning_tokens, 0), COALESCE(reasoning_tokens, 0)),
+      -- re-derived from the transcript on rescan; a later pass may be the
+      -- first to carry the TTL split, so let a non-zero value win.
+      cache_write_1h_tokens = MAX(
+        COALESCE(excluded.cache_write_1h_tokens, 0),
+        COALESCE(cache_write_1h_tokens, 0)
+      ),
       thinking_chars = CASE
         WHEN excluded.thinking_chars IS NULL AND thinking_chars IS NULL THEN NULL
         ELSE MAX(COALESCE(excluded.thinking_chars, 0), COALESCE(thinking_chars, 0))
@@ -370,38 +828,45 @@ export function insertUsageEvents(db: Database.Database, rows: UsageEventRow[]):
   `);
   const lastId = db.prepare("SELECT last_insert_rowid() AS id");
 
-  let count = 0;
-  for (const row of rows) {
-    const already = exists.get(row.dedup_key) as { id: number } | undefined;
-    insert.run({
-      ts: null,
-      source: null,
-      lane: null,
-      agent: null,
-      model: null,
-      session_id: null,
-      project: null,
-      input_tokens: 0,
-      output_tokens: 0,
-      cache_read_tokens: 0,
-      cache_write_tokens: 0,
-      reasoning_tokens: 0,
-      cost_usd_reported: null,
-      work_ref: null,
-      raw_ref: null,
-      cwd: null,
-      thinking_chars: null,
-      thinking_turns: null,
-      requested_effort: null,
-      ...stripTags(row),
-    });
-    if (!already) {
-      const { id } = lastId.get() as { id: number };
-      insertEventTags(db, id, row.tags ?? null);
-      count += 1;
+  // ONE transaction for the batch. Autocommit meant a WAL frame + fsync per
+  // row, so a --full rescan over a million transcript rows paid a million
+  // commits. The whole scan is idempotent, so batching costs no safety.
+  const runAll = db.transaction((batch: UsageEventRow[]): number => {
+    let count = 0;
+    for (const row of batch) {
+      const already = exists.get(row.dedup_key) as { id: number } | undefined;
+      insert.run({
+        ts: null,
+        source: null,
+        lane: null,
+        agent: null,
+        model: null,
+        session_id: null,
+        project: null,
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        cache_write_1h_tokens: 0,
+        reasoning_tokens: 0,
+        cost_usd_reported: null,
+        work_ref: null,
+        raw_ref: null,
+        cwd: null,
+        thinking_chars: null,
+        thinking_turns: null,
+        requested_effort: null,
+        ...stripTags(row),
+      });
+      if (!already) {
+        const { id } = lastId.get() as { id: number };
+        insertEventTags(db, id, row.tags ?? null);
+        count += 1;
+      }
     }
-  }
-  return count;
+    return count;
+  });
+  return runAll(rows);
 }
 
 function stripTags(row: UsageEventRow): Omit<UsageEventRow, "tags"> {
@@ -423,7 +888,9 @@ export function insertEventTags(
 }
 
 export function countUsageEvents(db: Database.Database): number {
-  const row = db.prepare("SELECT COUNT(*) AS n FROM usage_events").get() as { n: number };
+  const row = db.prepare("SELECT COUNT(*) AS n FROM usage_events").get() as {
+    n: number;
+  };
   return row.n;
 }
 
@@ -449,10 +916,15 @@ export function insertRepoEvent(db: Database.Database, e: RepoEventRow): void {
   ).run(e.repo, e.kind, e.ref, e.at);
 }
 
-export function repoEvents(db: Database.Database, kind?: string): RepoEventRow[] {
+export function repoEvents(
+  db: Database.Database,
+  kind?: string,
+): RepoEventRow[] {
   if (kind) {
     return db
-      .prepare("SELECT repo, kind, ref, at FROM repo_events WHERE kind = ? ORDER BY at")
+      .prepare(
+        "SELECT repo, kind, ref, at FROM repo_events WHERE kind = ? ORDER BY at",
+      )
       .all(kind) as RepoEventRow[];
   }
   return db
@@ -460,29 +932,36 @@ export function repoEvents(db: Database.Database, kind?: string): RepoEventRow[]
     .all() as RepoEventRow[];
 }
 
-export function upsertSessionBehavior(db: Database.Database, b: SessionBehaviorRow): void {
-  db.prepare(`
+export function upsertSessionBehavior(
+  db: Database.Database,
+  b: SessionBehaviorRow,
+): void {
+  db.prepare(
+    `
     INSERT INTO session_behavior
-      (source, session_id, model, last_ts, turns, tool_calls, edits_total,
-       edits_wo_read, file)
-    VALUES (?,?,?,?,?,?,?,?,?)
-    ON CONFLICT(source, session_id, model) DO UPDATE SET
-      last_ts = excluded.last_ts,
+      (source, session_id, model, session_at, turns, tool_calls, edits_total,
+       edits_wo_read, writes_new, file)
+    VALUES (?,?,?,?,?,?,?,?,?,?)
+    ON CONFLICT(source, session_id, model, file) DO UPDATE SET
+      session_at = excluded.session_at,
       turns = excluded.turns,
       tool_calls = excluded.tool_calls,
       edits_total = excluded.edits_total,
       edits_wo_read = excluded.edits_wo_read,
+      writes_new = excluded.writes_new,
       file = excluded.file
-  `).run(
+  `,
+  ).run(
     b.source,
     b.session_id,
     b.model,
-    b.last_ts ?? null,
+    b.session_at ?? null,
     b.turns ?? 0,
     b.tool_calls ?? 0,
     b.edits_total ?? 0,
     b.edits_wo_read ?? 0,
-    b.file ?? null,
+    b.writes_new ?? 0,
+    b.file ?? "",
   );
 }
 
@@ -506,15 +985,21 @@ export function upsertWorkUnit(db: Database.Database, u: WorkUnitRow): void {
       "SELECT task_type, rework_ref, judged_json FROM work_units WHERE source = ? AND ref = ?",
     )
     .get(u.source ?? null, u.ref ?? null) as
-    | { task_type: string | null; rework_ref: string | null; judged_json: string | null }
+    | {
+        task_type: string | null;
+        rework_ref: string | null;
+        judged_json: string | null;
+      }
     | undefined;
 
-  db.prepare(`
+  db.prepare(
+    `
     INSERT OR REPLACE INTO work_units
       (source, project, ref, title, points, points_method, started_at,
        delivered_at, diff_stats_json, task_type, rework_ref, judged_json)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-  `).run(
+  `,
+  ).run(
     u.source ?? null,
     u.project ?? null,
     u.ref ?? null,
@@ -561,15 +1046,15 @@ export function setWorkUnitJudged(
   ref: string,
   judgedJson: string,
 ): void {
-  db.prepare("UPDATE work_units SET judged_json = ? WHERE source = ? AND ref = ?").run(
-    judgedJson,
-    source,
-    ref,
-  );
+  db.prepare(
+    "UPDATE work_units SET judged_json = ? WHERE source = ? AND ref = ?",
+  ).run(judgedJson, source, ref);
 }
 
 export function countWorkUnits(db: Database.Database): number {
-  const row = db.prepare("SELECT COUNT(*) AS n FROM work_units").get() as { n: number };
+  const row = db.prepare("SELECT COUNT(*) AS n FROM work_units").get() as {
+    n: number;
+  };
   return row.n;
 }
 
@@ -583,34 +1068,62 @@ export interface ModelRate {
   output_per_m: number;
   cache_read_per_m: number;
   cache_write_per_m: number;
+  /** Anthropic 1-hour cache-write rate; null/0 means "same as cache_write_per_m". */
+  cache_write_1h_per_m?: number | null;
   effective_date?: string | null;
   source?: string | null;
 }
 
+/** model → its dated rate rows, NEWEST FIRST. See `matchAt` in rates.ts. */
+export type RateBook = Map<string, ModelRate[]>;
+
+// Keyed by (model, effective_date): re-running a sync on the same day updates
+// that day's row in place, while a later date appends a new epoch.
 export function upsertModelRate(db: Database.Database, r: ModelRate): void {
-  db.prepare(`
+  db.prepare(
+    `
     INSERT OR REPLACE INTO model_rates
       (model, input_per_m, output_per_m, cache_read_per_m, cache_write_per_m,
-       effective_date, source)
-    VALUES (?,?,?,?,?,?,?)
-  `).run(
+       cache_write_1h_per_m, effective_date, source)
+    VALUES (?,?,?,?,?,?,?,?)
+  `,
+  ).run(
     r.model,
     r.input_per_m ?? 0,
     r.output_per_m ?? 0,
     r.cache_read_per_m ?? 0,
     r.cache_write_per_m ?? 0,
-    r.effective_date ?? null,
+    r.cache_write_1h_per_m ?? null,
+    r.effective_date ?? "1970-01-01",
     r.source ?? null,
   );
 }
 
-export function allModelRates(db: Database.Database): Map<string, ModelRate> {
+/** Every rate row, grouped by model and sorted newest effective_date first. */
+export function allModelRates(db: Database.Database): RateBook {
   const rows = db
     .prepare(
-      "SELECT model, input_per_m, output_per_m, cache_read_per_m, cache_write_per_m, effective_date, source FROM model_rates",
+      `SELECT model, input_per_m, output_per_m, cache_read_per_m, cache_write_per_m,
+              cache_write_1h_per_m, effective_date, source
+       FROM model_rates ORDER BY model, effective_date DESC`,
     )
     .all() as ModelRate[];
-  return new Map(rows.map((r) => [r.model, r]));
+  const book: RateBook = new Map();
+  for (const r of rows) {
+    const list = book.get(r.model);
+    if (list) list.push(r);
+    else book.set(r.model, [r]);
+  }
+  return book;
+}
+
+/** Distinct effective_dates across the whole book, ascending — the rate epochs. */
+export function rateEpochs(book: RateBook): string[] {
+  const dates = new Set<string>();
+  for (const rows of book.values()) {
+    for (const r of rows) dates.add(r.effective_date ?? "1970-01-01");
+  }
+  return [...dates].sort();
 }
 
 // -------------------------------------------------------------------
@@ -623,7 +1136,9 @@ export function getOffset(
   cursorKey: string,
 ): string | null {
   const row = db
-    .prepare("SELECT cursor_value AS v FROM ingest_offsets WHERE source = ? AND cursor_key = ?")
+    .prepare(
+      "SELECT cursor_value AS v FROM ingest_offsets WHERE source = ? AND cursor_key = ?",
+    )
     .get(source, cursorKey) as { v: string } | undefined;
   return row?.v ?? null;
 }
@@ -639,9 +1154,14 @@ export function putOffset(
   ).run(source, cursorKey, String(value));
 }
 
-export function offsetsFor(db: Database.Database, source: string): Map<string, string> {
+export function offsetsFor(
+  db: Database.Database,
+  source: string,
+): Map<string, string> {
   const rows = db
-    .prepare("SELECT cursor_key AS k, cursor_value AS v FROM ingest_offsets WHERE source = ?")
+    .prepare(
+      "SELECT cursor_key AS k, cursor_value AS v FROM ingest_offsets WHERE source = ?",
+    )
     .all(source) as { k: string; v: string }[];
   return new Map(rows.map((r) => [r.k, r.v]));
 }
@@ -657,10 +1177,17 @@ export function upsertSessionTags(
   tags: string[],
   registeredAt?: string,
 ): void {
-  db.prepare(`
+  db.prepare(
+    `
     INSERT OR REPLACE INTO session_tags (source, session_id, tags_json, registered_at)
     VALUES (?,?,?,?)
-  `).run(source, sessionId, JSON.stringify(tags), registeredAt ?? new Date().toISOString());
+  `,
+  ).run(
+    source,
+    sessionId,
+    JSON.stringify(tags),
+    registeredAt ?? new Date().toISOString(),
+  );
 }
 
 export function getSessionTags(
@@ -670,7 +1197,9 @@ export function getSessionTags(
 ): string[] | null {
   if (!source || !sessionId) return null;
   const row = db
-    .prepare("SELECT tags_json AS j FROM session_tags WHERE source = ? AND session_id = ?")
+    .prepare(
+      "SELECT tags_json AS j FROM session_tags WHERE source = ? AND session_id = ?",
+    )
     .get(source, sessionId) as { j: string } | undefined;
   if (!row) return null;
   try {

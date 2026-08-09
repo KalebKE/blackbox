@@ -7,6 +7,18 @@ import { pointsMode, pointsSection, type PointsMode } from "./config";
 /**
  * Deterministic, layered story-point resolver.
  *
+ * MIRRORED CONTRACT — the default ladder here is duplicated in skeleton-crew
+ * (apps/crew_core/lib/crew/corpus.ex: @files_buckets, @lines_buckets,
+ * @max_bucket) so both systems agree on what a realized point is. There is no
+ * compile-time link between them: changing a bucket edge here without changing
+ * it there silently makes the two calibration surfaces incomparable. The same
+ * applies to the rework rule (ingest/git.ts stampRework ↔ Crew.Corpus.Rework).
+ *
+ * What a point IS: diff SIZE, not difficulty and not output. A large
+ * mechanical rename and a subtle concurrency fix of equal length score the
+ * same. Cost-of-output metrics live in completion.ts and divide by deliveries
+ * that survived the rework verifier instead.
+ *
  * Three layers, highest precedence first; returns `{points, method}` or null:
  *
  *  1. explicit  — markdown markers `**N SP**` / `**Points:** N` in a body

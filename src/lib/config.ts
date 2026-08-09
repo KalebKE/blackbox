@@ -65,6 +65,9 @@ const configSchema = z
       })
       .passthrough()
       .optional(),
+    // agent name -> plan id from the community catalog, e.g.
+    //   subscriptions: { claude-code: claude-max-20x, codex: chatgpt-pro }
+    subscriptions: z.record(z.string(), z.string()).optional(),
     tags: z
       .object({
         rules: z
@@ -88,6 +91,13 @@ const configSchema = z
       })
       .passthrough()
       .optional(),
+    agent_loop: z
+      .object({
+        bearer_token: z.string().optional(),
+        allow_loopback_unauthenticated: z.boolean().optional(),
+      })
+      .passthrough()
+      .optional(),
     integrations: z
       .object({
         skeleton_crew: z.object({ root: z.string().optional() }).passthrough().optional(),
@@ -98,6 +108,25 @@ const configSchema = z
   .passthrough();
 
 export type BlackboxConfig = z.infer<typeof configSchema>;
+
+export interface AgentLoopApiConfig {
+  bearerToken: string | null;
+  allowLoopbackUnauthenticated: boolean;
+}
+
+/** Authentication boundary for the independently deployable telemetry API. */
+export function agentLoopApiConfig(): AgentLoopApiConfig {
+  const cfg = loadConfig().agent_loop;
+  const envBypass = process.env.BLACKBOX_AGENT_LOOP_ALLOW_LOOPBACK;
+  return {
+    bearerToken:
+      process.env.BLACKBOX_AGENT_LOOP_TOKEN?.trim() || cfg?.bearer_token?.trim() || null,
+    allowLoopbackUnauthenticated:
+      envBypass === undefined
+        ? (cfg?.allow_loopback_unauthenticated ?? false)
+        : !["0", "false", "no", "off"].includes(envBypass.trim().toLowerCase()),
+  };
+}
 
 /**
  * A section key whose children are all commented out parses as null
@@ -236,6 +265,18 @@ export const paths = {
     process.env.BLACKBOX_POINTS ?? path.join(home, ".blackbox", "points.yaml"),
   reposFile: (): string =>
     process.env.BLACKBOX_REPOS ?? path.join(home, ".blackbox", "repos.yaml"),
+  /** Cached copy of the upstream community pricing DB (see pricing-sync). */
+  pricingCacheFile: (): string =>
+    process.env.BLACKBOX_PRICING_CACHE ??
+    path.join(home, ".blackbox", "litellm-prices.json"),
+  /** Cached, pre-converted copy of OpenRouter's public models API. */
+  openrouterCacheFile: (): string =>
+    process.env.BLACKBOX_OPENROUTER_CACHE ??
+    path.join(process.env.BLACKBOX_HOME ?? path.join(home, ".blackbox"), "openrouter-prices.json"),
+  /** Cached copy of the community subscription-plan catalog. */
+  subscriptionCacheFile: (): string =>
+    process.env.BLACKBOX_SUBS_CACHE ??
+    path.join(process.env.BLACKBOX_HOME ?? path.join(home, ".blackbox"), "subscription-plans.json"),
   pricingFile: (): string =>
     resolvePath(
       process.env.BLACKBOX_PRICING,
@@ -363,6 +404,22 @@ export function localAgents(): string[] {
     warnOnce(`models.local_agents entries must match ${AGENT_NAME} — invalid ones ignored`);
   }
   return valid.length > 0 ? valid : DEFAULT_LOCAL_AGENTS;
+}
+
+/**
+ * Which flat-fee plan each agent runs on, from config.yaml `subscriptions:`.
+ * Agent names are validated like local_agents; plan ids are free-form and
+ * resolved against the cached community catalog at read time.
+ */
+export function subscriptionPlans(): Record<string, string> {
+  const cfg = loadConfig().subscriptions;
+  if (!cfg) return {};
+  const out: Record<string, string> = {};
+  for (const [agent, plan] of Object.entries(cfg)) {
+    if (AGENT_NAME.test(agent) && typeof plan === "string" && plan.length > 0) out[agent] = plan;
+    else warnOnce(`subscriptions.${agent} ignored — agent must match ${AGENT_NAME}`);
+  }
+  return out;
 }
 
 export interface ConfigTagRule {

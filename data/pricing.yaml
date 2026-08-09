@@ -1,4 +1,18 @@
-# Single source of truth for model pricing.
+# FAMILY-LEVEL SEED / FLOOR for model pricing — no longer the whole story.
+#
+# As of the dated-rates change, exact per-model rates live in the store's
+# `model_rates` table, synced from LiteLLM's community pricing DB by
+# `blackbox rates --check|--apply` (daily via scripts/install-rates-agent.sh).
+# Lookup order in rates.ts is exact model id → family → longest prefix →
+# hosted fallback, so a synced exact row always wins over anything here.
+#
+# This file still matters as the floor for models the upstream DB does not
+# carry (local/self-hosted, several glm/kimi/qwen builds). Those are listed by
+# `rates --check` as "not upstream either — needs a manual rate".
+#
+# `last_verified` below is when a HUMAN last checked these family rates; the
+# sync does not touch it. It is deliberately left stale rather than bumped,
+# because the yaml genuinely has not been re-verified by hand.
 #
 # Round 3 Fix 4 — Architectural pattern D: cross-cutting config
 # consolidation. Pre-fix, several places defined model pricing:

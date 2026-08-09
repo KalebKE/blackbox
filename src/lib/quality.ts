@@ -8,9 +8,10 @@ import { withStore } from "./store";
  * fix/revert commit touches its files within 7 days (stamped by the git
  * scanner). Objective, verifier-class signal — implicit operator feedback
  * recorded by git itself. Complexity = two axes: SIZE (SP buckets) and TASK
- * TYPE (conventional-commit bucket). Rows attribute each unit to the model
- * with the largest token share in its delivery segment (same segmentation as
- * per-model SP in metrics.ts).
+ * TYPE (conventional-commit bucket). Each unit's outcome is split across the
+ * models in its delivery segment BY TOKEN SHARE (same segmentation as
+ * per-model SP in metrics.ts), so `n` is a weight, not a count — a delivery
+ * three models worked on contributes a third of itself to each.
  */
 
 export type QualityWindow = number | "all";
@@ -50,12 +51,15 @@ function joinWhere(clause: string, pred: string): string {
  */
 export function unitModelShares(db: Database.Database, window: QualityWindow): UnitShares[] {
   const { clause, binds } = windowClause("delivered_at", window);
+  // `points >= 0`, not `> 0`: rework/CFR are SP-independent, and under
+  // `points.mode: strict` (every unit 0 SP) a `> 0` filter silently emptied
+  // the entire quality layer. Zero-point units contribute 0 to SP splits.
   const units = db
     .prepare(
       `SELECT ref, project, points, delivered_at AS at, task_type, rework_ref,
               diff_stats_json AS diff
        FROM work_units
-       ${joinWhere(clause, "project IS NOT NULL AND points > 0 AND delivered_at IS NOT NULL")}
+       ${joinWhere(clause, "project IS NOT NULL AND points >= 0 AND delivered_at IS NOT NULL")}
        ORDER BY delivered_at`,
     )
     .all(...binds) as {
@@ -86,18 +90,40 @@ export function unitModelShares(db: Database.Database, window: QualityWindow): U
     byRepo.set(tag, list);
   }
 
+  // A unit's segment is the usage since the PREVIOUS delivery in its repo.
+  // For the first unit inside a window that predecessor sits OUTSIDE it, so
+  // the events query needs a per-repo floor: without one, that unit swallowed
+  // every event since the beginning of time, taking its dominant model and
+  // waste-token share with it. A repo with no earlier delivery keeps an open
+  // floor — its first-ever delivery legitimately owns all prior usage.
   const tags = [...byRepo.keys()];
-  const placeholders = tags.map(() => "?").join(",");
+  const prevDelivery = db.prepare(
+    `SELECT MAX(delivered_at) AS at FROM work_units
+     WHERE LOWER(project) = ? AND delivered_at IS NOT NULL AND delivered_at < ?`,
+  );
+  const perTag = tags.map((tag) => {
+    const first = byRepo.get(tag)![0].at;
+    const last = byRepo.get(tag)!.at(-1)!.at;
+    const prev = (prevDelivery.get(tag, first) as { at: string | null }).at;
+    return { tag, prev, last };
+  });
   const events = db
     .prepare(
       `SELECT t.tag AS tag, e.model AS model, e.ts AS ts,
-              (e.input_tokens + e.output_tokens + e.cache_read_tokens +
-               e.cache_write_tokens + e.reasoning_tokens) AS tok
+              (COALESCE(e.input_tokens,0) + COALESCE(e.output_tokens,0) +
+               COALESCE(e.cache_read_tokens,0) + COALESCE(e.cache_write_tokens,0) +
+               COALESCE(e.reasoning_tokens,0)) AS tok
        FROM usage_events e JOIN usage_event_tags t ON t.event_id = e.id
-       WHERE t.tag IN (${placeholders}) AND e.model IS NOT NULL AND e.ts IS NOT NULL
+       WHERE e.model IS NOT NULL AND e.ts IS NOT NULL AND (
+         ${perTag.map(() => "(t.tag = ? AND (? IS NULL OR e.ts > ?) AND e.ts <= ?)").join(" OR ")})
        ORDER BY t.tag, e.ts`,
     )
-    .all(...tags) as { tag: string; model: string; ts: string; tok: number }[];
+    .all(...perTag.flatMap((p) => [p.tag, p.prev, p.prev, p.last])) as {
+    tag: string;
+    model: string;
+    ts: string;
+    tok: number;
+  }[];
 
   const eventsByTag = new Map<string, typeof events>();
   for (const e of events) {
@@ -184,25 +210,6 @@ function langOf(diffJson: string | null): string {
   return best;
 }
 
-function dominantModel(u: UnitShares): string | null {
-  let best: string | null = null;
-  let bestShare = 0;
-  for (const [model, share] of u.shares) {
-    if (share > bestShare) {
-      best = model;
-      bestShare = share;
-    }
-  }
-  return best;
-}
-
-export const SIZE_BUCKETS = [
-  { key: "XS", sub: "1 SP" },
-  { key: "S", sub: "2 SP" },
-  { key: "M", sub: "3–4 SP" },
-  { key: "L/XL", sub: "5+ SP" },
-] as const;
-
 export const DISPERSION_BUCKETS = [
   { key: "Focused", sub: "1 dir" },
   { key: "Local", sub: "2–3 dirs" },
@@ -237,7 +244,7 @@ function sizeBucket(points: number): string {
   return "L/XL";
 }
 
-function dispersionBucket(dirs: number): string {
+export function dispersionBucket(dirs: number): string {
   if (dirs <= 1) return "Focused"; // incl. 0 (no file list)
   if (dirs <= 3) return "Local";
   if (dirs <= 7) return "Spread";
@@ -264,8 +271,8 @@ export interface RateMatrix {
 export const MIN_RELIABLE_N = 5;
 
 /**
- * Rework-free rate per model × bucket. `bySize` buckets by SP (volume),
- * `byType` by conventional-commit task type, `byDispersion` by distinct
+ * Rework-free rate per model × bucket. `byType` buckets by
+ * conventional-commit task type, `byDispersion` by distinct
  * directories touched (structural complexity — the sharpest predictor of
  * rework on real data). Rows sorted by total n desc.
  */
@@ -273,7 +280,6 @@ export function reworkMatrices(
   window: QualityWindow = "all",
   dbPath?: string,
 ): {
-  bySize: RateMatrix;
   byType: RateMatrix;
   byDispersion: RateMatrix;
   byLanguage: RateMatrix;
@@ -285,17 +291,24 @@ export function reworkMatrices(
       cols: readonly { key: string; sub: string }[],
       bucketOf: (u: UnitShares) => string,
     ): RateMatrix => {
+      // SHARE-WEIGHTED, not winner-take-all. A unit whose segment split
+      // 40/30/30 across models used to credit the plurality model with the
+      // whole outcome and the other two with nothing — so a model doing a
+      // third of the work carried none of the blame for a rework, and the
+      // 40% model carried all of it. Each model now carries exactly its
+      // share, and the shares still sum to one delivery.
       const byModel = new Map<string, Map<string, { clean: number; n: number }>>();
       for (const u of units) {
-        const model = dominantModel(u);
-        if (model === null) continue;
         const bucket = bucketOf(u);
-        const buckets = byModel.get(model) ?? new Map();
-        const cell = buckets.get(bucket) ?? { clean: 0, n: 0 };
-        cell.n += 1;
-        if (u.rework_ref === null) cell.clean += 1;
-        buckets.set(bucket, cell);
-        byModel.set(model, buckets);
+        for (const [model, share] of u.shares) {
+          if (share <= 0) continue;
+          const buckets = byModel.get(model) ?? new Map();
+          const cell = buckets.get(bucket) ?? { clean: 0, n: 0 };
+          cell.n += share;
+          if (u.rework_ref === null) cell.clean += share;
+          buckets.set(bucket, cell);
+          byModel.set(model, buckets);
+        }
       }
 
       const rows = [...byModel.entries()]
@@ -320,8 +333,9 @@ export function reworkMatrices(
       return { cols: [...cols], rows };
     };
 
+    // No bySize: it bucketed by story points — diff-size, the estimator's
+    // own output — so the matrix ranked models by the metric under test.
     return {
-      bySize: build(SIZE_BUCKETS, (u) => sizeBucket(u.points)),
       byType: build(TYPE_BUCKETS, (u) => typeBucket(u.task_type)),
       byDispersion: build(DISPERSION_BUCKETS, (u) => dispersionBucket(u.dirs)),
       byLanguage: build(LANG_BUCKETS, (u) =>
@@ -331,71 +345,44 @@ export function reworkMatrices(
   }, dbPath);
 }
 
-export interface DeliveryHealth {
-  deliveries: number;
-  deliveries_per_day: number;
-  /** DORA-style change failure rate: reworked ÷ deliveries. Stricter than
-   * DORA's production-incident definition (any same-file fix ≤7d) — track
-   * the trend, don't benchmark the absolute. */
-  change_failure_rate: number;
-  /** Median hours from a delivery to the fix that reworked it (MTTR-ish). */
-  median_time_to_fix_hours: number | null;
-  /** Cost-of-poor-quality: fix/revert deliveries' share of SP. */
-  waste_sp_share: number;
-  /** ...and their share of segment tokens (spend proxy). */
-  waste_token_share: number;
-  cost_per_delivery: number | null;
-}
-
-/** DORA-style delivery health over git deliveries (window-scoped). */
-export function deliveryHealth(
-  window: QualityWindow = "all",
-  fleetCostUsd: number | null = null,
-  dbPath?: string,
-): DeliveryHealth {
-  return withStore((db) => {
-    const units = unitModelShares(db, window);
-    const deliveries = units.length;
-
-    const reworked = units.filter((u) => u.rework_ref !== null);
-    const waste = units.filter((u) => u.task_type === "fix" || u.task_type === "revert");
-
-    const totalSp = units.reduce((s, u) => s + u.points, 0);
-    const wasteSp = waste.reduce((s, u) => s + u.points, 0);
-    const totalTok = units.reduce((s, u) => s + u.segTokens, 0);
-    const wasteTok = waste.reduce((s, u) => s + u.segTokens, 0);
-
-    // Median delivery → fix interval.
-    const fixAt = new Map(units.map((u) => [u.ref, u.at]));
-    const hours = reworked
-      .map((u) => {
-        const fix = u.rework_ref === null ? undefined : fixAt.get(u.rework_ref);
-        if (fix === undefined) return null;
-        const h = (Date.parse(fix) - Date.parse(u.at)) / 3_600_000;
-        return Number.isFinite(h) && h >= 0 ? h : null;
-      })
-      .filter((h): h is number => h !== null)
-      .sort((a, b) => a - b);
-
-    const days =
-      window === "all"
-        ? Math.max(
-            (Date.parse(units[units.length - 1]?.at ?? "") - Date.parse(units[0]?.at ?? "")) /
-              86_400_000,
-            1,
-          )
-        : window;
-
-    return {
-      deliveries,
-      deliveries_per_day: deliveries / Math.max(days, 1),
-      change_failure_rate: deliveries > 0 ? reworked.length / deliveries : 0,
-      median_time_to_fix_hours:
-        hours.length > 0 ? hours[Math.floor(hours.length / 2)] : null,
-      waste_sp_share: totalSp > 0 ? wasteSp / totalSp : 0,
-      waste_token_share: totalTok > 0 ? wasteTok / totalTok : 0,
-      cost_per_delivery:
-        fleetCostUsd !== null && deliveries > 0 ? fleetCostUsd / deliveries : null,
-    };
-  }, dbPath);
+/**
+ * Spearman rank correlation with average ranks for ties. Null when fewer
+ * than 5 pairs — a rank correlation on 3 points is a coin with extra steps.
+ *
+ * Used to test the dashboard's own calibration rule: a process signal
+ * (edits-without-prior-read) may only claim a direction ("lower is better")
+ * if it actually correlates with the outcome measure (clean rate). Checked
+ * live 2026-08-07: rho = +0.54 across 7 models — the WRONG sign for the
+ * claim and not significant at that n, so the page states the null result
+ * instead of the direction.
+ */
+export function spearman(pairs: { x: number; y: number }[]): number | null {
+  const n = pairs.length;
+  if (n < 5) return null;
+  const rank = (vals: number[]): number[] => {
+    const idx = vals.map((v, i) => ({ v, i })).sort((a, b) => a.v - b.v);
+    const ranks = new Array<number>(n);
+    let k = 0;
+    while (k < n) {
+      let j = k;
+      while (j + 1 < n && idx[j + 1].v === idx[k].v) j++;
+      const avg = (k + j) / 2 + 1;
+      for (let m = k; m <= j; m++) ranks[idx[m].i] = avg;
+      k = j + 1;
+    }
+    return ranks;
+  };
+  const rx = rank(pairs.map((p) => p.x));
+  const ry = rank(pairs.map((p) => p.y));
+  const mean = (n + 1) / 2;
+  let num = 0;
+  let dx = 0;
+  let dy = 0;
+  for (let i = 0; i < n; i++) {
+    num += (rx[i] - mean) * (ry[i] - mean);
+    dx += (rx[i] - mean) ** 2;
+    dy += (ry[i] - mean) ** 2;
+  }
+  if (dx === 0 || dy === 0) return null;
+  return Math.round((num / Math.sqrt(dx * dy)) * 100) / 100;
 }

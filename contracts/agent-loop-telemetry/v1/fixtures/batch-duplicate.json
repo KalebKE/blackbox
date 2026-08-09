@@ -1,0 +1,34 @@
+{
+  "schema_version": "1.0",
+  "observations": [
+    {
+      "schema_version": "1.0",
+      "event_id": "evt-wi-42-completed",
+      "event_name": "agent_loop.task.completed",
+      "occurred_at": "2026-08-08T18:15:00.000Z",
+      "producer": { "name": "skeleton-crew", "version": "0.9.0", "environment": "dev" },
+      "loop": { "name": "software-delivery", "version": "3" },
+      "task_id": "wi-42",
+      "episode_id": "wi-42:1",
+      "attempt_id": "1",
+      "run_id": "run-wi-42-impl-1",
+      "stage": "merged",
+      "attributes": {},
+      "payload": {
+        "status": "merged",
+        "success": true,
+        "delivered_ref": "example@abc123",
+        "merge_sha": "abc123def456",
+        "costs": {
+          "charged_usd": 0.08,
+          "marginal_usd": 0.08,
+          "api_equivalent_usd": 2.04,
+          "currency": "USD",
+          "billing_plan_id": null,
+          "billing_mode": "mixed",
+          "price_book_version": "2026-08-08"
+        }
+      }
+    }
+  ]
+}

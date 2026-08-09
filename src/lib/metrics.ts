@@ -1,6 +1,14 @@
 import type Database from "better-sqlite3";
-import { allModelRates, countUsageEvents, countWorkUnits, offsetsFor, withStore } from "./store";
-import { costFromRates, match, type Rate } from "./rates";
+import {
+  allModelRates,
+  countUsageEvents,
+  countWorkUnits,
+  offsetsFor,
+  rateEpochs,
+  withStore,
+  type RateBook,
+} from "./store";
+import { costFromRates, matchAt, ZERO_RATE } from "./rates";
 import { localAgents } from "./config";
 import { unitModelShares } from "./quality";
 
@@ -9,7 +17,7 @@ import { unitModelShares } from "./quality";
  *
  * The headline lens is waste-inclusive: `tokens_total` counts every tag's
  * tokens, divided by story points delivered in the window. Cost honors
- * per-row `cost_usd_reported` when present (push/litellm sources) and
+ * per-row `cost_usd_reported` when POSITIVE (push/litellm sources) and
  * otherwise prices tokens via `model_rates`.
  *
  * `window` is a day count or "all". ISO8601 UTC strings sort
@@ -17,6 +25,9 @@ import { unitModelShares } from "./quality";
  */
 
 export type MetricsWindow = number | "all";
+
+/** Length of the trailing window the ratio lines are averaged over. */
+const TRAIL_DAYS = 7;
 
 export interface FleetSummary {
   window: MetricsWindow;
@@ -38,7 +49,11 @@ export interface FleetSummary {
 export interface BreakdownRow {
   key: string;
   tokens: number;
+  /** REAL money only — same basis as FleetSummary.cost_usd, so the column
+   *  reconciles with the KPI instead of mixing in local shadow dollars. */
   cost_usd: number;
+  /** What LOCAL usage in this group would have cost at market rates. */
+  shadow_usd: number;
   cache_hit_ratio: number;
   sp: number;
   cost_per_sp?: number | null;
@@ -65,10 +80,53 @@ interface Group {
   cache_read: number;
 }
 
+/**
+ * Local midnight `n` days ago. `setDate` walks CALENDAR days, so this is
+ * DST-correct where adding 86_400_000ms is not.
+ */
+function localMidnight(daysAgo: number): Date {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() - daysAgo);
+  return d;
+}
+
+/** `YYYY-MM-DD` in LOCAL time (`toISOString` would give the UTC day). */
+function localDay(d: Date): string {
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+/**
+ * SQL day bucket in LOCAL time. Timestamps are stored as the source wrote
+ * them — always UTC — so a bare `substr(ts,1,10)` books US evening work to
+ * tomorrow's bar. `datetime(…,'localtime')` reads the machine's zone, which
+ * is the zone whose "day" the operator actually means.
+ */
+function dayExpr(col: string): string {
+  return `substr(datetime(${col}, 'localtime'), 1, 10)`;
+}
+
+/**
+ * Window predicate. A numeric window cuts at LOCAL MIDNIGHT of the first day
+ * in range, not at an instant `n × 24h` ago: the day range this pairs with is
+ * calendar days, and an instant cutoff let boundary-day events pass the SQL
+ * filter with no bar to land on (measured 1.7% of a 30-day window silently
+ * missing from the charts while the KPIs counted it).
+ */
 function windowClause(col: string, window: MetricsWindow): { clause: string; binds: string[] } {
   if (window === "all") return { clause: "", binds: [] };
-  const cutoff = new Date(Date.now() - window * 86_400_000).toISOString();
-  return { clause: `WHERE ${col} >= ?`, binds: [cutoff] };
+  return { clause: `WHERE ${col} >= ?`, binds: [windowCutoffIso(window) as string] };
+}
+
+/**
+ * The instant a numeric window starts — local midnight of its first day.
+ * Exported so other modules cut on exactly the same boundary; two modules
+ * with their own idea of "30 days" is how a KPI and a chart end up covering
+ * different ranges.
+ */
+export function windowCutoffIso(window: MetricsWindow): string | null {
+  return window === "all" ? null : localMidnight(window - 1).toISOString();
 }
 
 function joinWhere(clause: string, pred: string): string {
@@ -84,19 +142,48 @@ function localAgentsSql(): string {
     .join(", ")})`;
 }
 
+/**
+ * SQL expression bucketing an event's `ts` into the rate epoch in force at
+ * that moment — the boundaries are the distinct `effective_date`s in the rate
+ * book, so this adds one GROUP BY dimension per *price change*, not per day.
+ * A single-epoch book (the common case) degenerates to a constant.
+ *
+ * Dates come from our own `model_rates.effective_date` and are ISO-shaped;
+ * quotes are stripped defensively since this is string-built SQL.
+ */
+function epochCol(epochs: string[], a: string): string {
+  const q = (d: string) => `'${d.replace(/'/g, "")}'`;
+  if (epochs.length <= 1) return q(epochs[0] ?? "1970-01-01");
+  const whens = epochs
+    .slice(1)
+    .map((d, i) => `WHEN ${a}ts < ${q(d)} THEN ${q(epochs[i])}`)
+    .join(" ");
+  // NULL ts fails every `<` comparison and would fall to the ELSE (newest,
+  // usually priciest) epoch — undated rows get the conservative floor instead,
+  // matching inForce's oldest-row fallback.
+  return `CASE WHEN ${a}ts IS NULL THEN ${q(epochs[0])} ${whens} ELSE ${q(epochs[epochs.length - 1])} END`;
+}
+
 // Column expression (parameterized by table alias) shared by every aggregate.
-function sumCols(a: string): string {
+function sumCols(a: string, epochs: string[]): string {
   return `
-    SUM(CASE WHEN ${a}cost_usd_reported IS NULL THEN ${a}input_tokens ELSE 0 END) AS p_input,
-    SUM(CASE WHEN ${a}cost_usd_reported IS NULL THEN ${a}output_tokens ELSE 0 END) AS p_output,
-    SUM(CASE WHEN ${a}cost_usd_reported IS NULL THEN ${a}cache_read_tokens ELSE 0 END) AS p_cache_read,
-    SUM(CASE WHEN ${a}cost_usd_reported IS NULL THEN ${a}cache_write_tokens ELSE 0 END) AS p_cache_write,
-    SUM(CASE WHEN ${a}cost_usd_reported IS NULL THEN ${a}reasoning_tokens ELSE 0 END) AS p_reasoning,
-    COALESCE(SUM(${a}cost_usd_reported), 0) AS reported,
-    SUM(${a}input_tokens + ${a}output_tokens + ${a}cache_read_tokens + ${a}cache_write_tokens + ${a}reasoning_tokens) AS tokens_all,
-    SUM(${a}input_tokens) AS input_all,
-    SUM(${a}cache_read_tokens) AS cache_read_all,
-    (${a}agent IN ${localAgentsSql()}) AS is_local
+    SUM(CASE WHEN COALESCE(${a}cost_usd_reported, 0) = 0 THEN ${a}input_tokens ELSE 0 END) AS p_input,
+    SUM(CASE WHEN COALESCE(${a}cost_usd_reported, 0) = 0 THEN ${a}output_tokens ELSE 0 END) AS p_output,
+    SUM(CASE WHEN COALESCE(${a}cost_usd_reported, 0) = 0 THEN ${a}cache_read_tokens ELSE 0 END) AS p_cache_read,
+    SUM(CASE WHEN COALESCE(${a}cost_usd_reported, 0) = 0 THEN ${a}cache_write_tokens ELSE 0 END) AS p_cache_write,
+    SUM(CASE WHEN COALESCE(${a}cost_usd_reported, 0) = 0 THEN COALESCE(${a}cache_write_1h_tokens, 0) ELSE 0 END) AS p_cache_write_1h,
+    SUM(CASE WHEN COALESCE(${a}cost_usd_reported, 0) = 0 THEN ${a}reasoning_tokens ELSE 0 END) AS p_reasoning,
+    COALESCE(SUM(CASE WHEN ${a}cost_usd_reported > 0 THEN ${a}cost_usd_reported END), 0) AS reported,
+    -- COALESCE per column: SQL NULL propagates through +, so one NULL token
+    -- column would drop the WHOLE row from the token total while its cost
+    -- still counted.
+    SUM(COALESCE(${a}input_tokens, 0) + COALESCE(${a}output_tokens, 0)
+      + COALESCE(${a}cache_read_tokens, 0) + COALESCE(${a}cache_write_tokens, 0)
+      + COALESCE(${a}reasoning_tokens, 0)) AS tokens_all,
+    SUM(COALESCE(${a}input_tokens, 0)) AS input_all,
+    SUM(COALESCE(${a}cache_read_tokens, 0)) AS cache_read_all,
+    (${a}agent IN ${localAgentsSql()}) AS is_local,
+    ${epochCol(epochs, a)} AS epoch
   `;
 }
 
@@ -104,10 +191,12 @@ interface AggRow {
   grp: string | null;
   model: string | null;
   is_local: number | null;
+  epoch: string | null;
   p_input: number | null;
   p_output: number | null;
   p_cache_read: number | null;
   p_cache_write: number | null;
+  p_cache_write_1h: number | null;
   p_reasoning: number | null;
   reported: number | null;
   tokens_all: number | null;
@@ -115,20 +204,34 @@ interface AggRow {
   cache_read_all: number | null;
 }
 
+// Models that resolved to ZERO_RATE with real token volume — warned once per
+// process so silent-$0 pricing (unknown/NULL model, unpriced local model)
+// leaves a trace instead of quietly deflating cost_per_*.
+const warnedZeroRate = new Set<string>();
+
 function foldRows(
   db: Database.Database,
   sql: string,
   binds: unknown[],
-  rates: Map<string, Rate>,
+  rates: RateBook,
 ): Group[] {
   const rows = db.prepare(sql).all(...binds) as AggRow[];
   const acc = new Map<string, Group>();
   for (const r of rows) {
-    const priced = costFromRates(match(rates, r.model ?? ""), {
+    const rate = matchAt(rates, r.model ?? "", r.epoch ?? "1970-01-01");
+    if (rate === ZERO_RATE && (r.tokens_all ?? 0) > 0 && !r.is_local) {
+      const m = r.model ?? "(null)";
+      if (!warnedZeroRate.has(m)) {
+        warnedZeroRate.add(m);
+        console.warn(`[blackbox] model "${m}" has no rate — priced at $0`);
+      }
+    }
+    const priced = costFromRates(rate, {
       input_tokens: r.p_input ?? 0,
       output_tokens: r.p_output ?? 0,
       cache_read_tokens: r.p_cache_read ?? 0,
       cache_write_tokens: r.p_cache_write ?? 0,
+      cache_write_1h_tokens: r.p_cache_write_1h ?? 0,
       reasoning_tokens: r.p_reasoning ?? 0,
     });
     const cost = priced + (r.reported ?? 0);
@@ -174,14 +277,15 @@ export function fleetSummary(
   dbPath?: string,
 ): FleetSummary {
   return withStore((db) => {
-    const rates = allModelRates(db) as Map<string, Rate>;
+    const rates = allModelRates(db);
+    const epochs = rateEpochs(rates);
 
     let groups: Group[];
     if (tag == null) {
       const { clause, binds } = windowClause("ts", window);
       groups = foldRows(
         db,
-        `SELECT 'all' AS grp, model, ${sumCols("")} FROM usage_events ${clause} GROUP BY grp, model, is_local`,
+        `SELECT 'all' AS grp, model, ${sumCols("", epochs)} FROM usage_events ${clause} GROUP BY grp, model, is_local, epoch`,
         binds,
         rates,
       );
@@ -189,10 +293,10 @@ export function fleetSummary(
       const { clause, binds } = windowClause("e.ts", window);
       groups = foldRows(
         db,
-        `SELECT 'all' AS grp, e.model AS model, ${sumCols("e.")}
+        `SELECT 'all' AS grp, e.model AS model, ${sumCols("e.", epochs)}
          FROM usage_events e JOIN usage_event_tags t ON t.event_id = e.id
          ${joinWhere(clause, "t.tag = ?")}
-         GROUP BY grp, e.model, is_local`,
+         GROUP BY grp, e.model, is_local, epoch`,
         [tag, ...binds],
         rates,
       );
@@ -232,12 +336,15 @@ function spDelivered(
   window: MetricsWindow,
   tag: string | null,
 ): { sp: number; deliveredDays: number } {
+  // `delivered_at IS NOT NULL` is implied by a numeric window's `>= ?` but
+  // NOT by "all" — without it, in-flight units inflate the all-time SP
+  // denominator that dailySp (which always filters) never counted.
   if (tag == null) {
     const { clause, binds } = windowClause("delivered_at", window);
     const row = db
       .prepare(
-        `SELECT COALESCE(SUM(points), 0) AS sp, COUNT(DISTINCT substr(delivered_at, 1, 10)) AS days
-         FROM work_units ${clause}`,
+        `SELECT COALESCE(SUM(points), 0) AS sp, COUNT(DISTINCT ${dayExpr("delivered_at")}) AS days
+         FROM work_units ${joinWhere(clause, "delivered_at IS NOT NULL")}`,
       )
       .get(...binds) as { sp: number; days: number };
     return { sp: row.sp, deliveredDays: row.days ?? 0 };
@@ -245,30 +352,61 @@ function spDelivered(
   const { clause, binds } = windowClause("w.delivered_at", window);
   const row = db
     .prepare(
-      `SELECT COALESCE(SUM(w.points), 0) AS sp, COUNT(DISTINCT substr(w.delivered_at, 1, 10)) AS days
+      `SELECT COALESCE(SUM(w.points), 0) AS sp, COUNT(DISTINCT ${dayExpr("w.delivered_at")}) AS days
        FROM work_units w JOIN work_unit_tags wt ON wt.work_unit_id = w.id
-       ${joinWhere(clause, "wt.tag = ?")}`,
+       ${joinWhere(clause, "wt.tag = ? AND w.delivered_at IS NOT NULL")}`,
     )
     .get(tag, ...binds) as { sp: number; days: number };
   return { sp: row.sp, deliveredDays: row.days ?? 0 };
 }
 
+/**
+ * Days the per-day rates divide by: the days the store actually COVERS, not
+ * the days asked for. A 30-day window over a store holding 4 days of history
+ * used to divide by 30 and report 1/7th of the real daily burn.
+ *
+ * The span covers usage AND deliveries — tokens are routinely burned before
+ * (and after) anything ships, so spanning deliveries alone shrank the
+ * denominator and inflated spend/day.
+ */
 function effectiveDays(db: Database.Database, window: MetricsWindow, tag: string | null): number {
-  if (typeof window === "number") return Math.max(window, 1);
   const row = (
     tag == null
-      ? db.prepare("SELECT MIN(delivered_at) AS lo, MAX(delivered_at) AS hi FROM work_units").get()
+      ? db
+          .prepare(
+            `SELECT MIN(lo) AS lo, MAX(hi) AS hi FROM (
+               SELECT MIN(delivered_at) AS lo, MAX(delivered_at) AS hi FROM work_units
+               UNION ALL SELECT MIN(ts), MAX(ts) FROM usage_events)`,
+          )
+          .get()
       : db
           .prepare(
-            `SELECT MIN(w.delivered_at) AS lo, MAX(w.delivered_at) AS hi
-             FROM work_units w JOIN work_unit_tags wt ON wt.work_unit_id = w.id
-             WHERE wt.tag = ?`,
+            `SELECT MIN(lo) AS lo, MAX(hi) AS hi FROM (
+               SELECT MIN(w.delivered_at) AS lo, MAX(w.delivered_at) AS hi
+                 FROM work_units w JOIN work_unit_tags wt ON wt.work_unit_id = w.id
+                 WHERE wt.tag = ?
+               UNION ALL
+               SELECT MIN(e.ts), MAX(e.ts)
+                 FROM usage_events e JOIN usage_event_tags t ON t.event_id = e.id
+                 WHERE t.tag = ?)`,
           )
-          .get(tag)
+          .get(tag, tag)
   ) as { lo: string | null; hi: string | null };
-  if (!row.lo || !row.hi) return 1;
-  const days = Math.floor((Date.parse(row.hi) - Date.parse(row.lo)) / 86_400_000) + 1;
-  return Math.max(days, 1);
+
+  // Calendar days SPANNED, not elapsed 24h periods: usage from the evening of
+  // the 1st to the morning of the 31st covers 31 days of work, not 29.6.
+  const covered =
+    row.lo && row.hi
+      ? Math.max(
+          Math.round(
+            (fromLocalDay(localDay(new Date(Date.parse(row.hi)))).getTime() -
+              fromLocalDay(localDay(new Date(Date.parse(row.lo)))).getTime()) /
+              86_400_000,
+          ) + 1,
+          1,
+        )
+      : 1;
+  return typeof window === "number" ? Math.min(Math.max(window, 1), covered) : covered;
 }
 
 /**
@@ -316,7 +454,7 @@ function withSpOnlyRows(rows: BreakdownRow[], spMap: Map<string, number>): Break
   const seen = new Set(rows.map((r) => r.key));
   for (const [key, sp] of spMap) {
     if (!seen.has(key) && sp > 0) {
-      rows.push({ key, tokens: 0, cost_usd: 0, cache_hit_ratio: 0, sp });
+      rows.push({ key, tokens: 0, cost_usd: 0, shadow_usd: 0, cache_hit_ratio: 0, sp });
     }
   }
   return rows;
@@ -328,27 +466,29 @@ function withSpOnlyRows(rows: BreakdownRow[], spMap: Map<string, number>): Break
  */
 export function byTag(window: MetricsWindow = "all", dbPath?: string): BreakdownRow[] {
   return withStore((db) => {
-    const rates = allModelRates(db) as Map<string, Rate>;
+    const rates = allModelRates(db);
+    const epochs = rateEpochs(rates);
     const { clause, binds } = windowClause("e.ts", window);
     const spMap = spByGroup(db, window, "tag");
 
     const rows = foldRows(
       db,
-      `SELECT t.tag AS grp, e.model AS model, ${sumCols("e.")}
+      `SELECT t.tag AS grp, e.model AS model, ${sumCols("e.", epochs)}
        FROM usage_events e JOIN usage_event_tags t ON t.event_id = e.id
        ${clause}
-       GROUP BY grp, e.model, is_local`,
+       GROUP BY grp, e.model, is_local, epoch`,
       binds,
       rates,
     )
       .map((g) => ({
         key: g.key,
         tokens: g.tokens,
-        cost_usd: round(g.cost, 2),
+        cost_usd: round(g.cost - g.shadow, 2),
+        shadow_usd: round(g.shadow, 2),
         cache_hit_ratio: round(cacheRatio(g), 4),
         sp: spMap.get(g.key) ?? 0,
       }))
-      .sort((a, b) => b.cost_usd - a.cost_usd);
+      .sort((a, b) => b.cost_usd + b.shadow_usd - (a.cost_usd + a.shadow_usd));
 
     return withSpOnlyRows(rows, spMap);
   }, dbPath);
@@ -359,21 +499,25 @@ function breakdown(
   window: MetricsWindow,
   groupCol: string,
 ): Omit<BreakdownRow, "sp">[] {
-  const rates = allModelRates(db) as Map<string, Rate>;
+  const rates = allModelRates(db);
+  const epochs = rateEpochs(rates);
   const { clause, binds } = windowClause("ts", window);
   return foldRows(
     db,
-    `SELECT ${groupCol} AS grp, model, ${sumCols("")} FROM usage_events ${clause} GROUP BY grp, model, is_local`,
+    `SELECT ${groupCol} AS grp, model, ${sumCols("", epochs)} FROM usage_events ${clause} GROUP BY grp, model, is_local, epoch`,
     binds,
     rates,
   )
     .map((g) => ({
       key: g.key,
       tokens: g.tokens,
-      cost_usd: round(g.cost, 2),
+      cost_usd: round(g.cost - g.shadow, 2),
+      shadow_usd: round(g.shadow, 2),
       cache_hit_ratio: round(cacheRatio(g), 4),
     }))
-    .sort((a, b) => b.cost_usd - a.cost_usd);
+    // Local groups have cost_usd 0 by construction; rank on total burn so a
+    // heavy local model still sorts by its real weight.
+    .sort((a, b) => b.cost_usd + b.shadow_usd - (a.cost_usd + a.shadow_usd));
 }
 
 function spByGroup(
@@ -425,41 +569,55 @@ export function dailySeries(
   dbPath?: string,
 ): DailyRow[] {
   return withStore((db) => {
-    const rates = allModelRates(db) as Map<string, Rate>;
+    const rates = allModelRates(db);
+    const epochs = rateEpochs(rates);
+
+    // The trailing-7 ratios need six days of history BEFORE the first day the
+    // caller asked for, or rows 0-5 average a 1..6-day window while claiming
+    // to be 7-day — a spike at the left edge of every window change. Query
+    // wide, then trim back to the requested range. ("all" already fetches
+    // everything; its lead days are pre-history and genuinely zero.)
+    const lead = TRAIL_DAYS - 1;
+    const query: MetricsWindow = typeof window === "number" ? window + lead : window;
 
     let usage: Group[];
     if (tag == null) {
-      const { clause, binds } = windowClause("ts", window);
+      const { clause, binds } = windowClause("ts", query);
       usage = foldRows(
         db,
-        `SELECT substr(ts, 1, 10) AS grp, model, ${sumCols("")} FROM usage_events ${clause} GROUP BY grp, model, is_local`,
+        `SELECT ${dayExpr("ts")} AS grp, model, ${sumCols("", epochs)} FROM usage_events ${clause} GROUP BY grp, model, is_local, epoch`,
         binds,
         rates,
       );
     } else {
-      const { clause, binds } = windowClause("e.ts", window);
+      const { clause, binds } = windowClause("e.ts", query);
       usage = foldRows(
         db,
-        `SELECT substr(e.ts, 1, 10) AS grp, e.model AS model, ${sumCols("e.")}
+        `SELECT ${dayExpr("e.ts")} AS grp, e.model AS model, ${sumCols("e.", epochs)}
          FROM usage_events e JOIN usage_event_tags t ON t.event_id = e.id
          ${joinWhere(clause, "t.tag = ?")}
-         GROUP BY grp, e.model, is_local`,
+         GROUP BY grp, e.model, is_local, epoch`,
         [tag, ...binds],
         rates,
       );
     }
     const usageByDay = new Map(usage.map((g) => [g.key, g]));
 
-    const spByDay = dailySp(db, window, tag);
+    const spByDay = dailySp(db, query, tag);
 
-    const days = dayRange(window, [...usageByDay.keys(), ...spByDay.keys()]);
-    if (days === null) return [];
+    const grid = dayRange(query, [...usageByDay.keys(), ...spByDay.keys()]);
+    if (grid === null) return [];
+    // "all" starts at its first observed day, so pad the lead in explicitly.
+    const days = typeof window === "number" ? grid : padLeadingDays(grid, lead);
 
     const raw = days.map((date) => {
       const u = usageByDay.get(date);
       return {
         date,
         tokens: u?.tokens ?? 0,
+        // Unrounded alongside the display value: summing seven 2dp costs put
+        // up to $0.035 of pure rounding noise into the trailing-7 $/SP.
+        costExact: (u?.cost ?? 0) - (u?.shadow ?? 0),
         cost: round((u?.cost ?? 0) - (u?.shadow ?? 0), 2),
         sp: spByDay.get(date) ?? 0,
         billable: (u?.tokens ?? 0) - (u?.cache_read ?? 0),
@@ -467,17 +625,25 @@ export function dailySeries(
       };
     });
 
-    return raw.map((row, i) => {
-      const trail = raw.slice(Math.max(i - 6, 0), i + 1);
-      const tok7 = trail.reduce((s, r) => s + r.tokens, 0);
-      const cost7 = trail.reduce((s, r) => s + r.cost, 0);
-      const sp7 = trail.reduce((s, r) => s + r.sp, 0);
-      return {
-        ...row,
-        tokens_per_sp: sp7 > 0 ? Math.round(tok7 / sp7) : null,
-        cost_per_sp: sp7 > 0 ? round(cost7 / sp7, 2) : null,
-      };
-    });
+    return raw
+      .map((row, i) => {
+        const trail = raw.slice(Math.max(i - (TRAIL_DAYS - 1), 0), i + 1);
+        const tok7 = trail.reduce((s, r) => s + r.tokens, 0);
+        const cost7 = trail.reduce((s, r) => s + r.costExact, 0);
+        const sp7 = trail.reduce((s, r) => s + r.sp, 0);
+        const full = trail.length === TRAIL_DAYS;
+        return {
+          date: row.date,
+          tokens: row.tokens,
+          cost: row.cost,
+          sp: row.sp,
+          billable: row.billable,
+          cached: row.cached,
+          tokens_per_sp: full && sp7 > 0 ? Math.round(tok7 / sp7) : null,
+          cost_per_sp: full && sp7 > 0 ? round(cost7 / sp7, 2) : null,
+        };
+      })
+      .slice(lead);
   }, dbPath);
 }
 
@@ -490,7 +656,7 @@ function dailySp(
     const { clause, binds } = windowClause("delivered_at", window);
     const rows = db
       .prepare(
-        `SELECT substr(delivered_at, 1, 10) AS d, COALESCE(SUM(points), 0) AS sp
+        `SELECT ${dayExpr("delivered_at")} AS d, COALESCE(SUM(points), 0) AS sp
          FROM work_units ${joinWhere(clause, "delivered_at IS NOT NULL")} GROUP BY 1`,
       )
       .all(...binds) as { d: string; sp: number }[];
@@ -499,7 +665,7 @@ function dailySp(
   const { clause, binds } = windowClause("w.delivered_at", window);
   const rows = db
     .prepare(
-      `SELECT substr(w.delivered_at, 1, 10) AS d, COALESCE(SUM(w.points), 0) AS sp
+      `SELECT ${dayExpr("w.delivered_at")} AS d, COALESCE(SUM(w.points), 0) AS sp
        FROM work_units w JOIN work_unit_tags wt ON wt.work_unit_id = w.id
        ${joinWhere(clause, "wt.tag = ? AND w.delivered_at IS NOT NULL")}
        GROUP BY 1`,
@@ -508,25 +674,255 @@ function dailySp(
   return new Map(rows.map((r) => [r.d, r.sp]));
 }
 
+/**
+ * The LOCAL calendar days a series spans. Numeric windows end today and run
+ * back `window` days — the same boundary `windowClause` cuts at, so the SQL
+ * result and the day grid cover exactly the same range. Iteration walks
+ * calendar days (`setDate`), which is DST-safe.
+ */
 function dayRange(window: MetricsWindow, observed: string[]): string[] | null {
-  const dayMs = 86_400_000;
-  let start: number;
-  let end: number;
+  let start: Date;
+  let end: Date;
   if (typeof window === "number") {
-    end = Date.parse(new Date().toISOString().slice(0, 10));
-    start = end - (window - 1) * dayMs;
+    end = localMidnight(0);
+    start = localMidnight(window - 1);
   } else {
-    if (observed.length === 0) return null;
-    const times = observed.map((d) => Date.parse(d)).filter((t) => !Number.isNaN(t));
-    if (times.length === 0) return null;
-    start = Math.min(...times);
-    end = Math.max(...times);
+    const days = observed.filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
+    if (days.length === 0) return null;
+    // Observed keys are already LOCAL day strings (dayExpr), so parse them
+    // as local dates rather than through Date.parse's UTC interpretation.
+    start = fromLocalDay(days[0]);
+    end = fromLocalDay(days[days.length - 1]);
   }
   const out: string[] = [];
-  for (let t = start; t <= end; t += dayMs) {
-    out.push(new Date(t).toISOString().slice(0, 10));
+  for (const d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
+    out.push(localDay(d));
   }
   return out;
+}
+
+function fromLocalDay(s: string): Date {
+  const [y, m, d] = s.split("-").map(Number);
+  return new Date(y, m - 1, d);
+}
+
+/** Prepend `n` calendar days before the grid's first day (all-zero history). */
+function padLeadingDays(days: string[], n: number): string[] {
+  if (days.length === 0) return days;
+  const head: string[] = [];
+  const d = fromLocalDay(days[0]);
+  for (let i = 0; i < n; i++) {
+    d.setDate(d.getDate() - 1);
+    head.unshift(localDay(d));
+  }
+  return [...head, ...days];
+}
+
+export interface ModeSplitRow {
+  date: string;
+  /** mode tag → REAL spend that day. */
+  costs: Record<string, number>;
+}
+
+/** The mode tags a session runs under, in display order. */
+export const MODE_SPLIT_TAGS = ["interactive", "oversight", "skeleton-crew", "push"] as const;
+
+/**
+ * Daily REAL spend split by mode tag — how the work was driven, not what it
+ * touched.
+ *
+ * The cost spike that prompted this audit was pipeline fan-out (crew sessions
+ * going 9.8/day → 94.6/day). Nothing on the dashboard showed that directly:
+ * per-tag totals mix repos with modes, and the daily bars are one colour. A
+ * mode split makes "I started running more pipelines" and "my sessions got
+ * more expensive" two visibly different shapes.
+ *
+ * Tags overlap (a crew session is tagged both `skeleton-crew` and its repo),
+ * but the four mode tags here are mutually exclusive in practice — an event
+ * carrying none of them is omitted rather than guessed at.
+ */
+export function modeSplitSeries(
+  window: MetricsWindow = "all",
+  dbPath?: string,
+): ModeSplitRow[] {
+  return withStore((db) => {
+    const rates = allModelRates(db);
+    const epochs = rateEpochs(rates);
+    const { clause, binds } = windowClause("e.ts", window);
+    const list = MODE_SPLIT_TAGS.map((t) => `'${t}'`).join(", ");
+
+    const groups = foldRows(
+      db,
+      `SELECT ${dayExpr("e.ts")} || '|' || t.tag AS grp, e.model AS model, ${sumCols("e.", epochs)}
+       FROM usage_events e JOIN usage_event_tags t ON t.event_id = e.id
+       ${joinWhere(clause, `t.tag IN (${list})`)}
+       GROUP BY grp, e.model, is_local, epoch`,
+      binds,
+      rates,
+    );
+
+    const byDay = new Map<string, Record<string, number>>();
+    for (const g of groups) {
+      const [date, tag] = g.key.split("|");
+      if (!date || !tag) continue;
+      const row = byDay.get(date) ?? {};
+      row[tag] = round((row[tag] ?? 0) + g.cost - g.shadow, 2);
+      byDay.set(date, row);
+    }
+
+    const days = dayRange(window, [...byDay.keys()]);
+    if (days === null) return [];
+    return days.map((date) => ({ date, costs: byDay.get(date) ?? {} }));
+  }, dbPath);
+}
+
+/**
+ * A silence this long in BILLABLE usage marks a break in telemetry coverage
+ * rather than a quiet patch of work. Any value from 4 to 38 days picks out
+ * the same boundary on the live store — there is exactly one gap over three
+ * days in its entire billable history — so the metric is not sensitive to the
+ * exact number.
+ */
+const ERA_GAP_DAYS = 7;
+
+/**
+ * The first LOCAL day of the current unbroken run of billable usage, or null
+ * if nothing billable was ever recorded.
+ *
+ * "All time" is a trap when story points reach further back than token
+ * telemetry does. The git scanner backfills work_units from repo history, so
+ * an all-time efficiency ratio can span a stretch where the denominator (SP)
+ * exists and the numerator (spend) does not — measured here as 4,933 SP
+ * delivered against ~zero billable tokens, understating all-time $/SP by 33%.
+ *
+ * Note this deliberately does NOT return the earliest billable event: that was
+ * a single stray day five weeks before real usage began, and anchoring to it
+ * would have left the same dead stretch the clamp exists to remove. Local
+ * agents are excluded throughout — their usage is real work but costs nothing,
+ * so it cannot mark the start of a spending era.
+ */
+export function billableEraStart(dbPath?: string): string | null {
+  return withStore((db) => {
+    const days = (
+      db
+        .prepare(
+          `SELECT DISTINCT ${dayExpr("ts")} AS day FROM usage_events
+           WHERE agent NOT IN ${localAgentsSql()} AND ts IS NOT NULL
+           ORDER BY day`,
+        )
+        .all() as { day: string }[]
+    ).map((r) => r.day);
+    if (days.length === 0) return null;
+
+    // Walk back from the most recent day; the era starts after the last gap.
+    let start = days[days.length - 1];
+    for (let i = days.length - 1; i > 0; i--) {
+      const gap =
+        (fromLocalDay(days[i]).getTime() - fromLocalDay(days[i - 1]).getTime()) / 86_400_000;
+      if (gap >= ERA_GAP_DAYS) break;
+      start = days[i - 1];
+    }
+    return start;
+  }, dbPath);
+}
+
+/** Whole LOCAL days from `day` through today, inclusive (>= 1). */
+export function daysSinceLocalDay(day: string): number {
+  const diff = (localMidnight(0).getTime() - fromLocalDay(day).getTime()) / 86_400_000;
+  return Math.max(Math.round(diff) + 1, 1);
+}
+
+export interface CacheEconomics {
+  /** Spend on 5-minute-TTL cache writes. */
+  write_5m_usd: number;
+  /** Spend on 1-hour-TTL cache writes (billed ~1.6x the 5m rate). */
+  write_1h_usd: number;
+  /** Spend on cache reads. */
+  read_usd: number;
+  /** What those reads WOULD have cost as fresh input, minus what they did. */
+  saved_usd: number;
+}
+
+/**
+ * Where cache money goes, and what it buys. Cache reads dominate this fleet's
+ * token counts, so the interesting question is not "how big is the cache" (the
+ * hit ratio is ~99% by construction and never moves) but whether the WRITES —
+ * especially the 1-hour ones at ~1.6x — are paying for themselves. Session
+ * churn shows up here as write spend climbing against flat savings.
+ */
+export function cacheEconomics(
+  window: MetricsWindow = "all",
+  tag: string | null = null,
+  dbPath?: string,
+): CacheEconomics {
+  return withStore((db) => {
+    const rates = allModelRates(db);
+    const epochs = rateEpochs(rates);
+    // Same alias-parameterized shape as sumCols, so the tagged and untagged
+    // queries share one definition of the columns.
+    const cols = (a: string) => `
+      ${a}model AS model,
+      ${epochCol(epochs, a)} AS epoch,
+      SUM(COALESCE(${a}cache_read_tokens, 0)) AS reads,
+      SUM(COALESCE(${a}cache_write_tokens, 0)) AS writes,
+      SUM(COALESCE(${a}cache_write_1h_tokens, 0)) AS writes1h`;
+    const priced = (a: string) =>
+      `${a}agent NOT IN ${localAgentsSql()} AND COALESCE(${a}cost_usd_reported, 0) = 0`;
+
+    let rows: { model: string | null; epoch: string; reads: number; writes: number; writes1h: number }[];
+    if (tag == null) {
+      const { clause, binds } = windowClause("ts", window);
+      rows = db
+        .prepare(
+          `SELECT ${cols("")} FROM usage_events
+           ${joinWhere(clause, priced(""))}
+           GROUP BY model, epoch`,
+        )
+        .all(...binds) as typeof rows;
+    } else {
+      const { clause, binds } = windowClause("e.ts", window);
+      rows = db
+        .prepare(
+          `SELECT ${cols("e.")}
+           FROM usage_events e JOIN usage_event_tags t ON t.event_id = e.id
+           ${joinWhere(clause, `t.tag = ? AND ${priced("e.")}`)}
+           GROUP BY model, epoch`,
+        )
+        .all(tag, ...binds) as typeof rows;
+    }
+
+    let w5 = 0;
+    let w1 = 0;
+    let read = 0;
+    let asInput = 0;
+    for (const r of rows) {
+      const rate = matchAt(rates, r.model ?? "", r.epoch ?? "1970-01-01");
+      const total = r.writes ?? 0;
+      const hot = Math.min(r.writes1h ?? 0, total);
+      w5 += ((total - hot) * (rate.cache_write_per_m ?? 0)) / 1e6;
+      w1 += (hot * (rate.cache_write_1h_per_m || (rate.cache_write_per_m ?? 0))) / 1e6;
+      read += ((r.reads ?? 0) * (rate.cache_read_per_m ?? 0)) / 1e6;
+      asInput += ((r.reads ?? 0) * (rate.input_per_m ?? 0)) / 1e6;
+    }
+    return {
+      write_5m_usd: round(w5, 2),
+      write_1h_usd: round(w1, 2),
+      read_usd: round(read, 2),
+      saved_usd: round(asInput - read, 2),
+    };
+  }, dbPath);
+}
+
+/**
+ * REAL (list-priced) spend per agent — the denominator side of subscription
+ * leverage: effective $/M is fee ÷ usage, so each flat-fee agent needs its
+ * own list total to scale against.
+ */
+export function spendByAgent(window: MetricsWindow = "all", dbPath?: string): Map<string, number> {
+  return withStore((db) => {
+    const rows = breakdown(db, window, "agent");
+    return new Map(rows.map((r) => [r.key, r.cost_usd]));
+  }, dbPath);
 }
 
 /** Distinct tags present in usage_event_tags, sorted (for the tag filter). */
@@ -563,7 +959,11 @@ export function coverage(dbPath?: string): CoverageRow[] {
       if (kind === "cursors") {
         offsets.delete("last_scan_at");
         offsets.delete("last_event_id");
-        items = offsets.size;
+        // `behavior:<path>` cursors share this namespace but track the SAME
+        // files as the usage cursors — counting both inflated claude/codex
+        // ~90% while leaving lmstudio/litellm (no behavior pass) untouched,
+        // so the row wasn't comparable across sources.
+        items = [...offsets.keys()].filter((k) => !k.startsWith("behavior:")).length;
       } else {
         items = kind;
       }

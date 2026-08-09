@@ -19,6 +19,7 @@ import {
   upsertSessionTags,
   upsertWorkUnit,
   withStore,
+  withStoreSnapshot,
   type UsageEventRow,
 } from "@/lib/store";
 
@@ -212,6 +213,45 @@ describe("insertUsageEvents", () => {
     }, dbPath);
   });
 
+  it("streamed-partial usage: the larger token count wins regardless of order", () => {
+    withStore((db) => {
+      // Claude Code can write an early transcript line with placeholder usage
+      // (output_tokens: 1) and the real usage on a later line for the same
+      // msgId:requestId. Token columns must converge on the larger value in
+      // either arrival order.
+      insertUsageEvents(db, [baseRow("st1", { output_tokens: 1, input_tokens: 3 })]);
+      insertUsageEvents(db, [baseRow("st1", { output_tokens: 370, input_tokens: 12 })]);
+      insertUsageEvents(db, [baseRow("st2", { output_tokens: 370, cache_read_tokens: 900 })]);
+      insertUsageEvents(db, [baseRow("st2", { output_tokens: 1, cache_read_tokens: 0 })]);
+
+      const rows = db
+        .prepare(
+          "SELECT dedup_key AS k, input_tokens AS i, output_tokens AS o, cache_read_tokens AS cr FROM usage_events WHERE dedup_key IN ('st1','st2') ORDER BY k",
+        )
+        .all() as { k: string; i: number; o: number; cr: number }[];
+      expect(rows).toEqual([
+        { k: "st1", i: 12, o: 370, cr: 10 },
+        { k: "st2", i: 100, o: 370, cr: 900 },
+      ]);
+      expect(countUsageEvents(db)).toBe(2);
+    }, dbPath);
+  });
+
+  it("a rescan fills in a model that was unknown at first ingest", () => {
+    withStore((db) => {
+      // Leading codex snapshots can be ingested before the rollout names its
+      // model. A later pass knows it — and must be able to say so, without
+      // ever overwriting a model that is already recorded.
+      insertUsageEvents(db, [baseRow("mk1", { model: null })]);
+      insertUsageEvents(db, [baseRow("mk1", { model: "gpt-5.5" })]);
+      insertUsageEvents(db, [baseRow("mk1", { model: "something-else" })]);
+      insertUsageEvents(db, [baseRow("mk1", { model: null })]);
+
+      const row = db.prepare("SELECT model FROM usage_events WHERE dedup_key='mk1'").get();
+      expect(row).toEqual({ model: "gpt-5.5" });
+    }, dbPath);
+  });
+
   it("conflict-update never clobbers an existing value with null", () => {
     withStore((db) => {
       insertUsageEvents(db, [baseRow("dk3", { requested_effort: "xhigh" })]);
@@ -255,7 +295,7 @@ describe("session_behavior", () => {
         source: "claude",
         session_id: "sb1",
         model: "claude-opus-4-8",
-        last_ts: "2026-07-01T00:00:00Z",
+        session_at: "2026-07-01T00:00:00Z",
         turns: 5,
         tool_calls: 10,
         edits_total: 3,
@@ -266,7 +306,7 @@ describe("session_behavior", () => {
         source: "claude",
         session_id: "sb1",
         model: "claude-opus-4-8",
-        last_ts: "2026-07-02T00:00:00Z",
+        session_at: "2026-07-02T00:00:00Z",
         turns: 8,
         tool_calls: 20,
         edits_total: 6,
@@ -280,6 +320,269 @@ describe("session_behavior", () => {
       >[];
       expect(rows).toHaveLength(1);
       expect(rows[0]).toMatchObject({ turns: 8, tool_calls: 20, edits_total: 6, edits_wo_read: 2 });
+    }, dbPath);
+  });
+
+  it("subagent files of one session keep separate rows (PK includes file)", () => {
+    withStore((db) => {
+      // A Claude session's agent-*.jsonl subagent transcripts share the
+      // parent sessionId AND (often) the same first model. Each file's counts
+      // must survive independently — the pre-v8 PK collapsed them, silently
+      // destroying whichever files were scanned first.
+      const base = {
+        source: "claude",
+        session_id: "parent-sess",
+        model: "claude-opus-4-8",
+        turns: 1,
+        tool_calls: 2,
+        edits_wo_read: 1,
+      };
+      upsertSessionBehavior(db, { ...base, edits_total: 34, file: "/agent-a.jsonl" });
+      upsertSessionBehavior(db, { ...base, edits_total: 22, file: "/agent-b.jsonl" });
+      upsertSessionBehavior(db, { ...base, edits_total: 94, file: "/parent.jsonl" });
+
+      const sum = db
+        .prepare(
+          "SELECT COUNT(*) AS n, SUM(edits_total) AS e FROM session_behavior WHERE session_id='parent-sess'",
+        )
+        .get() as { n: number; e: number };
+      expect(sum).toEqual({ n: 3, e: 150 });
+    }, dbPath);
+  });
+
+  it("tracks writes_new (file creations) separately from cold edits", () => {
+    withStore((db) => {
+      upsertSessionBehavior(db, {
+        source: "claude",
+        session_id: "sb-w",
+        model: "claude-opus-5",
+        edits_total: 10,
+        edits_wo_read: 2,
+        writes_new: 4,
+        file: "/w.jsonl",
+      });
+      const row = db
+        .prepare("SELECT writes_new AS w FROM session_behavior WHERE session_id='sb-w'")
+        .get() as { w: number };
+      expect(row.w).toBe(4);
+    }, dbPath);
+  });
+});
+
+describe("v8 migration (session_behavior per-file rows + proxy dedup)", () => {
+  it("rebuilds a v7-shaped session_behavior and purges codex rows for litellm-served models", () => {
+    // Build a v7-shaped store by hand: old session_behavior PK, a codex row
+    // duplicating a litellm-served model, and a behavior cursor.
+    const raw = new Database(dbPath);
+    raw.exec(`
+      CREATE TABLE session_behavior (
+        source TEXT NOT NULL, session_id TEXT NOT NULL, model TEXT NOT NULL,
+        last_ts TEXT, turns INTEGER DEFAULT 0, tool_calls INTEGER DEFAULT 0,
+        edits_total INTEGER DEFAULT 0, edits_wo_read INTEGER DEFAULT 0, file TEXT,
+        PRIMARY KEY (source, session_id, model)
+      );
+      INSERT INTO session_behavior VALUES ('claude','s1','opus',NULL,1,1,5,1,'/f.jsonl');
+      CREATE TABLE usage_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, source TEXT, lane TEXT,
+        agent TEXT, model TEXT, session_id TEXT, project TEXT,
+        input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0,
+        cache_read_tokens INTEGER DEFAULT 0, cache_write_tokens INTEGER DEFAULT 0,
+        reasoning_tokens INTEGER DEFAULT 0, cost_usd_reported REAL,
+        work_ref TEXT, raw_ref TEXT, dedup_key TEXT UNIQUE
+      );
+      INSERT INTO usage_events (agent, model, dedup_key) VALUES
+        ('codex',   'kimi-k3', 'codex:s:100'),
+        ('litellm', 'kimi-k3', 'litellm:x1'),
+        ('codex',   'gpt-5.5', 'codex:s2:100');
+      CREATE TABLE usage_event_tags (event_id INTEGER, tag TEXT, PRIMARY KEY (event_id, tag));
+      INSERT INTO usage_event_tags SELECT id, 'codex' FROM usage_events WHERE agent='codex';
+      CREATE TABLE ingest_offsets (
+        source TEXT, cursor_key TEXT, cursor_value TEXT, PRIMARY KEY (source, cursor_key)
+      );
+      INSERT INTO ingest_offsets VALUES ('claude','behavior:/f.jsonl','123'),
+                                        ('claude','last_scan_at','2026');
+      PRAGMA user_version = 7;
+    `);
+    raw.close();
+
+    withStore((db) => {
+      // session_behavior rebuilt empty with the new shape.
+      expect(db.prepare("SELECT COUNT(*) AS n FROM session_behavior").get()).toEqual({ n: 0 });
+      const cols = (db.prepare("PRAGMA table_info(session_behavior)").all() as {
+        name: string;
+      }[]).map((c) => c.name);
+      expect(cols).toContain("writes_new");
+
+      // The codex duplicate of a litellm-served model is gone. (v9 runs on
+      // the same open and purges the remaining codex rows for re-derivation,
+      // so only the litellm row survives a v7→v9 upgrade.)
+      const models = db
+        .prepare("SELECT agent, model FROM usage_events ORDER BY agent, model")
+        .all();
+      expect(models).toEqual([{ agent: "litellm", model: "kimi-k3" }]);
+      expect(db.prepare("SELECT COUNT(*) AS n FROM usage_event_tags").get()).toEqual({ n: 0 });
+
+      // behavior cursors cleared so the next scan rebuilds; scan stamp kept.
+      const cursors = (
+        db
+          .prepare("SELECT cursor_key AS k FROM ingest_offsets WHERE source != '_migrations'")
+          .all() as { k: string }[]
+      ).map((r) => r.k);
+      expect(cursors).toEqual(["last_scan_at"]);
+    }, dbPath);
+  });
+});
+
+describe("v10 migration (re-derive behavior under tool_result ground truth)", () => {
+  it("clears behavior cursors and rows so the corrected rules take effect", () => {
+    const raw = new Database(dbPath);
+    raw.exec(`
+      CREATE TABLE session_behavior (
+        source TEXT NOT NULL, session_id TEXT NOT NULL, model TEXT NOT NULL,
+        session_at TEXT, turns INTEGER DEFAULT 0, tool_calls INTEGER DEFAULT 0,
+        edits_total INTEGER DEFAULT 0, edits_wo_read INTEGER DEFAULT 0,
+        writes_new INTEGER DEFAULT 0, file TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (source, session_id, model, file)
+      );
+      INSERT INTO session_behavior (source, session_id, model, edits_total, file)
+        VALUES ('claude','s1','opus',5,'/f.jsonl');
+      CREATE TABLE ingest_offsets (
+        source TEXT, cursor_key TEXT, cursor_value TEXT, PRIMARY KEY (source, cursor_key)
+      );
+      INSERT INTO ingest_offsets VALUES
+        ('claude','behavior:/f.jsonl','123'),
+        ('claude','last_scan_at','2026'),
+        ('claude','/some/transcript.jsonl','999'),
+        -- v9 already ran to completion on this store, so ONLY a v10 can
+        -- trigger the re-derive.
+        ('_migrations','v9_codex_rederive','2026-08-06T00:00:00Z');
+      CREATE TABLE usage_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, source TEXT, lane TEXT,
+        agent TEXT, model TEXT, session_id TEXT, project TEXT,
+        input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0,
+        cache_read_tokens INTEGER DEFAULT 0, cache_write_tokens INTEGER DEFAULT 0,
+        cache_write_1h_tokens INTEGER DEFAULT 0,
+        reasoning_tokens INTEGER DEFAULT 0, cost_usd_reported REAL,
+        work_ref TEXT, raw_ref TEXT, cwd TEXT, thinking_chars INTEGER,
+        thinking_turns INTEGER, requested_effort TEXT, dedup_key TEXT UNIQUE
+      );
+      INSERT INTO usage_events (agent, model, dedup_key) VALUES ('codex','gpt-5.5','keep-me');
+      PRAGMA user_version = 9;
+    `);
+    raw.close();
+
+    withStore((db) => {
+      // Counts derived under the pre-tool_result rules are wrong (errored
+      // edits counted, overwrites miscounted as creations) and cannot be
+      // patched in place — the files must be re-parsed.
+      expect(db.prepare("SELECT COUNT(*) AS n FROM session_behavior").get()).toEqual({ n: 0 });
+      const cursors = (
+        db
+          .prepare("SELECT cursor_key AS k FROM ingest_offsets WHERE source != '_migrations' ORDER BY k")
+          .all() as { k: string }[]
+      ).map((r) => r.k);
+      // usage cursors and the scan stamp survive — only behavior re-derives.
+      expect(cursors).toEqual(["/some/transcript.jsonl", "last_scan_at"]);
+      // v10 must NOT re-purge codex the way v9 did — that work is done.
+      expect(db.prepare("SELECT COUNT(*) AS n FROM usage_events").get()).toEqual({ n: 1 });
+    }, dbPath);
+  });
+});
+
+describe("v9 migration (re-derive codex + behavior under corrected semantics)", () => {
+  it("purges codex usage and the cursors that would block a rebuild", () => {
+    const raw = new Database(dbPath);
+    raw.exec(`
+      CREATE TABLE usage_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, source TEXT, lane TEXT,
+        agent TEXT, model TEXT, session_id TEXT, project TEXT,
+        input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0,
+        cache_read_tokens INTEGER DEFAULT 0, cache_write_tokens INTEGER DEFAULT 0,
+        cache_write_1h_tokens INTEGER DEFAULT 0,
+        reasoning_tokens INTEGER DEFAULT 0, cost_usd_reported REAL,
+        work_ref TEXT, raw_ref TEXT, cwd TEXT, thinking_chars INTEGER,
+        thinking_turns INTEGER, requested_effort TEXT, dedup_key TEXT UNIQUE
+      );
+      INSERT INTO usage_events (agent, model, output_tokens, reasoning_tokens, dedup_key) VALUES
+        ('codex',       'gpt-5.5',        300, 50, 'codex:s1:1000'),
+        ('claude-code', 'claude-opus-5',  300,  0, 'claude:m1:r1');
+      CREATE TABLE usage_event_tags (event_id INTEGER, tag TEXT, PRIMARY KEY (event_id, tag));
+      INSERT INTO usage_event_tags SELECT id, 'codex' FROM usage_events WHERE agent='codex';
+      CREATE TABLE session_behavior (
+        source TEXT NOT NULL, session_id TEXT NOT NULL, model TEXT NOT NULL,
+        session_at TEXT, turns INTEGER DEFAULT 0, tool_calls INTEGER DEFAULT 0,
+        edits_total INTEGER DEFAULT 0, edits_wo_read INTEGER DEFAULT 0,
+        writes_new INTEGER DEFAULT 0, file TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (source, session_id, model, file)
+      );
+      INSERT INTO session_behavior (source, session_id, model, edits_total, file)
+        VALUES ('claude','s1','opus',5,'/f.jsonl');
+      CREATE TABLE ingest_offsets (
+        source TEXT, cursor_key TEXT, cursor_value TEXT, PRIMARY KEY (source, cursor_key)
+      );
+      INSERT INTO ingest_offsets VALUES
+        ('codex','019abc','800,0,300,50'),
+        ('codex','last_scan_at','2026'),
+        ('claude','behavior:/f.jsonl','123'),
+        ('claude','last_scan_at','2026');
+      PRAGMA user_version = 8;
+    `);
+    raw.close();
+
+    withStore((db) => {
+      // Every codex row was stored with reasoning double-counted, and the
+      // MAX() conflict clause means a rescan can no longer walk those numbers
+      // back — they have to go so the rollouts can re-derive them.
+      const rows = db.prepare("SELECT agent FROM usage_events").all();
+      expect(rows).toEqual([{ agent: "claude-code" }]);
+      expect(db.prepare("SELECT COUNT(*) AS n FROM usage_event_tags").get()).toEqual({ n: 0 });
+
+      // Cursors that would make the rebuild a no-op are gone; other adapters
+      // and the scan stamps are untouched.
+      const cursors = (
+        db
+          .prepare(
+            "SELECT source, cursor_key AS k FROM ingest_offsets WHERE source != '_migrations' ORDER BY source, k",
+          )
+          .all() as { source: string; k: string }[]
+      ).map((r) => `${r.source}:${r.k}`);
+      expect(cursors).toEqual(["claude:last_scan_at", "codex:last_scan_at"]);
+
+      // Behavior is re-derived too, so writes_new stops reading zero.
+      expect(db.prepare("SELECT COUNT(*) AS n FROM session_behavior").get()).toEqual({ n: 0 });
+    }, dbPath);
+
+    // Idempotent: a second open must not purge again (the sentinel says done).
+    withStore((db) => {
+      insertUsageEvents(db, [baseRow("fresh-codex", { agent: "codex" })]);
+    }, dbPath);
+    withStore((db) => {
+      expect(
+        db.prepare("SELECT COUNT(*) AS n FROM usage_events WHERE agent='codex'").get(),
+      ).toEqual({ n: 1 });
+    }, dbPath);
+  });
+
+  it("self-heals a db stamped v9 that never got the rename (live-reload race)", () => {
+    const raw = new Database(dbPath);
+    raw.exec(`
+      CREATE TABLE session_behavior (
+        source TEXT NOT NULL, session_id TEXT NOT NULL, model TEXT NOT NULL,
+        last_ts TEXT, turns INTEGER DEFAULT 0, tool_calls INTEGER DEFAULT 0,
+        edits_total INTEGER DEFAULT 0, edits_wo_read INTEGER DEFAULT 0,
+        writes_new INTEGER DEFAULT 0, file TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (source, session_id, model, file)
+      );
+      PRAGMA user_version = 9;
+    `);
+    raw.close();
+
+    withStore((db) => {
+      const cols = (db.prepare("PRAGMA table_info(session_behavior)").all() as {
+        name: string;
+      }[]).map((c) => c.name);
+      expect(cols).toContain("session_at");
+      expect(cols).not.toContain("last_ts");
     }, dbPath);
   });
 });
@@ -318,7 +621,7 @@ describe("work_units / rates / offsets / session_tags", () => {
         cache_write_per_m: 6.25,
       });
       const rates = allModelRates(db);
-      expect(rates.get("opus")?.output_per_m).toBe(25);
+      expect(rates.get("opus")?.[0].output_per_m).toBe(25);
     }, dbPath);
   });
 
@@ -401,5 +704,39 @@ describe("v6 migration (repo_events)", () => {
       expect(repoEvents(db)).toHaveLength(1);
     }, dbPath);
     t.cleanup();
+  });
+});
+
+describe("withStoreSnapshot", () => {
+  it("pins one view of the data across every read inside it", () => {
+    withStore((db) => {
+      insertUsageEvents(db, [baseRow("snap-1")]);
+    }, dbPath);
+
+    const counts = withStoreSnapshot(() => {
+      const before = withStore((db) => countUsageEvents(db), dbPath);
+      // A concurrent writer commits mid-assembly, exactly as the background
+      // scanner does while a page renders. The snapshot must not see it, or
+      // the KPI row and the chart below it read different databases.
+      const other = new Database(dbPath);
+      other.prepare("INSERT INTO usage_events (dedup_key) VALUES ('racer')").run();
+      other.close();
+      const after = withStore((db) => countUsageEvents(db), dbPath);
+      return { before, after };
+    }, dbPath);
+
+    expect(counts.before).toBe(counts.after);
+    // ...and the write is visible once the snapshot closes.
+    expect(withStore((db) => countUsageEvents(db), dbPath)).toBe(counts.before + 1);
+  });
+
+  it("nested withStore calls share the outer connection", () => {
+    withStore((outer) => {
+      withStore((inner) => {
+        expect(inner).toBe(outer);
+      }, dbPath);
+      // the nested call must not have closed it
+      expect(() => countUsageEvents(outer)).not.toThrow();
+    }, dbPath);
   });
 });

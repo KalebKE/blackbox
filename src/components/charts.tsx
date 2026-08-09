@@ -1,5 +1,5 @@
 import type { JSX } from "react";
-import { fmtDay } from "@/lib/format";
+import { fmtCount, fmtDay } from "@/lib/format";
 import type { DailyRow } from "@/lib/metrics";
 import type { CoverageEntry, ReasoningByEffort, ThinkingPoint } from "@/lib/discipline";
 
@@ -17,101 +17,25 @@ const svgStyle = { width: "100%", height: "auto", display: "block" } as const;
 // Hero: dual-axis tokens/SP + $/SP lines
 // -------------------------------------------------------------------
 
-export function HeroChart({ rows }: { rows: DailyRow[] }): JSX.Element {
-  const w = 1240;
-  const h = 300;
-  const padL = 60;
-  const padR = 60;
-  const padT = 20;
-  const padB = 34;
-  const pw = w - padL - padR;
-  const ph = h - padT - padB;
-
-  const tokVals = rows.map((r) => (r.tokens_per_sp == null ? null : r.tokens_per_sp / 1e6));
-  const dolVals = rows.map((r) => r.cost_per_sp);
-  const tokPresent = tokVals.filter((v): v is number => v != null);
-  const dolPresent = dolVals.filter((v): v is number => v != null);
-  const n = rows.length;
-
-  if (n === 0 || tokPresent.length === 0) {
-    return (
-      <svg viewBox={`0 0 ${w} ${h}`} style={svgStyle}>
-        <text x={w / 2} y={h / 2} textAnchor="middle" fontSize={12} fill="#5c5c64">
-          no pointed work in window
-        </text>
-      </svg>
-    );
+/**
+ * Round up to a readable axis top: 1, 2, 2.5 or 5 × a power of ten. Keeps the
+ * four gridline steps at values a reader can label exactly, which fixed-width
+ * quantization (`ceil(max/200)*200`) cannot — that forced a 201M day onto a
+ * 400M axis and squashed every bar to half height.
+ */
+export function niceCeil(v: number): number {
+  if (!Number.isFinite(v) || v <= 0) return 1;
+  const mag = 10 ** Math.floor(Math.log10(v));
+  for (const m of [1, 2, 2.5, 5, 10]) {
+    if (v <= m * mag) return m * mag;
   }
+  return 10 * mag;
+}
 
-  const tLo = Math.floor(Math.min(...tokPresent) - 1);
-  const tHi = Math.ceil(Math.max(...tokPresent) + 1);
-  const dLo = Math.floor(Math.min(...dolPresent) - 0.5);
-  const dHi = Math.ceil(Math.max(...dolPresent) + 0.5);
-  const sx = (i: number) => padL + (pw * i) / Math.max(n - 1, 1);
-  const syT = (v: number) => padT + ph * (1 - (v - tLo) / Math.max(tHi - tLo, 1e-9));
-  const syD = (v: number) => padT + ph * (1 - (v - dLo) / Math.max(dHi - dLo, 1e-9));
-
-  // Nil-ratio days break the polyline into segments (no interpolated lies).
-  const segments = (vals: (number | null)[], sy: (v: number) => number): string[] => {
-    const segs: string[] = [];
-    let cur: string[] = [];
-    vals.forEach((v, i) => {
-      if (v == null) {
-        if (cur.length > 1) segs.push(cur.join(" "));
-        cur = [];
-      } else {
-        cur.push(`${sx(i)},${sy(v)}`);
-      }
-    });
-    if (cur.length > 1) segs.push(cur.join(" "));
-    return segs;
-  };
-
-  const grid = [];
-  const steps = 4;
-  for (let g = 0; g <= steps; g++) {
-    const y = padT + (ph * g) / steps;
-    const tv = tHi - ((tHi - tLo) * g) / steps;
-    const dv = dHi - ((dHi - dLo) * g) / steps;
-    grid.push(
-      <line key={`g${g}`} x1={padL} x2={w - padR} y1={y} y2={y} stroke="#17171b" strokeWidth={1} />,
-      <text key={`lt${g}`} x={padL - 10} y={y + 4} textAnchor="end" fontSize={12} fill="#5c5c64">
-        {tv.toFixed(0)}M
-      </text>,
-      <text key={`rt${g}`} x={w - padR + 10} y={y + 4} textAnchor="start" fontSize={12} fill="#5c5c64">
-        ${dv.toFixed(1)}
-      </text>,
-    );
-  }
-
-  const lastTokIdx = tokVals.reduce<number>((acc, v, i) => (v != null ? i : acc), -1);
-  const lastDolIdx = dolVals.reduce<number>((acc, v, i) => (v != null ? i : acc), -1);
-  const every = Math.ceil(n / 6);
-
-  return (
-    <svg viewBox={`0 0 ${w} ${h}`} style={svgStyle}>
-      {grid}
-      {rows.map((r, i) =>
-        i % every === 0 ? (
-          <text key={`x${i}`} x={sx(i)} y={h - 10} textAnchor="middle" fontSize={12} fill="#5c5c64">
-            {fmtDay(r.date)}
-          </text>
-        ) : null,
-      )}
-      {segments(tokVals, syT).map((pts, i) => (
-        <polyline key={`ts${i}`} points={pts} fill="none" stroke="#8b5cf6" strokeWidth={2} />
-      ))}
-      {segments(dolVals, syD).map((pts, i) => (
-        <polyline key={`ds${i}`} points={pts} fill="none" stroke="#3b82f6" strokeWidth={2} />
-      ))}
-      {lastTokIdx >= 0 && (
-        <circle cx={sx(lastTokIdx)} cy={syT(tokVals[lastTokIdx]!)} r={3.5} fill="#8b5cf6" />
-      )}
-      {lastDolIdx >= 0 && (
-        <circle cx={sx(lastDolIdx)} cy={syD(dolVals[lastDolIdx]!)} r={3.5} fill="#3b82f6" />
-      )}
-    </svg>
-  );
+/** Label a gridline with just enough decimals to distinguish it from the next. */
+export function axisLabel(v: number, step: number): string {
+  const dp = step >= 10 ? 0 : step >= 1 ? 1 : step >= 0.1 ? 2 : 3;
+  return v.toFixed(dp);
 }
 
 // -------------------------------------------------------------------
@@ -129,7 +53,7 @@ export function StackedChart({ rows }: { rows: DailyRow[] }): JSX.Element {
   const ph = h - padT - padB;
   const n = rows.length;
   const totalsM = rows.map((r) => (r.billable + r.cached) / 1e6);
-  const maxT = Math.max(Math.ceil(Math.max(...totalsM, 1) / 200) * 200, 200);
+  const maxT = niceCeil(Math.max(...totalsM, 1));
   const sy = (v: number) => padT + ph * (1 - v / maxT);
   const band = pw / Math.max(n, 1);
   const bw = band * 0.62;
@@ -142,7 +66,7 @@ export function StackedChart({ rows }: { rows: DailyRow[] }): JSX.Element {
     grid.push(
       <line key={`g${g}`} x1={padL} x2={w - padR} y1={y} y2={y} stroke="#17171b" strokeWidth={1} />,
       <text key={`t${g}`} x={padL - 10} y={y + 4} textAnchor="end" fontSize={12} fill="#5c5c64">
-        {Math.round(gv)}M
+        {axisLabel(gv, maxT / steps)}M
       </text>,
     );
   }
@@ -152,8 +76,11 @@ export function StackedChart({ rows }: { rows: DailyRow[] }): JSX.Element {
       {grid}
       {rows.map((r, i) => {
         const x = padL + band * i + (band - bw) / 2;
-        const bh = (ph * (r.billable / 1e6)) / maxT;
-        const ch = (ph * (r.cached / 1e6)) / maxT;
+        // A nonzero day never renders as nothing: sub-pixel bars vanished
+        // silently, reading as "no work" rather than "a little work".
+        const minH = (v: number, px: number) => (v > 0 ? Math.max(px, 1) : 0);
+        const bh = minH(r.billable, (ph * (r.billable / 1e6)) / maxT);
+        const ch = minH(r.cached, (ph * (r.cached / 1e6)) / maxT);
         const byTop = padT + ph - bh;
         const cyTop = byTop - ch;
         return (
@@ -581,84 +508,19 @@ export function ThinkingScatter({ points }: { points: ThinkingPoint[] }): JSX.El
 // -------------------------------------------------------------------
 // Unified reasoning-intensity bars (solid = measured, hollow = estimated)
 // -------------------------------------------------------------------
-
-function intensityColor(pct: number): string {
-  if (pct >= 45) return "#34d399";
-  if (pct >= 25) return "#f59e0b";
-  return "#f87171";
-}
-
-export function IntensityBars({
-  rows,
-}: {
-  rows: { model: string; share: number; estimated: boolean; n: number }[];
-}): JSX.Element {
-  const w = 1240;
-  const labelW = 260;
-  const valW = 110;
-  const padT = 8;
-  const rowH = 42;
-  const x0 = labelW;
-  const x1 = w - valW;
-  const bw = x1 - x0;
-  const mx = Math.max(0.5, ...rows.map((r) => r.share));
-  const h = padT * 2 + Math.max(rows.length, 1) * rowH;
-
-  return (
-    <svg viewBox={`0 0 ${w} ${h}`} style={svgStyle}>
-      {rows.length === 0 && (
-        <text x={0} y={padT + 20} fontSize={13} fill="#5c5c64">
-          no usage in window
-        </text>
-      )}
-      {rows.map((r, i) => {
-        const cy = padT + i * rowH + rowH / 2;
-        const pct = r.share * 100;
-        const col = intensityColor(pct);
-        const bl = Math.max((bw * r.share) / mx, 1.5);
-        return (
-          <g key={i}>
-            <text x={0} y={cy + 4} fontSize={14} fill="#c9c9d0">
-              {r.model.replace(/^claude-/, "")}
-            </text>
-            <rect x={x0} y={cy - 9} width={bw} height={18} fill="#131317" />
-            {r.estimated ? (
-              <rect
-                x={x0}
-                y={cy - 9}
-                width={bl}
-                height={18}
-                fill="none"
-                stroke={col}
-                strokeWidth={2}
-                strokeDasharray="4 3"
-              />
-            ) : (
-              <rect x={x0} y={cy - 9} width={bl} height={18} fill={col} />
-            )}
-            <text x={w} y={cy + 4} textAnchor="end" fontSize={15} fill="#ededf0">
-              {r.estimated ? "~" : ""}
-              {pct.toFixed(0)}%
-            </text>
-          </g>
-        );
-      })}
-    </svg>
-  );
-}
-
-// -------------------------------------------------------------------
 // Edits without prior read hbars with band markers
 // -------------------------------------------------------------------
 
 export function EditsChart({
   rows,
 }: {
-  rows: { label: string; v: number; highlight?: boolean }[];
+  rows: { label: string; v: number; n: number }[];
 }): JSX.Element {
   const w = 1240;
   const labelW = 210;
-  const valW = 90;
+  // Room for the percentage AND its sample size: a 12.5% from n=8 rendered
+  // identically to one from n=4,693 when only the percentage was drawn.
+  const valW = 150;
   const padT = 8;
   const rowH = 42;
   const x0 = labelW;
@@ -705,15 +567,11 @@ export function EditsChart({
             </text>
             <rect x={x0} y={cy - 9} width={bw} height={18} fill="#131317" />
             <rect x={x0} y={cy - 9} width={Math.max(sxv(r.v) - x0, 1.5)} height={18} fill={col} />
-            <text
-              x={w}
-              y={cy + 4}
-              textAnchor="end"
-              fontSize={15}
-              fontWeight={r.highlight ? 700 : 400}
-              fill={r.highlight ? "#ededf0" : "#c9c9d0"}
-            >
+            <text x={w} y={cy + 4} textAnchor="end" fontSize={15} fill="#c9c9d0">
               {r.v.toFixed(1)}%
+              <tspan fontSize={12} fill="#8a8a92">
+                {"  n=" + fmtCount(r.n)}
+              </tspan>
             </text>
           </g>
         );
@@ -729,7 +587,13 @@ export function EditsChart({
 export function OutcomeChart({
   rows,
 }: {
-  rows: { label: string; review: number | null; ci: number | null; rework: number }[];
+  rows: {
+    label: string;
+    review: number | null;
+    ci: number | null;
+    rework: number | null;
+    n: number;
+  }[];
 }): JSX.Element {
   const w = 1240;
   const labelW = 210;
@@ -753,20 +617,28 @@ export function OutcomeChart({
         const y = padT + i * rowH;
         const review = r.review == null ? 0 : Math.round(r.review * 100);
         const ci = r.ci == null ? 0 : Math.round(r.ci * 100);
+        const rework = r.rework == null ? null : Math.round(r.rework * 100);
         return (
           <g key={i}>
             <text x={0} y={y + rowH / 2 + 4} fontSize={15} fill="#c9c9d0">
               {r.label}
             </text>
             <rect x={x0} y={y + 6} width={bw} height={14} fill="#131317" />
-            <rect x={x0} y={y + 6} width={sxv(review)} height={14} fill="#34d399" />
+            {/* A null rate has no bar at all: drawing it as zero-length made
+                "not measured" look identical to "failed everything". */}
+            {r.review != null && (
+              <rect x={x0} y={y + 6} width={sxv(review)} height={14} fill="#34d399" />
+            )}
             <text x={x1 + 10} y={y + 17} fontSize={14} fill="#8a8a92">
               review {r.review == null ? "—" : `${review}%`}
             </text>
             <rect x={x0} y={y + 28} width={bw} height={14} fill="#131317" />
-            <rect x={x0} y={y + 28} width={sxv(ci)} height={14} fill="#3b82f6" />
+            {r.ci != null && (
+              <rect x={x0} y={y + 28} width={sxv(ci)} height={14} fill="#3b82f6" />
+            )}
             <text x={x1 + 10} y={y + 39} fontSize={14} fill="#8a8a92">
-              CI {r.ci == null ? "—" : `${ci}%`} · rework {r.rework}
+              CI {r.ci == null ? "—" : `${ci}%`} · rework{" "}
+              {rework == null ? "—" : `${rework}%`} · n={fmtCount(r.n)}
             </text>
           </g>
         );
@@ -864,22 +736,82 @@ export function CoverageMatrixChart({ entries }: { entries: CoverageEntry[] }): 
 }
 
 // -------------------------------------------------------------------
+const WEEK_MS = 7 * 86400 * 1000;
+
+/**
+ * Split weekly points into runs of adjacent weeks, so a missing week breaks
+ * the line instead of being interpolated across. Weeks are pre-sorted and
+ * exactly 7 days apart when contiguous; a day of slack absorbs any DST-ish
+ * drift in the Date.parse round-trip.
+ */
+/**
+ * Week-boundary tick dates spanning [minT, maxT], thinned so labels never
+ * collide. The axis is time-linear, so evenly-spaced WEEKS land at uneven
+ * pixel offsets only when the span is short; stepping by whole weeks keeps
+ * every tick on a real bucket boundary rather than an arbitrary date.
+ */
+export function weekTicks(minT: number, maxT: number, pxPerMs: number, minPx = 64): string[] {
+  // Snap to the Monday of minT's week, not to minT's own midnight: minT can
+  // be a promotion event's raw datetime, which would offset EVERY label from
+  // the week boundaries the points are actually plotted on.
+  const d = new Date(minT);
+  const midnight = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+  const first = midnight - ((new Date(midnight).getUTCDay() + 6) % 7) * 86400 * 1000;
+  const step = Math.max(1, Math.ceil(minPx / Math.max(WEEK_MS * pxPerMs, 1e-9)));
+  const out: string[] = [];
+  for (let t = first, i = 0; t <= maxT; t += WEEK_MS, i += 1) {
+    if (i % step === 0 && t >= midnight - WEEK_MS) out.push(new Date(t).toISOString().slice(0, 10));
+  }
+  return out;
+}
+
+export function contiguousRuns<T extends { week: string }>(weeks: T[]): T[][] {
+  const runs: T[][] = [];
+  let run: T[] = [];
+  let prev: number | null = null;
+  for (const wk of weeks) {
+    const t = Date.parse(wk.week + "T00:00:00Z");
+    if (prev !== null && Math.abs(t - prev - WEEK_MS) > 86400 * 1000) {
+      runs.push(run);
+      run = [];
+    }
+    run.push(wk);
+    prev = t;
+  }
+  if (run.length > 0) runs.push(run);
+  return runs;
+}
+
 // Ratchet effect: per-repo edits-without-read trend with promotion markers
 // -------------------------------------------------------------------
 
 const TREND_PALETTE = ["#60a5fa", "#34d399", "#f59e0b", "#f87171", "#a78bfa", "#2dd4bf"];
 
+/** Fleet-wide promotion markers, one per timestamp across all series. */
+function dedupeEvents(
+  trends: { events: { at: string; ref: string }[] }[],
+): { at: string; ref: string }[] {
+  const byAt = new Map<string, { at: string; ref: string }>();
+  for (const t of trends) for (const e of t.events) if (!byAt.has(e.at)) byAt.set(e.at, e);
+  return [...byAt.values()];
+}
+
 export function EditsTrendChart({
   trends,
 }: {
-  trends: { repo: string; weeks: { week: string; pct: number; n: number }[]; events: { at: string; ref: string }[] }[];
+  trends: {
+    label: string;
+    weeks: { week: string; pct: number; n: number }[];
+    events: { at: string; ref: string }[];
+  }[];
 }): JSX.Element {
   const w = 1240;
   const h = 300;
   const padL = 44;
   const padR = 170;
   const padT = 12;
-  const padB = 34;
+  // room for the dated tick row AND the caption beneath it
+  const padB = 52;
 
   const times: number[] = [];
   for (const t of trends) {
@@ -927,26 +859,61 @@ export function EditsTrendChart({
           </text>
         </g>
       ))}
+      {/* Dated ticks: without them the gaps this chart now honestly leaves
+          open are unreadable — you can see a break but not how wide it is. */}
+      {weekTicks(minT, maxT, (w - padL - padR) / span).map((d) => {
+        const x = sx(Date.parse(d + "T00:00:00Z"));
+        return (
+          <g key={d}>
+            <line x1={x} x2={x} y1={h - padB} y2={h - padB + 4} stroke="#2a2a32" strokeWidth={1} />
+            <text x={x} y={h - padB + 17} textAnchor="middle" fontSize={12} fill="#5c5c64">
+              {fmtDay(d)}
+            </text>
+          </g>
+        );
+      })}
+      {/* Promotion markers belong to the FLEET, not to any one series. Drawn
+          inside the per-trend loop they stacked six identically-placed lines
+          in six different colors, implying per-model attribution that does
+          not exist. One neutral line per event. */}
+      {dedupeEvents(trends).map((e) => (
+        <line
+          key={e.at}
+          x1={sx(Date.parse(e.at))}
+          x2={sx(Date.parse(e.at))}
+          y1={padT}
+          y2={h - padB}
+          stroke="#6b7280"
+          strokeDasharray="3 3"
+          strokeWidth={1}
+          opacity={0.7}
+        />
+      ))}
       {trends.map((t, i) => {
         const col = TREND_PALETTE[i % TREND_PALETTE.length];
-        const pts = t.weeks.map((wk) => `${sx(Date.parse(wk.week + "T00:00:00Z")).toFixed(1)},${sy(wk.pct).toFixed(1)}`);
+        // Only draw a segment between CONSECUTIVE weeks. Spanning a gap draws
+        // a confident straight line through weeks that were never measured —
+        // two dots six weeks apart became a clean "steady rise". Broken runs
+        // leave the gap visible; an isolated week stays a lone dot.
+        const runs = contiguousRuns(t.weeks);
         return (
-          <g key={t.repo}>
-            {t.events.map((e, j) => (
-              <line
-                key={j}
-                x1={sx(Date.parse(e.at))}
-                x2={sx(Date.parse(e.at))}
-                y1={padT}
-                y2={h - padB}
-                stroke={col}
-                strokeDasharray="3 3"
-                strokeWidth={1}
-                opacity={0.55}
-              />
-            ))}
-            {pts.length > 1 && (
-              <polyline points={pts.join(" ")} fill="none" stroke={col} strokeWidth={2} strokeLinejoin="round" />
+          <g key={t.label}>
+            {runs.map((run, j) =>
+              run.length > 1 ? (
+                <polyline
+                  key={`r${j}`}
+                  points={run
+                    .map(
+                      (wk) =>
+                        `${sx(Date.parse(wk.week + "T00:00:00Z")).toFixed(1)},${sy(wk.pct).toFixed(1)}`,
+                    )
+                    .join(" ")}
+                  fill="none"
+                  stroke={col}
+                  strokeWidth={2}
+                  strokeLinejoin="round"
+                />
+              ) : null,
             )}
             {t.weeks.map((wk, j) => (
               <circle
@@ -963,13 +930,620 @@ export function EditsTrendChart({
               fontSize={14}
               fill={col}
             >
-              {t.repo}
+              {t.label}
             </text>
           </g>
         );
       })}
-      <text x={padL} y={h - 8} fontSize={12} fill="#5c5c64">
-        weekly · dashed line = agent-rules promotion
+      <text x={padL} y={h - 6} fontSize={12} fill="#5c5c64">
+        weekly buckets (week-start dates) · gap = no measured week · dashed = agent-rules promotion
+      </text>
+    </svg>
+  );
+}
+
+// -------------------------------------------------------------------
+// Daily cost split by MODE (how the work was driven)
+// -------------------------------------------------------------------
+
+const MODE_COLORS: Record<string, string> = {
+  interactive: "#60a5fa",
+  oversight: "#a78bfa",
+  "skeleton-crew": "#f59e0b",
+  push: "#34d399",
+};
+
+export function ModeSplitChart({
+  rows,
+  modes,
+}: {
+  rows: { date: string; costs: Record<string, number> }[];
+  modes: readonly string[];
+}): JSX.Element {
+  const w = 1240;
+  const h = 260;
+  const padL = 62;
+  const padR = 14;
+  const padT = 16;
+  const padB = 28;
+  const pw = w - padL - padR;
+  const ph = h - padT - padB;
+  const n = rows.length;
+  const totals = rows.map((r) => modes.reduce((s, m) => s + (r.costs[m] ?? 0), 0));
+  const maxT = niceCeil(Math.max(...totals, 1));
+  const band = pw / Math.max(n, 1);
+  const bw = band * 0.62;
+
+  if (n === 0) {
+    return (
+      <svg viewBox={`0 0 ${w} 60`} style={svgStyle}>
+        <text x={0} y={30} fontSize={12} fill="#5c5c64">
+          no tagged spend in window
+        </text>
+      </svg>
+    );
+  }
+
+  const grid = [];
+  const steps = 4;
+  for (let g = 0; g <= steps; g++) {
+    const y = padT + (ph * g) / steps;
+    const gv = maxT - (maxT * g) / steps;
+    grid.push(
+      <line key={`g${g}`} x1={padL} x2={w - padR} y1={y} y2={y} stroke="#17171b" strokeWidth={1} />,
+      <text key={`t${g}`} x={padL - 10} y={y + 4} textAnchor="end" fontSize={12} fill="#5c5c64">
+        ${axisLabel(gv, maxT / steps)}
+      </text>,
+    );
+  }
+
+  const every = Math.max(1, Math.ceil(n / 10));
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} style={svgStyle}>
+      {grid}
+      {rows.map((r, i) => {
+        const x = padL + band * i + (band - bw) / 2;
+        let cursor = padT + ph;
+        return (
+          <g key={r.date}>
+            {modes.map((m) => {
+              const v = r.costs[m] ?? 0;
+              if (v <= 0) return null;
+              const bh = Math.max((ph * v) / maxT, 1);
+              cursor -= bh;
+              return (
+                <rect
+                  key={m}
+                  x={x}
+                  y={cursor}
+                  width={bw}
+                  height={bh}
+                  fill={MODE_COLORS[m] ?? "#6b7280"}
+                />
+              );
+            })}
+            {i % every === 0 && (
+              <text x={x + bw / 2} y={h - 8} textAnchor="middle" fontSize={11} fill="#5c5c64">
+                {fmtDay(r.date)}
+              </text>
+            )}
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+// -------------------------------------------------------------------
+// Weekly file-creation share (companion to the ratchet)
+// -------------------------------------------------------------------
+
+export function CreationShareChart({
+  weeks,
+}: {
+  weeks: { week: string; pct: number; n: number }[];
+}): JSX.Element {
+  const w = 1240;
+  const h = 180;
+  const padL = 44;
+  const padR = 170;
+  const padT = 12;
+  const padB = 40;
+
+  if (weeks.length === 0) {
+    return (
+      <svg viewBox={`0 0 ${w} 60`} style={svgStyle}>
+        <text x={0} y={30} fontSize={12} fill="#5c5c64">
+          no measured weeks in window
+        </text>
+      </svg>
+    );
+  }
+
+  const times = weeks.map((k) => Date.parse(k.week + "T00:00:00Z"));
+  const minT = Math.min(...times);
+  const maxT = Math.max(...times);
+  const span = Math.max(maxT - minT, WEEK_MS);
+  const maxPct = Math.max(50, Math.ceil(Math.max(...weeks.map((k) => k.pct)) / 10) * 10);
+  const sx = (t: number) => padL + ((w - padL - padR) * (t - minT)) / span;
+  const sy = (v: number) => padT + (h - padT - padB) * (1 - v / maxPct);
+  const runs = contiguousRuns(weeks);
+
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} style={svgStyle}>
+      {[0, 25, 50, ...(maxPct > 50 ? [maxPct] : [])].map((g) => (
+        <g key={g}>
+          <line x1={padL} x2={w - padR} y1={sy(g)} y2={sy(g)} stroke="#1c1c22" strokeWidth={1} />
+          <text x={padL - 8} y={sy(g) + 4} textAnchor="end" fontSize={12} fill="#5c5c64">
+            {g}%
+          </text>
+        </g>
+      ))}
+      {weekTicks(minT, maxT, (w - padL - padR) / span).map((d) => {
+        const x = sx(Date.parse(d + "T00:00:00Z"));
+        return (
+          <g key={d}>
+            <line x1={x} x2={x} y1={h - padB} y2={h - padB + 4} stroke="#2a2a32" strokeWidth={1} />
+            <text x={x} y={h - padB + 17} textAnchor="middle" fontSize={12} fill="#5c5c64">
+              {fmtDay(d)}
+            </text>
+          </g>
+        );
+      })}
+      {runs.map((run, j) =>
+        run.length > 1 ? (
+          <polyline
+            key={j}
+            points={run
+              .map((k) => `${sx(Date.parse(k.week + "T00:00:00Z")).toFixed(1)},${sy(k.pct).toFixed(1)}`)
+              .join(" ")}
+            fill="none"
+            stroke="#f59e0b"
+            strokeWidth={2}
+          />
+        ) : null,
+      )}
+      {weeks.map((k) => (
+        <circle
+          key={k.week}
+          cx={sx(Date.parse(k.week + "T00:00:00Z"))}
+          cy={sy(k.pct)}
+          r={3}
+          fill="#f59e0b"
+        />
+      ))}
+      <text x={w - padR + 10} y={sy(weeks[weeks.length - 1].pct) + 4} fontSize={13} fill="#f59e0b">
+        {weeks[weeks.length - 1].pct.toFixed(0)}% new files
+      </text>
+    </svg>
+  );
+}
+
+// -------------------------------------------------------------------
+// Pareto frontier: cost per clean delivery vs clean rate, per arm
+// -------------------------------------------------------------------
+
+/**
+ * Two axes, because one cannot answer "is this arm worth it". An arm is only
+ * beaten when something else is BOTH cheaper per clean delivery and cleaner;
+ * anything not dominated stays on the frontier, and the frontier is the whole
+ * recommendation. Ranking by either axis alone rewards either the cheapest
+ * model or the most cautious one, and neither is the question.
+ */
+/**
+ * Which arm earns its rate — the budget-slice heatmap.
+ *
+ * One row per arm, name on the left where nothing can collide with it (the
+ * lesson from three failed scatters). Each budget column answers one plain
+ * question: "if this arm's deliveries had to come in under $b, what share
+ * would have arrived clean?" — the cost CURVE R(b), sliced at fixed budgets.
+ * A row that stops changing has flatlined: more budget buys nothing. A row
+ * still climbing keeps converting budget into clean work. Two arms with the
+ * same $/clean can differ completely here — that is the point.
+ */
+export function CostCurveHeatmap({
+  rows,
+  budgets,
+  frontier,
+  coverage,
+  hidden,
+}: {
+  rows: {
+    arm: string;
+    n: number;
+    auc: number;
+    costPerClean: number | null;
+    slices: number[]; // R(b) per budget, 0..1
+  }[];
+  budgets: number[];
+  frontier: string[];
+  coverage: { covered: number; settled: number };
+  hidden: number;
+}): JSX.Element {
+  const w = 1240;
+  const labelW = 250;
+  const dollarW = 84;
+  const tailW = 128; // AUC + n
+  const padT = 30;
+  const rowH = 40;
+  const gap = 6;
+  const gridW = w - labelW - dollarW - tailW;
+  const colW = gridW / Math.max(budgets.length, 1);
+  const h = padT + Math.max(rows.length, 1) * rowH + 26;
+
+  if (rows.length === 0) {
+    return (
+      <svg viewBox={`0 0 ${w} 60`} style={svgStyle}>
+        <text x={0} y={30} fontSize={13} fill="#5c5c64">
+          no arm has enough settled deliveries yet
+        </text>
+      </svg>
+    );
+  }
+
+  const onFront = new Set(frontier);
+  const x0 = labelW + dollarW;
+
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} style={svgStyle}>
+      <text x={labelW + dollarW - 10} y={padT - 12} textAnchor="end" fontSize={12} fill="#5c5c64">
+        $/clean
+      </text>
+      {budgets.map((b, i) => (
+        <text
+          key={b}
+          x={x0 + i * colW + (colW - gap) / 2}
+          y={padT - 12}
+          textAnchor="middle"
+          fontSize={12}
+          fill="#5c5c64"
+        >
+          @${b}
+        </text>
+      ))}
+      <text x={w - tailW + 34} y={padT - 12} textAnchor="end" fontSize={12} fill="#5c5c64">
+        score
+      </text>
+      <text x={w - 4} y={padT - 12} textAnchor="end" fontSize={12} fill="#5c5c64">
+        n
+      </text>
+      {rows.map((r, ri) => {
+        const y = padT + ri * rowH;
+        const front = onFront.has(r.arm);
+        return (
+          <g key={r.arm}>
+            <text x={0} y={y + rowH / 2 + 4} fontSize={14} fill={front ? "#ededf0" : "#c9c9d0"}>
+              {front ? "◆ " : ""}
+              {r.arm.replace(/^claude-/, "")}
+            </text>
+            <text
+              x={labelW + dollarW - 10}
+              y={y + rowH / 2 + 4}
+              textAnchor="end"
+              fontSize={13}
+              fill="#c9c9d0"
+            >
+              {r.costPerClean === null ? "—" : `$${Math.round(r.costPerClean)}`}
+            </text>
+            {r.slices.map((v, ci) => {
+              const st = successCellStyle(v, r.n);
+              const cx = x0 + ci * colW;
+              return (
+                <g key={ci}>
+                  <rect x={cx} y={y + 4} width={colW - gap} height={rowH - 8} rx={3} fill={st.bg} />
+                  <text
+                    x={cx + (colW - gap) / 2}
+                    y={y + rowH / 2 + 5}
+                    textAnchor="middle"
+                    fontSize={14}
+                    fill={st.fg}
+                  >
+                    {Math.round(v * 100)}%
+                  </text>
+                </g>
+              );
+            })}
+            <text
+              x={w - tailW + 34}
+              y={y + rowH / 2 + 4}
+              textAnchor="end"
+              fontSize={13}
+              fill={front ? "#ededf0" : "#8a8a92"}
+            >
+              {r.auc.toFixed(2)}
+            </text>
+            <text x={w - 4} y={y + rowH / 2 + 4} textAnchor="end" fontSize={12} fill="#5c5c64">
+              {r.n.toFixed(0)}
+            </text>
+          </g>
+        );
+      })}
+      <text x={0} y={h - 6} fontSize={12} fill="#5c5c64">
+        covers {fmtCount(coverage.covered)} of {fmtCount(coverage.settled)} deliveries
+        {hidden > 0 ? ` · ${hidden} small arm${hidden === 1 ? "" : "s"} hidden` : ""}
+      </text>
+    </svg>
+  );
+}
+
+// -------------------------------------------------------------------
+// Two ways to win: price vs first-pass, uncertainty drawn as geometry
+// -------------------------------------------------------------------
+
+/**
+ * Two ways to win — the simple read: UP passes CI on the first try, LEFT is
+ * cheaper per shipped commit. Name and position only; everything else lives
+ * in one caption line. Dot area carries sample size without saying so.
+ *
+ * `deflate` (family -> list/effective leverage, from configured subscription
+ * plans) resolves the list-price caveat when present: the solid dot moves to
+ * the EFFECTIVE price (list / leverage) and a hollow ring stays at list, so
+ * the gap between ring and dot IS the subscription discount, drawn.
+ */
+export function PriceFirstPassChart({
+  points,
+  deflate,
+}: {
+  points: {
+    model: string;
+    family: string;
+    costPerClean: number;
+    n: number;
+    ciRate: number;
+    ciN: number;
+    listPriced: boolean;
+  }[];
+  deflate?: Record<string, number>;
+}): JSX.Element {
+  const w = 1240;
+  const h = 400;
+  const padL = 56;
+  const padR = 30;
+  const padT = 34;
+  const padB = 46;
+  const pw = w - padL - padR;
+  const ph = h - padT - padB;
+
+  if (points.length === 0) {
+    return (
+      <svg viewBox={`0 0 ${w} 60`} style={svgStyle}>
+        <text x={0} y={30} fontSize={13} fill="#5c5c64">
+          no model clears both sample floors yet
+        </text>
+      </svg>
+    );
+  }
+
+  // Effective price where a subscription covers the family; list otherwise.
+  const effOf = (p: (typeof points)[number]) => {
+    const lev = p.listPriced ? deflate?.[p.family] : undefined;
+    return lev !== undefined && lev > 0 ? p.costPerClean / lev : p.costPerClean;
+  };
+  const xs = points.flatMap((p) => [p.costPerClean, effOf(p)]);
+  const lo = 10 ** Math.floor(Math.log10(Math.min(...xs)));
+  const hi = 10 ** Math.ceil(Math.log10(Math.max(...xs)));
+  const lx = (v: number) =>
+    padL + pw * ((Math.log10(Math.max(v, lo)) - Math.log10(lo)) / (Math.log10(hi) - Math.log10(lo)));
+  const sy = (v: number) => padT + ph * (1 - v);
+
+  const FAMILY_COLOR: Record<string, string> = {
+    anthropic: "#d97757",
+    openai: "#60a5fa",
+    other: "#8a8a92",
+  };
+
+  const ticks: number[] = [];
+  for (let d = lo; d <= hi; d *= 10) {
+    for (const m of [1, 5]) if (d * m >= lo && d * m <= hi) ticks.push(d * m);
+  }
+
+  const maxCiN = Math.max(...points.map((p) => p.ciN), 1);
+  const rOf = (n: number) => 5 + 8 * Math.sqrt(Math.min(n, maxCiN) / maxCiN);
+
+  // Push labels apart vertically; at ≤10 points this always resolves.
+  const GAP = 22;
+  const placed = [...points].map((p) => ({ p, y: sy(p.ciRate) })).sort((a, b) => a.y - b.y);
+  for (let k = 1; k < placed.length; k++) {
+    if (placed[k].y - placed[k - 1].y < GAP) placed[k].y = placed[k - 1].y + GAP;
+  }
+  const overflow = placed[placed.length - 1].y - (padT + ph);
+  if (overflow > 0) for (const q of placed) q.y -= overflow;
+
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} style={svgStyle}>
+      {[0, 0.25, 0.5, 0.75, 1].map((g) => (
+        <g key={g}>
+          <line x1={padL} x2={w - padR} y1={sy(g)} y2={sy(g)} stroke="#17171b" strokeWidth={1} />
+          <text x={padL - 8} y={sy(g) + 4} textAnchor="end" fontSize={12} fill="#5c5c64">
+            {Math.round(g * 100)}%
+          </text>
+        </g>
+      ))}
+      {ticks.map((v) => (
+        <text
+          key={v}
+          x={lx(v)}
+          y={h - padB + 18}
+          textAnchor="middle"
+          fontSize={12}
+          fill="#5c5c64"
+        >
+          ${Math.round(v)}
+        </text>
+      ))}
+      {/* The whole read, in two arrows. */}
+      <text x={padL + 6} y={padT - 14} fontSize={13} fill="#8a8a92">
+        ↑ passes CI on the first try
+      </text>
+      <text x={padL + 6} y={h - padB + 36} fontSize={13} fill="#8a8a92">
+        ← cheaper per shipped commit
+      </text>
+      <text x={w - padR} y={h - padB + 36} textAnchor="end" fontSize={13} fill="#8a8a92">
+        pricier →
+      </text>
+      {placed.map(({ p, y }) => {
+        const col = FAMILY_COLOR[p.family] ?? FAMILY_COLOR.other;
+        const cx = lx(effOf(p));
+        const listX = lx(p.costPerClean);
+        const cy = sy(p.ciRate);
+        const r = rOf(p.ciN);
+        const flip = cx > w - padR - 160;
+        const labX = flip ? cx - r - 8 : cx + r + 8;
+        return (
+          <g key={p.model}>
+            {listX - cx > 1 && (
+              <g>
+                <line
+                  x1={cx + r}
+                  x2={listX - r}
+                  y1={cy}
+                  y2={cy}
+                  stroke={col}
+                  strokeOpacity={0.35}
+                  strokeWidth={1}
+                  strokeDasharray="2 3"
+                />
+                <circle cx={listX} cy={cy} r={r} fill="none" stroke={col} strokeOpacity={0.45} />
+              </g>
+            )}
+            <circle cx={cx} cy={cy} r={r} fill={col} fillOpacity={0.9} />
+            {Math.abs(y - cy) > 4 && (
+              <line
+                x1={cx}
+                y1={cy + (y > cy ? r : -r)}
+                x2={flip ? labX - 2 : labX + 2}
+                y2={y - 4}
+                stroke="#2a2a32"
+                strokeWidth={1}
+              />
+            )}
+            <text
+              x={labX}
+              y={y}
+              textAnchor={flip ? "end" : "start"}
+              fontSize={14}
+              fill="#ededf0"
+            >
+              {p.model.replace(/^claude-/, "").replace(/-\d{8}$/, "")}
+            </text>
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+// -------------------------------------------------------------------
+// Weekly $ per clean delivery — the headline over time
+// -------------------------------------------------------------------
+
+export function CostTrendChart({
+  weeks,
+}: {
+  weeks: { week: string; costPerClean: number | null; clean: number; pending: number }[];
+}): JSX.Element {
+  const w = 1240;
+  const h = 240;
+  const padL = 62;
+  const padR = 120;
+  const padT = 14;
+  const padB = 40;
+
+  const measured = weeks.filter(
+    (k): k is typeof k & { costPerClean: number } => k.costPerClean !== null,
+  );
+  if (measured.length === 0) {
+    return (
+      <svg viewBox={`0 0 ${w} 60`} style={svgStyle}>
+        <text x={0} y={30} fontSize={13} fill="#5c5c64">
+          no settled clean deliveries in window yet
+        </text>
+      </svg>
+    );
+  }
+
+  const times = weeks.map((k) => Date.parse(k.week + "T00:00:00Z"));
+  const minT = Math.min(...times);
+  const maxT = Math.max(...times);
+  const span = Math.max(maxT - minT, WEEK_MS);
+  const maxY = niceCeil(Math.max(...measured.map((k) => k.costPerClean)));
+  const sx = (t: number) => padL + ((w - padL - padR) * (t - minT)) / span;
+  const sy = (v: number) => padT + (h - padT - padB) * (1 - v / maxY);
+
+  // Weeks with no settled clean work break the line (pending or empty).
+  const runs: (typeof measured)[] = [];
+  let run: typeof measured = [];
+  for (const k of weeks) {
+    if (k.costPerClean === null) {
+      if (run.length) runs.push(run);
+      run = [];
+    } else {
+      run.push(k as (typeof measured)[number]);
+    }
+  }
+  if (run.length) runs.push(run);
+
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} style={svgStyle}>
+      {[0, 0.25, 0.5, 0.75, 1].map((g) => (
+        <g key={g}>
+          <line
+            x1={padL}
+            x2={w - padR}
+            y1={sy(maxY * g)}
+            y2={sy(maxY * g)}
+            stroke="#17171b"
+            strokeWidth={1}
+          />
+          <text x={padL - 8} y={sy(maxY * g) + 4} textAnchor="end" fontSize={12} fill="#5c5c64">
+            ${axisLabel(maxY * g, maxY / 4)}
+          </text>
+        </g>
+      ))}
+      {weekTicks(minT, maxT, (w - padL - padR) / span).map((d) => (
+        <text
+          key={d}
+          x={sx(Date.parse(d + "T00:00:00Z"))}
+          y={h - padB + 17}
+          textAnchor="middle"
+          fontSize={12}
+          fill="#5c5c64"
+        >
+          {fmtDay(d)}
+        </text>
+      ))}
+      {runs.map((r, i) =>
+        r.length > 1 ? (
+          <polyline
+            key={i}
+            points={r
+              .map((k) => `${sx(Date.parse(k.week + "T00:00:00Z")).toFixed(1)},${sy(k.costPerClean).toFixed(1)}`)
+              .join(" ")}
+            fill="none"
+            stroke="#3b82f6"
+            strokeWidth={2}
+          />
+        ) : null,
+      )}
+      {measured.map((k) => (
+        <circle
+          key={k.week}
+          cx={sx(Date.parse(k.week + "T00:00:00Z"))}
+          cy={sy(k.costPerClean)}
+          r={3}
+          fill="#3b82f6"
+        />
+      ))}
+      <text
+        x={w - padR + 10}
+        y={sy(measured[measured.length - 1].costPerClean) + 4}
+        fontSize={13}
+        fill="#3b82f6"
+      >
+        ${Math.round(measured[measured.length - 1].costPerClean)}
+      </text>
+      <text x={padL + 6} y={padT + 4} fontSize={13} fill="#8a8a92">
+        ↓ lower is better · gap = week not yet judgeable
       </text>
     </svg>
   );

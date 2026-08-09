@@ -64,6 +64,45 @@ function writeJsonl(rel: string, lines: object[]): string {
 const crewCwd = path.join(os.homedir(), ".skeleton-crew/worktrees/billfold/bf1v2-auto-implementing");
 
 describe("claude scanner", () => {
+  it("records the 1h slice of cache creation, keeping cache_write as the total", () => {
+    writeJsonl("p/ttl.jsonl", [
+      assistantMsg(crewCwd, "m1", "r1", "claude-opus-5", {
+        input_tokens: 10,
+        cache_read_input_tokens: 0,
+        cache_creation_input_tokens: 1000,
+        output_tokens: 5,
+        // the breakdown Anthropic actually emits
+        cache_creation: { ephemeral_1h_input_tokens: 900, ephemeral_5m_input_tokens: 100 },
+      } as unknown as Record<string, number>),
+    ]);
+    scan({ storePath: store, root, full: true });
+    withStore((db) => {
+      const row = db
+        .prepare("SELECT cache_write_tokens AS cw, cache_write_1h_tokens AS cw1h FROM usage_events")
+        .get() as Record<string, number>;
+      expect(row.cw).toBe(1000);
+      expect(row.cw1h).toBe(900);
+    }, store);
+  });
+
+  it("reports zero 1h writes for transcripts predating the TTL breakdown", () => {
+    writeJsonl("p/old.jsonl", [
+      assistantMsg(crewCwd, "m2", "r2", "claude-opus-4-8", {
+        input_tokens: 10,
+        cache_creation_input_tokens: 1000,
+        output_tokens: 5,
+      }),
+    ]);
+    scan({ storePath: store, root, full: true });
+    withStore((db) => {
+      const row = db
+        .prepare("SELECT cache_write_tokens AS cw, cache_write_1h_tokens AS cw1h FROM usage_events")
+        .get() as Record<string, number>;
+      expect(row.cw).toBe(1000);
+      expect(row.cw1h).toBe(0);
+    }, store);
+  });
+
   it("ingests billable assistant messages with pipeline attribution + tags", () => {
     writeRepoAliases(tmp.dir);
     writeJsonl("p/t.jsonl", [

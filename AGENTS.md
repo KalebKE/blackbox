@@ -11,6 +11,12 @@ Key facts:
 - Config: one file, `~/.blackbox/config.yaml` (reference:
   `data/config.example.yaml`). Env vars > config.yaml > legacy split files >
   defaults.
+- Pricing: exact per-model rates live in `model_rates` and are DATED —
+  `blackbox rates --check [--json]` reports live drift + models billed at a
+  borrowed rate (exit 1 on findings); `--apply` writes a new dated row rather
+  than overwriting, so history keeps the price that was in force. Daily
+  schedule: `scripts/install-rates-agent.sh`. `data/pricing.yaml` is only the
+  family-level floor for models absent from the upstream DB.
 - Tests: `npm test` (vitest; never touches real databases). Types:
   `npm run typecheck`.
 - Dashboard: `npm run dev` → http://localhost:4002. Ports 4000/4001 belong

@@ -44,7 +44,7 @@ const COMMANDS: Record<string, { load: () => Promise<{ run: (argv: string[]) => 
   },
   rates: {
     load: () => import("./commands/rates"),
-    help: "audit local-model shadow rates against LiteLLM's pricing DB",
+    help: "pricing: --check [--json] live drift + unpriced models (exit 1 on drift); --apply [--backfill-initial] writes dated rows; bare = local shadow-rate audit",
   },
   parity: {
     load: () => import("./commands/parity"),

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import path from "node:path";
 import { tmpDir } from "../helpers/tmp";
-import { deliveryHealth, reworkMatrices } from "@/lib/quality";
+import { reworkMatrices, spearman } from "@/lib/quality";
 import { parseVerdict, runJudge, calibrate } from "@/lib/judge";
 import {
   insertEventTags,
@@ -70,16 +70,48 @@ describe("reworkMatrices", () => {
     });
     withStore((db) => setWorkUnitRework(db, "git", "proj@bbb", "proj@fix1"), store);
 
-    const { bySize, byType } = reworkMatrices("all", store);
-
-    const row = bySize.rows.find((r) => r.model === "model-a");
-    expect(row).toBeDefined();
-    expect(row!.cells.S).toMatchObject({ n: 2 });
-    expect(row!.cells.S.rate).toBeCloseTo(0.5, 3); // one clean, one reworked
+    const { byType } = reworkMatrices("all", store);
 
     const typeRow = byType.rows.find((r) => r.model === "model-a");
     expect(typeRow!.cells.feat).toMatchObject({ n: 2 });
     expect(typeRow!.cells.feat.reliable).toBe(false); // n < 5
+  });
+
+  it("splits a delivery across models by token share, not winner-take-all", () => {
+    // A 40/30/30 segment used to credit the 40% model with 100% of the
+    // outcome and give the other two nothing — so a model that did a third
+    // of the work carried none of the blame, and the plurality winner
+    // carried all of it. n is now the share, so it sums to one delivery.
+    seedUsage("model-a", 4_000_000, "2026-07-10T09:00:00Z", "s1");
+    seedUsage("model-b", 3_000_000, "2026-07-10T09:30:00Z", "s2");
+    seedUsage("model-c", 3_000_000, "2026-07-10T09:45:00Z", "s3");
+    seedUnit("proj@split", { task_type: "feat", points: 2 });
+
+    const { byType } = reworkMatrices("all", store);
+    const by = new Map(byType.rows.map((r) => [r.model, r]));
+    expect([...by.keys()].sort()).toEqual(["model-a", "model-b", "model-c"]);
+    expect(by.get("model-a")!.cells.feat.n).toBeCloseTo(0.4, 3);
+    expect(by.get("model-b")!.cells.feat.n).toBeCloseTo(0.3, 3);
+    expect(by.get("model-c")!.cells.feat.n).toBeCloseTo(0.3, 3);
+    // Clean delivery, so every share is clean.
+    expect(by.get("model-c")!.cells.feat.rate).toBeCloseTo(1, 3);
+    // Shares sum to exactly the one delivery observed.
+    const total = [...by.values()].reduce((t, r) => t + r.cells.feat.n, 0);
+    expect(total).toBeCloseTo(1, 6);
+  });
+
+  it("charges rework proportionally to the models that produced it", () => {
+    seedUsage("model-a", 7_500_000, "2026-07-10T09:00:00Z", "r1");
+    seedUsage("model-b", 2_500_000, "2026-07-10T09:30:00Z", "r2");
+    seedUnit("proj@bad", { task_type: "feat", points: 2 });
+    withStore((db) => setWorkUnitRework(db, "git", "proj@bad", "proj@fix9"), store);
+
+    const { byType } = reworkMatrices("all", store);
+    const by = new Map(byType.rows.map((r) => [r.model, r]));
+    // Both are 0% clean; the 75% model just carries three times the weight.
+    expect(by.get("model-a")!.cells.feat.rate).toBeCloseTo(0, 3);
+    expect(by.get("model-a")!.cells.feat.n).toBeCloseTo(0.75, 3);
+    expect(by.get("model-b")!.cells.feat.n).toBeCloseTo(0.25, 3);
   });
 
   it("dispersion buckets by distinct directories touched", () => {
@@ -124,42 +156,40 @@ describe("reworkMatrices", () => {
 
   it("units without segment usage attribute to no model", () => {
     seedUnit("proj@ccc");
-    const { bySize } = reworkMatrices("all", store);
-    expect(bySize.rows).toEqual([]);
+    const { byType } = reworkMatrices("all", store);
+    expect(byType.rows).toEqual([]);
   });
 });
 
-describe("deliveryHealth", () => {
-  it("computes CFR, time-to-fix, waste shares, and $/delivery", () => {
-    seedUsage("model-a", 4_000_000, "2026-07-10T10:00:00Z", "e1");
-    seedUnit("proj@feat1", { task_type: "feat", points: 3 });
-    seedUsage("model-a", 1_000_000, "2026-07-11T10:00:00Z", "e2");
-    seedUnit("proj@fix1", {
-      task_type: "fix",
-      points: 1,
-      delivered_at: "2026-07-11T12:00:00Z",
-    });
-    withStore((db) => setWorkUnitRework(db, "git", "proj@feat1", "proj@fix1"), store);
+describe("segment attribution windowing", () => {
+  it("the first delivery in the window does not absorb ALL prior history", () => {
+    // Old usage + an old delivery that consumed it, then recent usage and a
+    // recent delivery. A 30-day view must attribute only the recent segment.
+    seedUsage("ancient-model", 90_000_000, "2020-01-01T00:00:00Z", "old-ev");
+    seedUnit("proj@old", { delivered_at: "2020-01-02T00:00:00Z" });
+    seedUsage("model-a", 1_000_000, isoDaysAgo(2), "new-ev");
+    seedUnit("proj@new", { delivered_at: isoDaysAgo(1) });
 
-    const h = deliveryHealth("all", 100, store);
-    expect(h.deliveries).toBe(2);
-    expect(h.change_failure_rate).toBeCloseTo(0.5, 3);
-    // feat delivered 07-10T12:00, fix 07-11T12:00 → 24h
-    expect(h.median_time_to_fix_hours).toBeCloseTo(24, 1);
-    expect(h.waste_sp_share).toBeCloseTo(1 / 4, 3);
-    // fix segment carries 1M of 5M tokens
-    expect(h.waste_token_share).toBeCloseTo(0.2, 3);
-    expect(h.cost_per_delivery).toBe(50);
+    const { byType } = reworkMatrices(30, store);
+    // The recent delivery belongs to model-a, not to the retired model whose
+    // tokens were spent years ago against a delivery outside the window.
+    expect(byType.rows.map((r) => r.model)).toEqual(["model-a"]);
   });
 
-  it("empty window is all zeros, not NaN", () => {
-    const h = deliveryHealth(30, null, store);
-    expect(h.deliveries).toBe(0);
-    expect(h.change_failure_rate).toBe(0);
-    expect(h.median_time_to_fix_hours).toBeNull();
-    expect(h.cost_per_delivery).toBeNull();
+  it("a repo's FIRST-ever delivery still claims all usage before it", () => {
+    seedUsage("model-a", 1_000_000, "2026-07-09T10:00:00Z", "f1");
+    seedUnit("proj@first", { delivered_at: "2026-07-10T12:00:00Z" });
+    const { byType } = reworkMatrices("all", store);
+    expect(byType.rows.map((r) => r.model)).toEqual(["model-a"]);
   });
 });
+
+function isoDaysAgo(n: number): string {
+  const d = new Date();
+  d.setHours(12, 0, 0, 0);
+  d.setDate(d.getDate() - n);
+  return d.toISOString();
+}
 
 describe("judge", () => {
   it("parses strict verdicts and rejects garbage", () => {
@@ -216,5 +246,32 @@ describe("judge", () => {
     expect(c.qualityClean).toEqual({ mean: 5, n: 1 });
     expect(c.qualityReworked).toEqual({ mean: 2, n: 1 });
     expect(c.complexityBySp.S.n).toBe(2);
+  });
+});
+
+describe("spearman", () => {
+  it("is +1 on a monotone increasing relation, -1 on decreasing", () => {
+    const inc = [1, 2, 3, 4, 5].map((x) => ({ x, y: x * x }));
+    const dec = [1, 2, 3, 4, 5].map((x) => ({ x, y: -x }));
+    expect(spearman(inc)).toBe(1);
+    expect(spearman(dec)).toBe(-1);
+  });
+
+  it("refuses tiny samples and degenerate (all-tied) axes", () => {
+    expect(spearman([{ x: 1, y: 2 }, { x: 2, y: 1 }])).toBeNull();
+    expect(spearman([1, 2, 3, 4, 5].map((x) => ({ x, y: 7 })))).toBeNull();
+  });
+
+  it("handles ties with average ranks", () => {
+    // x ties in the middle; relation still broadly increasing.
+    const r = spearman([
+      { x: 1, y: 1 },
+      { x: 2, y: 3 },
+      { x: 2, y: 2 },
+      { x: 3, y: 4 },
+      { x: 4, y: 5 },
+    ]);
+    expect(r).not.toBeNull();
+    expect(r!).toBeGreaterThan(0.8);
   });
 });

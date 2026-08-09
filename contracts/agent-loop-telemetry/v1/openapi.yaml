@@ -1,0 +1,205 @@
+openapi: 3.1.0
+info:
+  title: Blackbox Agent Loop Telemetry API
+  version: "1.0"
+  description: >-
+    Independently deployable ingestion and routing-evidence API for Agent Loop
+    Telemetry Contract v1. Unknown additive observation fields are retained.
+servers:
+  - url: http://localhost:4002
+security:
+  - bearerAuth: []
+paths:
+  /api/v1/observations/batch:
+    post:
+      operationId: ingestAgentLoopObservations
+      summary: Idempotently append an observation batch
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ObservationBatch"
+      responses:
+        "202":
+          description: Valid envelope accepted; individual observations may be rejected.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchResult"
+        "400":
+          description: Malformed JSON or batch envelope.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchResult"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "422":
+          description: Unsupported schema major.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchResult"
+  /api/v1/observations/schema:
+    get:
+      operationId: discoverAgentLoopObservationSchema
+      summary: Discover the active contract metadata and JSON Schema
+      responses:
+        "200":
+          description: Contract metadata and embedded JSON Schema.
+          headers:
+            ETag:
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [schema_version, contract, batch_max_items, event_names, schema]
+                properties:
+                  schema_version: { const: "1.0" }
+                  contract: { const: agent-loop-telemetry }
+                  batch_max_items: { const: 500 }
+                  event_names:
+                    type: array
+                    items: { type: string }
+                  schema: { type: object }
+        "304":
+          description: Schema has not changed.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/v1/evidence/arms:
+    get:
+      operationId: getAgentLoopArmEvidence
+      summary: Get cost-controlled model-routing evidence by initial arm
+      description: >-
+        Attributes the terminal outcome and every retry/escalation resource in
+        an episode to its initial route decision. Actual execution arms remain
+        available in each arm's execution_arms drill-down.
+      parameters:
+        - $ref: "#/components/parameters/Window"
+        - { name: repo, in: query, schema: { type: string } }
+        - { name: task_type, in: query, schema: { type: string } }
+        - { name: loop, in: query, schema: { type: string } }
+        - { name: stage, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: Rebuildable evidence snapshot.
+          headers:
+            ETag:
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EvidenceSnapshot"
+        "304":
+          description: Snapshot has not changed for these filters.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "422":
+          description: Invalid evidence filter.
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  parameters:
+    Window:
+      name: window
+      in: query
+      description: Admission-time window in days, or all.
+      schema:
+        oneOf:
+          - type: integer
+            minimum: 1
+            default: 30
+          - const: all
+  responses:
+    Unauthorized:
+      description: Missing or invalid Bearer token outside an allowed loopback request.
+  schemas:
+    Observation:
+      $ref: "./schema.json"
+    ObservationBatch:
+      type: object
+      required: [schema_version, observations]
+      properties:
+        schema_version: { const: "1.0" }
+        observations:
+          type: array
+          minItems: 1
+          maxItems: 500
+          items:
+            $ref: "#/components/schemas/Observation"
+      additionalProperties: true
+    RejectedObservation:
+      type: object
+      required: [event_id, code, message]
+      properties:
+        event_id: { type: [string, "null"] }
+        code: { type: string }
+        message: { type: string }
+    BatchResult:
+      type: object
+      required: [schema_version, accepted, duplicates, rejected, rejected_count]
+      properties:
+        schema_version: { const: "1.0" }
+        accepted: { type: integer, minimum: 0 }
+        duplicates: { type: integer, minimum: 0 }
+        rejected:
+          type: array
+          items:
+            $ref: "#/components/schemas/RejectedObservation"
+        rejected_count: { type: integer, minimum: 0 }
+        results:
+          type: array
+          items: { type: object, additionalProperties: true }
+        projections:
+          type: [object, "null"]
+          additionalProperties: true
+    EvidenceSnapshot:
+      type: object
+      required:
+        - schema_version
+        - generated_at
+        - filters
+        - attribution
+        - coverage
+        - frontiers
+        - arms
+      properties:
+        schema_version: { const: "1.0" }
+        generated_at: { type: string, format: date-time }
+        filters: { type: object, additionalProperties: true }
+        attribution: { type: object, additionalProperties: true }
+        minimum_reliable_outcomes: { type: integer, minimum: 1 }
+        coverage: { type: object, additionalProperties: true }
+        frontiers: { type: object, additionalProperties: true }
+        arms:
+          type: array
+          items:
+            type: object
+            required:
+              - arm_id
+              - model
+              - evidence_basis
+              - episodes
+              - success_rate
+              - costs
+              - execution_arms
+              - reliable
+              - frontier
+            properties:
+              arm_id: { type: string }
+              model: { type: string }
+              evidence_basis: { enum: [routed, observational] }
+              episodes: { type: integer, minimum: 0 }
+              success_rate: { type: [number, "null"], minimum: 0, maximum: 1 }
+              costs: { type: object, additionalProperties: true }
+              execution_arms:
+                type: array
+                items: { type: object, additionalProperties: true }
+              reliable: { type: boolean }
+              frontier: { type: object, additionalProperties: true }
+            additionalProperties: true
+      additionalProperties: true
