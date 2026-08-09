@@ -208,9 +208,16 @@ construction: one second of timeout, everything in a try/except, always exit
 `state` is the derived phase (`thinking`, `planning`, `researching`, `coding`,
 `running`, `waiting`, `success`, `failure`, `idle`, `end`); `activity` is the
 finer class (`edit`, `read`, `test`, `build`, `commit`, `install`,
-`permission`, `subagent`…). The raw `event` and `tool` are stored alongside,
-so analysis that disagrees with the classification can re-derive from ground
-truth without re-collecting.
+`permission`, `subagent`…) and is carried on BOTH the announcement
+(`PreToolUse`) and the completion (`PostToolUse` / `PostToolUseFailure`), so
+"did that commit fail?" is answerable. The raw `event` and `tool` are stored
+alongside, so analysis that disagrees with the classification can re-derive
+from ground truth without re-collecting.
+
+Failures arrive under their own event name: Claude Code fires
+`PostToolUseFailure` INSTEAD OF `PostToolUse`, so anything scoring runs must
+count both — `RUN_COMPLETION_EVENTS` in `src/lib/agent-activity.ts` is the one
+place that list lives.
 
 Outcomes are read from whatever the harness actually reports. Claude Code
 reports no exit code at all: measured across 3,768 successful and 346 failed

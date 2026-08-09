@@ -244,10 +244,14 @@ def map_hook(payload: dict[str, Any], provider: str, now_ms: int | None = None) 
         # The model resumes reasoning once a tool returns, and that reasoning
         # emits no hook of its own — without this transition the preceding
         # tool state would appear to run until the next tool call.
-        state, activity = "thinking", "post_tool"
+        #
+        # The activity keeps the tool's real class rather than collapsing to
+        # a generic "completed something": the event name already says this
+        # is a completion, and throwing the class away here would make "did
+        # that commit fail?" unanswerable forever after.
+        state, activity = "thinking", tool_activity
         if tool_activity in {"test", "build"} and success is not None:
             state = "success" if success else "failure"
-            activity = tool_activity
     elif event_name == "PostToolUseFailure":
         state = "failure"
         _, activity = classify_tool(tool or "", payload.get("tool_input"), permission_mode)

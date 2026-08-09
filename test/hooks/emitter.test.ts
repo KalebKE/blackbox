@@ -223,6 +223,18 @@ describe("tool results", () => {
     expect(b.activity).toBe("build");
   });
 
+  it("keeps the tool's real class on the completion event", () => {
+    // pixel-office collapsed every completion to a generic "post_tool"
+    // because its renderer only needed the state transition. That throws
+    // away which KIND of work just finished — "did this commit fail?" is
+    // unanswerable — and unlike a rendering choice, discarded telemetry
+    // cannot be recovered later. The event name already distinguishes an
+    // announcement from a completion, so the class is free to stay.
+    expect(post("Bash", null, { command: "git commit -m x" }).activity).toBe("commit");
+    expect(post("Edit", null).activity).toBe("edit");
+    expect(post("Read", null).activity).toBe("read");
+  });
+
   it("returns to thinking after an ordinary tool completes", () => {
     // Without this the last tool state would look like it ran until the next
     // hook fired — the model's own reasoning emits no hook of its own.
