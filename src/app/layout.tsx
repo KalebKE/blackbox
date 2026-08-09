@@ -3,6 +3,7 @@ import { JetBrains_Mono } from "next/font/google";
 import "./globals.css";
 import { LedgerIcon, type Burn } from "@/components/ledger-icon";
 import { outputBurnState } from "@/lib/completion";
+import { NavTabs } from "@/components/nav-tabs";
 
 const jetbrains = JetBrains_Mono({
   subsets: ["latin"],
@@ -44,9 +45,7 @@ export default function RootLayout({
             <span className="brand-name">blackbox</span>
             <span className="brand-sub">flight recorder</span>
           </div>
-          <div className="tabs">
-            <span className="tab tab-active">Efficiency</span>
-          </div>
+          <NavTabs />
         </nav>
         {children}
       </body>

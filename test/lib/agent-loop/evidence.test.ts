@@ -2,6 +2,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { tmpDir } from "../../helpers/tmp";
 import { agentLoopEvidenceSnapshot } from "@/lib/agent-loop/evidence";
+import { agentLoopDashboardData } from "@/lib/agent-loop/dashboard";
 import { ingestAgentLoopBatch } from "@/lib/agent-loop/ingest";
 
 let tmp: { dir: string; cleanup: () => void };
@@ -68,7 +69,16 @@ function routedEpisode(index: number) {
       task,
       episode,
       1,
-      { selected: armA, selection_probability: 0.5 },
+      {
+        selected: armA,
+        candidates: [
+          { ...armA, eligible: true, selection_probability: 0.5 },
+          { ...armB, eligible: true, selection_probability: 0.5 },
+        ],
+        selection_probability: 0.5,
+        policy: { name: "pareto-explore", version: "1" },
+        budgets: { cost_usd: 3.5, total_tokens: 100 },
+      },
       { stage: "implementing" },
     ),
     observation(
@@ -212,6 +222,33 @@ describe("agent loop routing evidence", () => {
     );
     expect(snapshot.arms.some((row) => row.arm_id === "arm-b")).toBe(false);
     expect(snapshot.frontiers.charged).toContain("arm-a");
+
+    const dashboard = agentLoopDashboardData({ window: "all" }, dbPath);
+    expect(dashboard.health).toMatchObject({
+      observations: 40,
+      incomplete_episodes: 0,
+      missing_route_episodes: 0,
+      capped_failures: 1,
+      expensive_failures: 1,
+    });
+    expect(dashboard.expensive_failures[0]).toMatchObject({
+      task_id: "task-5",
+      initial_arm_id: "arm-a",
+      final_arm_id: "arm-b",
+      cap_usd: 3.5,
+      consumed_usd: 3,
+      comparison_basis: "api_equivalent_usd",
+      runs: 2,
+      tokens: 45,
+    });
+    expect(dashboard.expensive_failures[0].cap_ratio).toBeCloseTo(3 / 3.5);
+    expect(dashboard.recent_decisions).toHaveLength(5);
+    expect(dashboard.recent_decisions[0]).toMatchObject({
+      initial: true,
+      policy: { name: "pareto-explore", version: "1" },
+      selection_probability: 0.5,
+    });
+    expect(dashboard.recent_decisions[0].candidates).toHaveLength(2);
   });
 
   it("marks earliest-run fallback as observational rather than routed", () => {

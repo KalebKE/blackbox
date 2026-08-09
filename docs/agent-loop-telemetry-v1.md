@@ -59,6 +59,12 @@ JSON Schema. `GET /api/v1/evidence/arms` returns the versioned routing-evidence
 snapshot and supports `window`, `repo`, `task_type`, `loop`, and `stage`
 filters. Evidence and schema reads support `ETag`/`If-None-Match`.
 
+The generic `/agent-loops` dashboard reads the same projections directly. It
+shows data health, policy-attributed arm economics and frontiers, execution
+ownership, route-decision audits, and failed episodes that consumed at least
+80% of an emitted cost cap. It has no producer-specific naming or database
+dependency.
+
 Set `BLACKBOX_AGENT_LOOP_TOKEN`, or `agent_loop.bearer_token` in
 `~/.blackbox/config.yaml`, for Bearer authentication. Authentication is
 required by default, including on loopback. A localhost-bound development

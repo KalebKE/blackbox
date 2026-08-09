@@ -690,7 +690,15 @@ function build(db: Database.Database, input: EvidenceFilters) {
   };
 }
 
+/** Build against an existing read transaction for composite dashboard reads. */
+export function buildAgentLoopEvidenceSnapshot(
+  db: Database.Database,
+  filters: EvidenceFilters = {},
+) {
+  return build(db, filters);
+}
+
 /** A read-only, versioned model-routing evidence snapshot over v1 projections. */
 export function agentLoopEvidenceSnapshot(filters: EvidenceFilters = {}, dbPath?: string) {
-  return withStore((db) => build(db, filters), dbPath);
+  return withStore((db) => buildAgentLoopEvidenceSnapshot(db, filters), dbPath);
 }
