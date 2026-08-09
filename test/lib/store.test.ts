@@ -7,6 +7,7 @@ import {
   countUsageEvents,
   getOffset,
   getSessionTags,
+  insertAgentEvents,
   insertRepoEvent,
   insertUsageEvents,
   repoEvents,
@@ -702,6 +703,72 @@ describe("v6 migration (repo_events)", () => {
       expect(schemaVersion(db)).toBe(SCHEMA_VERSION);
       insertRepoEvent(db, { repo: "r", kind: "rules-promoted", ref: "r@1", at: "2026-07-01T00:00:00Z" });
       expect(repoEvents(db)).toHaveLength(1);
+    }, dbPath);
+    t.cleanup();
+  });
+});
+
+describe("v12 migration (agent_events)", () => {
+  const row = (over: Partial<Parameters<typeof insertAgentEvents>[1][number]> = {}) => ({
+    ts: "2026-08-08T10:00:00Z",
+    ms: 1786000000000,
+    provider: "claude",
+    session_id: "s1",
+    event: "PostToolUse",
+    dedup_key: "agent-events:aaa",
+    ...over,
+  });
+
+  it("stores raw and derived columns, defaulting agent_id to main", () => {
+    const t = tmpDir("v12-fresh");
+    const dbPath = path.join(t.dir, "store.db");
+    withStore((db) => {
+      insertAgentEvents(db, [
+        row({ tool: "Bash", state: "success", activity: "test", success: true, cwd: "/p" }),
+      ]);
+      const got = db.prepare("SELECT * FROM agent_events").get() as Record<string, unknown>;
+      expect(got.agent_id).toBe("main");
+      expect(got.tool).toBe("Bash");
+      expect(got.activity).toBe("test");
+      expect(got.success).toBe(1); // stored as INTEGER, not a JS boolean
+    }, dbPath);
+    t.cleanup();
+  });
+
+  it("keeps an unknown outcome NULL rather than calling it a failure", () => {
+    const t = tmpDir("v12-null");
+    const dbPath = path.join(t.dir, "store.db");
+    withStore((db) => {
+      insertAgentEvents(db, [row({ success: null }), row({ dedup_key: "b", success: false })]);
+      const rows = db
+        .prepare("SELECT success FROM agent_events ORDER BY id")
+        .all() as { success: number | null }[];
+      expect(rows[0].success).toBeNull();
+      expect(rows[1].success).toBe(0);
+    }, dbPath);
+    t.cleanup();
+  });
+
+  it("dedups on dedup_key so a --full rescan replays harmlessly", () => {
+    const t = tmpDir("v12-dedup");
+    const dbPath = path.join(t.dir, "store.db");
+    withStore((db) => {
+      expect(insertAgentEvents(db, [row(), row()])).toBe(1);
+      expect(insertAgentEvents(db, [row()])).toBe(0);
+      expect(insertAgentEvents(db, [row({ dedup_key: "agent-events:bbb" })])).toBe(1);
+    }, dbPath);
+    t.cleanup();
+  });
+
+  it("a v11-stamped db without the table self-heals on open", () => {
+    const t = tmpDir("v12-heal");
+    const dbPath = path.join(t.dir, "store.db");
+    const raw = new Database(dbPath);
+    raw.pragma("user_version = 11");
+    raw.close();
+    withStore((db) => {
+      expect(schemaVersion(db)).toBe(SCHEMA_VERSION);
+      expect(insertAgentEvents(db, [row()])).toBe(1);
     }, dbPath);
     t.cleanup();
   });

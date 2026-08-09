@@ -104,6 +104,7 @@ blackbox config [--json] | config migrate           settings + provenance | cons
 blackbox scan [--full] [--fetch]                    run every ingest adapter once
 blackbox retag                                      re-derive all tags from stored facts
 blackbox tag --source S --session ID tag1…          register session tags
+blackbox hooks status|print|install|uninstall        agent lifecycle hooks (Claude Code + Codex)
 blackbox tune [--write]                             fit pointing buckets to labeled units
 blackbox judge [--window N|all] [--model M]         optional LLM-as-judge (calibration-gated)
 blackbox rates                                      audit local shadow rates vs LiteLLM's DB
@@ -129,6 +130,7 @@ style names remain as aliases.
 | `git` | your repo estate (cwd auto-discovery + `repos.include`) | **the sole delivery record**: first-parent commits on the default branch → pointed work units (`**N SP**` marker → diff-size heuristic), plus rules-promoted repo events for commits touching `docs/agent-rules.md`. `--fetch` backfills scan local AND origin refs, SHA-deduped |
 | `litellm` | `~/.omega/blackbox-usage.jsonl` | proxy-side spend log (any model routed through the proxy); litellm's cost wins over rate tables |
 | `lmstudio` | `~/.lmstudio/server-logs/**/*.log` | LM Studio's own per-completion records (id, model, usage incl. **reasoning tokens**) — zero client changes. Local usage is SHADOW-priced at market rates (pricing.yaml local section): shown per row and as the "Local Would-Cost" KPI, always excluded from real spend |
+| `agent-events` | `~/.blackbox/agent-events.jsonl` (harness hooks) | **agent lifecycle**: what the agent was DOING — thinking, coding, reading, running a test/build/commit, waiting on permission — plus whether each tool call succeeded. Opt in with `blackbox hooks install` |
 | push API | `POST /api/v1/{usage,work,tags}` | anything else — lmstudio, gastown, future pipelines |
 
 Pipeline usage (skeleton-crew integration) still flows in via
@@ -150,8 +152,8 @@ immutable, so tags are always re-derivable (`npm run retag`). Precedence:
 1. **Session tags** — `blackbox tag --source claude --session $ID tag1 tag2`
    (pure file drop to `~/.blackbox/session-tags.jsonl`; `scripts/blackbox-tag`
    is the zero-dependency POSIX twin for hooks; also `POST /api/v1/tags`).
-   Ship-only: blackbox never touches other tools' configs — wire it into your
-   own SessionStart hook.
+   Wire it into your own SessionStart hook; blackbox only edits another
+   tool's config when you explicitly run `blackbox hooks install` (below).
 2. **Rules** — config.yaml `tags.rules` (legacy `~/.blackbox/rules.yaml`),
    ordered first-match-wins:
    ```yaml
@@ -166,6 +168,61 @@ immutable, so tags are always re-derivable (`npm run retag`). Precedence:
    oversight dirs → `[oversight]`, no-cwd sources → source name. Git work
    units carry `[<repo>, interactive|skeleton-crew]` (mode via crew-merge
    proximity), so per-tag tokens/SP and $/SP are meaningful.
+
+## Agent lifecycle events (hooks)
+
+Everything else in blackbox is reconstructed after the fact. Hooks record what
+an agent was doing **while it was doing it**, so later analysis can ask what a
+dollar or a delivery was actually spent on.
+
+```
+blackbox hooks status      # what is wired up right now
+blackbox hooks print       # the JSON, to paste into your own config
+blackbox hooks install     # merge it into Claude Code + Codex for you
+blackbox hooks uninstall   # take only blackbox's entries back out
+```
+
+`install` is the one place blackbox writes to another tool's config
+(`~/.claude/settings.json`, `~/.codex/hooks.json`), so it behaves like a
+guest: it appends a group alongside whatever hooks you already run, identifies
+its own entries by marker rather than by position, backs the file up first,
+refuses to rewrite a config it cannot parse, and copies the emitter to
+`~/.local/share/blackbox/` so moving this repo cannot break your harness.
+`--dry-run` shows the diff without writing. Running sessions start emitting on
+their next tool call.
+
+Each hook appends one line (`BLACKBOX_AGENT_EVENTS` to relocate):
+
+```json
+{"v":1,"id":"9b49…","provider":"claude","session_id":"…","agent_id":"main",
+ "event":"PostToolUse","tool":"Bash","state":"success","activity":"test",
+ "success":true,"ms":1786251101761,"ts":"2026-08-09T04:51:41Z","cwd":"/repo"}
+```
+
+**Classes, never content.** Prompts, command strings, tool arguments and tool
+output never leave the hook process — it classifies in memory and writes only
+the class (`test`, `commit`, `edit`). The emitter is fail-open by
+construction: one second of timeout, everything in a try/except, always exit
+0, no stderr. Missing telemetry is always preferable to a stalled agent.
+
+`state` is the derived phase (`thinking`, `planning`, `researching`, `coding`,
+`running`, `waiting`, `success`, `failure`, `idle`, `end`); `activity` is the
+finer class (`edit`, `read`, `test`, `build`, `commit`, `install`,
+`permission`, `subagent`…). The raw `event` and `tool` are stored alongside,
+so analysis that disagrees with the classification can re-derive from ground
+truth without re-collecting.
+
+Outcomes are read from whatever the harness actually reports. Claude Code
+reports no exit code at all: measured across 3,768 successful and 346 failed
+tool results, it returns a `{stdout, stderr, …}` object on success and an
+`"Error: Exit code N"` string on failure. A rejected permission prompt, an
+interrupted command, or another tool's hook erroring out yield **no verdict**
+rather than a failure — none of them is the agent's test failing.
+
+Nothing renders on the dashboard yet, by design: a process signal earns a
+panel here only once it correlates with an outcome (see Model Health Signals).
+The first candidate is local test/build first-pass rate per model — an
+outcome, not a proxy, and independent of both git and the pipeline's CI.
 
 ## Push API (localhost)
 

@@ -30,6 +30,10 @@ const COMMANDS: Record<string, { load: () => Promise<{ run: (argv: string[]) => 
     load: () => import("./commands/retag"),
     help: "re-derive all tags from stored facts + current rules",
   },
+  hooks: {
+    load: () => import("./commands/hooks"),
+    help: "agent lifecycle hooks: status | print | install | uninstall  [--provider p] [--dry-run] [--json]",
+  },
   tag: {
     load: () => import("./commands/tag"),
     help: "register session tags  --source S --session ID tag1 [tag2…]",

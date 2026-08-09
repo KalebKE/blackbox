@@ -951,6 +951,7 @@ export function coverage(dbPath?: string): CoverageRow[] {
       ["litellm", "cursors"],
       ["lmstudio", "cursors"],
       ["git", "cursors"],
+      ["agent-events", "cursors"],
     ];
     return sources.map(([source, kind]) => {
       const offsets = offsetsFor(db, source);

@@ -92,7 +92,7 @@ export function buildReport(): DoctorReport {
         .all() as { source: string; c: number }[]) {
         eventsBySource[row.source] = row.c;
       }
-      const stamps = [...SOURCES, "git", "session-tags"]
+      const stamps = [...SOURCES, "git", "session-tags", "agent-events"]
         .map((s) => getOffset(db, s, "last_scan_at"))
         .filter((v): v is string => typeof v === "string")
         .sort();

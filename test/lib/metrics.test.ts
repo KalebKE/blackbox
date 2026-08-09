@@ -660,7 +660,14 @@ describe("dated rates", () => {
 describe("coverage", () => {
   it("reports the live adapters (crew scanner retired — git-only deliveries)", () => {
     const cov = new Map(coverage(dbPath).map((r) => [r.source, r]));
-    expect([...cov.keys()].sort()).toEqual(["claude", "codex", "git", "litellm", "lmstudio"]);
+    expect([...cov.keys()].sort()).toEqual([
+      "agent-events",
+      "claude",
+      "codex",
+      "git",
+      "litellm",
+      "lmstudio",
+    ]);
   });
 });
 

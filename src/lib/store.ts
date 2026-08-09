@@ -11,11 +11,11 @@ import { config, openWritable } from "./db";
  *
  * Tables: usage_events, work_units, model_rates, ingest_offsets,
  * usage_event_tags / session_tags / work_unit_tags (v2), session_behavior
- * (v3), repo_events (v6), and the agent-loop observation ledger/read models
- * (v11).
+ * (v3), repo_events (v6), the agent-loop observation ledger/read models
+ * (v11), and agent_events (v12).
  */
 
-export const SCHEMA_VERSION = 11;
+export const SCHEMA_VERSION = 12;
 
 const DDL = [
   `CREATE TABLE IF NOT EXISTS usage_events (
@@ -225,6 +225,7 @@ export function ensureSchema(db: Database.Database): void {
     !triggerExists(db, "agent_loop_observations_no_update")
   )
     migrateV11(db);
+  if (v < 12 || !tableExists(db, "agent_events")) migrateV12(db);
   if (v < SCHEMA_VERSION) db.pragma(`user_version = ${SCHEMA_VERSION}`);
 }
 
@@ -258,6 +259,42 @@ const V6_DDL = [
 
 function migrateV6(db: Database.Database): void {
   for (const stmt of V6_DDL) db.exec(stmt);
+}
+
+// v12: agent LIFECYCLE events pushed by harness hooks (hooks/blackbox_hook.py).
+//
+// Everything else in this store is reconstructed after the fact — transcripts
+// replayed, git history walked, pipeline gates read. This table is the only
+// one written from ground truth AS IT HAPPENS: what the agent was doing, when,
+// and whether the tool it ran succeeded.
+//
+// Deliberately raw and derived side by side. `event` and `tool` are exactly
+// what the harness reported; `state` and `activity` are the emitter's
+// classification. Analysis that disagrees with the classification can always
+// re-derive from the raw columns without re-collecting.
+const V12_DDL = [
+  `CREATE TABLE IF NOT EXISTS agent_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,
+    ms INTEGER,
+    provider TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL DEFAULT 'main',
+    event TEXT NOT NULL,
+    tool TEXT,
+    state TEXT,
+    activity TEXT,
+    success INTEGER,
+    cwd TEXT,
+    dedup_key TEXT UNIQUE
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_agent_events_ts ON agent_events(ts)`,
+  `CREATE INDEX IF NOT EXISTS idx_agent_events_session
+     ON agent_events(provider, session_id, ms)`,
+];
+
+function migrateV12(db: Database.Database): void {
+  for (const stmt of V12_DDL) db.exec(stmt);
 }
 
 // v7: pricing becomes DATED and cache writes gain a TTL dimension.
@@ -930,6 +967,62 @@ export function repoEvents(
   return db
     .prepare("SELECT repo, kind, ref, at FROM repo_events ORDER BY at")
     .all() as RepoEventRow[];
+}
+
+export interface AgentEventRow {
+  ts: string;
+  ms?: number | null;
+  provider: string;
+  session_id: string;
+  agent_id?: string | null;
+  event: string;
+  tool?: string | null;
+  state?: string | null;
+  activity?: string | null;
+  success?: boolean | null;
+  cwd?: string | null;
+  dedup_key: string;
+}
+
+/**
+ * Append hook events. INSERT OR IGNORE on dedup_key: the emitter stamps a
+ * uuid per event, so a --full rescan replays the same file harmlessly while
+ * two distinct events in the same millisecond both survive.
+ */
+export function insertAgentEvents(
+  db: Database.Database,
+  rows: AgentEventRow[],
+): number {
+  if (rows.length === 0) return 0;
+  const insert = db.prepare(`
+    INSERT OR IGNORE INTO agent_events
+      (ts, ms, provider, session_id, agent_id, event, tool, state, activity,
+       success, cwd, dedup_key)
+    VALUES (@ts, @ms, @provider, @session_id, @agent_id, @event, @tool, @state,
+       @activity, @success, @cwd, @dedup_key)
+  `);
+  let inserted = 0;
+  const run = db.transaction((batch: AgentEventRow[]) => {
+    for (const r of batch) {
+      const res = insert.run({
+        ts: r.ts,
+        ms: r.ms ?? null,
+        provider: r.provider,
+        session_id: r.session_id,
+        agent_id: r.agent_id ?? "main",
+        event: r.event,
+        tool: r.tool ?? null,
+        state: r.state ?? null,
+        activity: r.activity ?? null,
+        success: r.success === null || r.success === undefined ? null : r.success ? 1 : 0,
+        cwd: r.cwd ?? null,
+        dedup_key: r.dedup_key,
+      });
+      inserted += res.changes;
+    }
+  });
+  run(rows);
+  return inserted;
 }
 
 export function upsertSessionBehavior(

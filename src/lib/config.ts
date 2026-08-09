@@ -35,7 +35,11 @@ const sourceSchema = z
 const configSchema = z
   .object({
     store: z
-      .object({ db: z.string().optional(), session_tags: z.string().optional() })
+      .object({
+        db: z.string().optional(),
+        session_tags: z.string().optional(),
+        agent_events: z.string().optional(),
+      })
       .passthrough()
       .optional(),
     sources: z
@@ -226,6 +230,13 @@ export const paths = {
       process.env.BLACKBOX_SESSION_TAGS,
       loadConfig().store?.session_tags,
       path.join(home, ".blackbox", "session-tags.jsonl"),
+    ),
+  /** Hook-dropped agent lifecycle events (hooks/blackbox_hook.py). */
+  agentEvents: (): string =>
+    resolvePath(
+      process.env.BLACKBOX_AGENT_EVENTS,
+      loadConfig().store?.agent_events,
+      path.join(home, ".blackbox", "agent-events.jsonl"),
     ),
   eventsDb: (): string =>
     resolvePath(
@@ -526,6 +537,12 @@ export function resolvedConfig(): ResolvedKey[] {
   const out: ResolvedKey[] = [
     pathKey("store.db", "BLACKBOX_STORE_DB", cfg.store?.db, paths.storeDb()),
     pathKey("store.session_tags", "BLACKBOX_SESSION_TAGS", cfg.store?.session_tags, paths.sessionTags()),
+    pathKey(
+      "store.agent_events",
+      "BLACKBOX_AGENT_EVENTS",
+      cfg.store?.agent_events,
+      paths.agentEvents(),
+    ),
     pathKey("sources.claude.root", "BLACKBOX_CLAUDE_ROOT", cfg.sources?.claude?.root, paths.claudeRoot()),
     pathKey("sources.codex.root", "BLACKBOX_CODEX_ROOT", cfg.sources?.codex?.root, paths.codexRoot()),
     pathKey("sources.litellm.log", "BLACKBOX_LITELLM_LOG", cfg.sources?.litellm?.log, paths.litellmLog()),

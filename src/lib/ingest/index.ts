@@ -3,6 +3,7 @@ import path from "node:path";
 import { getOffset, withStore } from "../store";
 import { sourceEnabled } from "../config";
 import { seedModelRates } from "../rates";
+import * as agentEvents from "./agent-events";
 import * as sessionTags from "./session-tags";
 import * as claude from "./claude";
 import * as codex from "./codex";
@@ -29,6 +30,7 @@ export function runAll(
 ): ScanSummary[] {
   const scanners = [
     () => sessionTags.scan({ full: opts.full, storePath: opts.storePath }),
+    () => agentEvents.scan({ full: opts.full, storePath: opts.storePath }),
     ...(sourceEnabled("claude")
       ? [() => claude.scan({ full: opts.full, storePath: opts.storePath })]
       : []),
@@ -135,7 +137,15 @@ export function startBackgroundScan(
 function lastScanAt(storePath?: string): number | null {
   try {
     return withStore((db) => {
-      const stamps = ["session-tags", "claude", "codex", "litellm", "lmstudio", "git"]
+      const stamps = [
+        "session-tags",
+        "agent-events",
+        "claude",
+        "codex",
+        "litellm",
+        "lmstudio",
+        "git",
+      ]
         .map((s) => getOffset(db, s, "last_scan_at"))
         .filter((v): v is string => typeof v === "string")
         .map((v) => Date.parse(v))

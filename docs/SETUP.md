@@ -42,10 +42,18 @@ commented `~/.blackbox/config.yaml`:
 | lmstudio | `~/.lmstudio/server-logs/**/*.log` | per-completion usage incl. reasoning (shadow-priced) |
 | litellm | `~/.omega/blackbox-usage.jsonl` | proxy spend log (needs a litellm CustomLogger writing it) |
 | git | auto-discovered from usage cwds + `repos.include` | deliveries: first-parent commits → pointed work units |
+| agent-events | `~/.blackbox/agent-events.jsonl` | agent lifecycle states + tool outcomes; opt in with `blackbox hooks install` |
 
 Sources that aren't found are written with `enabled: false` — flip them on
 later if you install the tool. Anything else can push over the localhost API
 (`POST /api/v1/usage|work|tags`).
+
+Agent-events is the one source that must be switched on deliberately, because
+it is the only one that writes to another tool's configuration:
+`blackbox hooks install` merges a hook group into `~/.claude/settings.json`
+and `~/.codex/hooks.json` (backing them up, preserving any hooks you already
+run, and removing only its own entries on `uninstall`). See the README section
+for the event shape and the privacy boundary.
 
 ## The config file
 
@@ -74,6 +82,7 @@ The full commented reference is [`data/config.example.yaml`](../data/config.exam
 | `points.mode` | — | `estimate` | pointing policy: `estimate` (diff heuristic) / `constant` (1/delivery) / `strict` (explicit only, else 0 SP) |
 | `points` (ladder keys) | `BLACKBOX_POINTS` (file) | shipped ladder | normally lives in points.yaml via `blackbox tune --write`; inline ladder keys SHADOW it (`mode` alone doesn't) |
 | `pricing.path` | `BLACKBOX_PRICING` | `data/pricing.yaml` | per-model $/M rates + local shadow rates |
+| `store.agent_events` | `BLACKBOX_AGENT_EVENTS` | `~/.blackbox/agent-events.jsonl` | hook-dropped agent lifecycle events (`blackbox hooks install`) |
 | `subscriptions` | — | `{}` | agent → plan id (e.g. `claude-code: claude-max-20x`); turns list-$ into effective-$ on the dashboard. Catalog cached at `~/.blackbox/subscription-plans.json` (`BLACKBOX_SUBS_CACHE`), refreshed by `blackbox rates --check` |
 | `judge.url / model` | `BLACKBOX_JUDGE_URL/KEY` | localhost:4000, `gemini-flash` | optional LLM-as-judge |
 | `integrations.skeleton_crew.root` | `BLACKBOX_EVENTS_DB` (db path) | `~/.skeleton-crew` | optional pipeline integration; absent = everything interactive |
@@ -96,6 +105,7 @@ blackbox config migrate [--dry-run] [--force]       consolidate legacy split fil
 blackbox scan [--full] [--fetch]                    run every ingest adapter once
 blackbox retag                                      re-derive tags from stored facts
 blackbox tag --source S --session ID tag1 [tag2…]   register session tags (also: scripts/blackbox-tag)
+blackbox hooks status|print|install|uninstall [--provider p] [--dry-run]   agent lifecycle hooks
 blackbox tune [--write]                             fit pointing buckets to labeled units
 blackbox judge [--window N|all] [--limit N] [--model M] [--force]   optional LLM-as-judge
 blackbox rates                                      audit local shadow rates vs LiteLLM's DB
