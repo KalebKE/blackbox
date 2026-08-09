@@ -1434,6 +1434,81 @@ export function PriceFirstPassChart({
   );
 }
 
+/**
+ * Local first-pass rate — the share of the agent's OWN test and build runs
+ * that passed on the first try.
+ *
+ * Deliberately the plainest chart on the page: model name, one bar, the
+ * count behind it. Right is better, and the sample size sits next to every
+ * bar because a flawless 23-run score and a 97% over 371 are not the same
+ * claim.
+ */
+export function LocalFirstPassChart({
+  rows,
+}: {
+  rows: { model: string; rate: number; passed: number; attempts: number; sessions: number }[];
+}): JSX.Element {
+  const w = 1240;
+  const labelW = 250;
+  const valW = 210;
+  const padT = 10;
+  const rowH = 44;
+  const x0 = labelW;
+  const x1 = w - valW;
+  const bw = x1 - x0;
+  const h = padT * 2 + Math.max(rows.length, 1) * rowH + 24;
+
+  if (rows.length === 0) {
+    return (
+      <svg viewBox={`0 0 ${w} 60`} style={svgStyle}>
+        <text x={0} y={30} fontSize={13} fill="#5c5c64">
+          no model has run enough local checks yet
+        </text>
+      </svg>
+    );
+  }
+
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} style={svgStyle}>
+      {[0.9, 1].map((g) => (
+        <line
+          key={g}
+          x1={x0 + bw * g}
+          x2={x0 + bw * g}
+          y1={padT}
+          y2={padT + rows.length * rowH}
+          stroke="#2a2a32"
+          strokeDasharray="3 3"
+          strokeWidth={1}
+        />
+      ))}
+      <text x={x0 + bw * 0.9} y={padT + rows.length * rowH + 16} textAnchor="middle" fontSize={12} fill="#5c5c64">
+        90%
+      </text>
+      {rows.map((r, i) => {
+        const cy = padT + i * rowH + rowH / 2;
+        // Green only once a model is getting it right nine times in ten.
+        const col = r.rate >= 0.95 ? "#34d399" : r.rate >= 0.85 ? "#f59e0b" : "#f87171";
+        return (
+          <g key={r.model}>
+            <text x={0} y={cy + 5} fontSize={15} fill="#c9c9d0">
+              {r.model.replace(/^claude-/, "").replace(/-\d{8}$/, "")}
+            </text>
+            <rect x={x0} y={cy - 10} width={bw} height={20} fill="#131317" />
+            <rect x={x0} y={cy - 10} width={Math.max(bw * r.rate, 2)} height={20} fill={col} fillOpacity={0.85} />
+            <text x={x1 + 12} y={cy + 5} fontSize={15} fill="#ededf0">
+              {Math.round(r.rate * 100)}%
+            </text>
+            <text x={x1 + 66} y={cy + 5} fontSize={13} fill="#6b7280">
+              {r.passed}/{r.attempts} checks · {r.sessions} sess
+            </text>
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
 // -------------------------------------------------------------------
 // Weekly $ per clean delivery — the headline over time
 // -------------------------------------------------------------------

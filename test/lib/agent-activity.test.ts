@@ -4,6 +4,8 @@ import { tmpDir } from "../helpers/tmp";
 import {
   IDLE_CAP_MS,
   activitySummary,
+  localFirstPass,
+  outcomeEraStart,
   runsByModel,
   stateIntervals,
   type ActivityEvent,
@@ -351,5 +353,126 @@ describe("runsByModel", () => {
     const row = runsByModel("all", dbPath).models[0];
     expect(row.attempts).toBe(3);
     expect(row.sessions).toBe(2);
+  });
+});
+
+describe("localFirstPass", () => {
+  /**
+   * The metric only means anything over data collected by an emitter that
+   * actually records failures. Ours did not, for the first sixteen minutes
+   * of its life, and those runs would read as a flawless 100%.
+   */
+  function seedUsage(session: string, ts: string, model: string, i: number): void {
+    withStore((db) => {
+      insertUsageEvents(db, [
+        {
+          ts,
+          source: "claude",
+          lane: null,
+          agent: "claude-code",
+          model,
+          session_id: session,
+          project: null,
+          input_tokens: 10,
+          output_tokens: 10,
+          cache_read_tokens: 0,
+          cache_write_tokens: 0,
+          reasoning_tokens: 0,
+          cost_usd_reported: null,
+          work_ref: null,
+          raw_ref: null,
+          dedup_key: `fp-u-${i}`,
+        },
+      ]);
+    }, dbPath);
+  }
+
+  let n = 0;
+  function run(
+    ts: string,
+    activity: "test" | "build",
+    success: boolean | null,
+    event = "PostToolUse",
+    session = "s1",
+  ): void {
+    n += 1;
+    withStore((db) => {
+      insertAgentEvents(db, [
+        {
+          ts,
+          ms: Date.parse(ts),
+          provider: "claude",
+          session_id: session,
+          agent_id: "main",
+          event,
+          tool: "Bash",
+          state: success ? "success" : "failure",
+          activity,
+          success,
+          cwd: null,
+          dedup_key: `fp-a-${n}`,
+        },
+      ]);
+    }, dbPath);
+  }
+
+  it("derives the era from the first failure that carried an outcome", () => {
+    run("2026-08-09T04:55:00Z", "test", null, "PostToolUseFailure");
+    run("2026-08-09T05:08:14Z", "test", false, "PostToolUseFailure");
+    expect(outcomeEraStart(dbPath)).toBe("2026-08-09T05:08:14Z");
+  });
+
+  it("is null before any failure has ever been recorded with an outcome", () => {
+    run("2026-08-09T04:55:00Z", "test", true);
+    expect(outcomeEraStart(dbPath)).toBeNull();
+  });
+
+  it("excludes runs from before failures were recorded, and says how many", () => {
+    seedUsage("s1", "2026-08-09T04:00:00Z", "claude-opus-5", 1);
+    // Blind era: three passes, and a failure the emitter could not score.
+    run("2026-08-09T04:56:00Z", "test", true);
+    run("2026-08-09T04:57:00Z", "test", true);
+    run("2026-08-09T04:58:00Z", "test", true);
+    run("2026-08-09T04:59:00Z", "test", null, "PostToolUseFailure");
+    // Trustworthy era opens here.
+    run("2026-08-09T05:08:14Z", "test", false, "PostToolUseFailure");
+    for (let i = 0; i < 4; i++) run(`2026-08-09T06:0${i}:00Z`, "test", true);
+
+    const r = localFirstPass("all", dbPath, 5);
+    expect(r.from).toBe("2026-08-09T05:08:14Z");
+    expect(r.excluded).toBe(3); // the blind era's three scored passes
+    const m = r.models.find((x) => x.model === "claude-opus-5")!;
+    expect(m.attempts).toBe(5); // 4 passes + 1 real failure
+    expect(m.passed).toBe(4);
+    expect(m.rate).toBeCloseTo(0.8, 4);
+  });
+
+  it("pools test and build — both answer 'did what it just wrote run'", () => {
+    seedUsage("s1", "2026-08-09T05:00:00Z", "claude-opus-5", 1);
+    run("2026-08-09T05:08:14Z", "test", false, "PostToolUseFailure");
+    run("2026-08-09T06:00:00Z", "test", true);
+    run("2026-08-09T06:01:00Z", "build", true);
+    run("2026-08-09T06:02:00Z", "build", true);
+    run("2026-08-09T06:03:00Z", "build", true);
+    const m = localFirstPass("all", dbPath, 5).models[0];
+    expect(m.attempts).toBe(5);
+    expect(m.rate).toBeCloseTo(0.8, 4);
+  });
+
+  it("hides models with too little evidence to rank", () => {
+    seedUsage("s1", "2026-08-09T05:00:00Z", "claude-opus-5", 1);
+    run("2026-08-09T05:08:14Z", "test", false, "PostToolUseFailure");
+    run("2026-08-09T06:00:00Z", "test", true);
+    const r = localFirstPass("all", dbPath, 5);
+    expect(r.models).toHaveLength(0);
+    expect(r.belowFloor).toBe(1);
+  });
+
+  it("flags that no failure has been seen, so a perfect score is unproven", () => {
+    seedUsage("s1", "2026-08-09T05:00:00Z", "claude-opus-5", 1);
+    for (let i = 0; i < 6; i++) run(`2026-08-09T06:0${i}:00Z`, "test", true);
+    const r = localFirstPass("all", dbPath, 5);
+    expect(r.failuresObserved).toBe(false);
+    expect(r.models[0].rate).toBe(1);
   });
 });

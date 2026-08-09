@@ -13,6 +13,7 @@ import {
   CreationShareChart,
   CostCurveHeatmap,
   CostTrendChart,
+  LocalFirstPassChart,
   PriceFirstPassChart,
 } from "@/components/charts";
 import { startBackgroundScan } from "@/lib/ingest";
@@ -77,6 +78,7 @@ export default async function EfficiencyPage({
     outcomes,
     outcomeCoverage,
     priceFirstPass,
+    localFirstPass,
     creation,
     modeSplit,
     cache,
@@ -281,6 +283,34 @@ export default async function EfficiencyPage({
               ? "Prices are list — you pay subscriptions, so read $ as \u201cat most.\u201d"
               : "Solid dot = what you actually pay (subscription-deflated); faint ring = list price."}
           </div>
+        <div className="chart-card" style={{ marginTop: 14 }}>
+          <div className="chart-label">
+            Passes Its Own Checks First Try
+          </div>
+          <LocalFirstPassChart
+            rows={localFirstPass.models.map((m) => ({
+              model: m.model,
+              rate: m.rate,
+              passed: m.passed,
+              attempts: m.attempts,
+              sessions: m.sessions,
+            }))}
+          />
+          <div className="caption">
+            → higher is better. The agent&apos;s own test and build runs, scored
+            before git or CI ever sees the work — so this axis owes nothing to
+            either.{" "}
+            {localFirstPass.failuresObserved
+              ? `Counted from ${localFirstPass.from?.slice(0, 10)}, when failures began being recorded.`
+              : "No failure has been recorded yet, so a perfect score here is unproven rather than earned."}
+            {localFirstPass.excluded > 0 &&
+              ` ${localFirstPass.excluded} earlier runs excluded — the emitter could not see failures then.`}
+            {localFirstPass.belowFloor > 0 &&
+              ` ${localFirstPass.belowFloor} model(s) hidden below the 5-check floor.`}
+            {localFirstPass.ambiguous > 0 &&
+              ` ${localFirstPass.ambiguous} run(s) had two models active at once — attribution is a guess there.`}
+          </div>
+        </div>
         </div>
       </section>
 
