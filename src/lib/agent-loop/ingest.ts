@@ -116,6 +116,107 @@ function insertObservation(
 }
 
 /**
+ * Ingest independently validated observations on an existing connection.
+ *
+ * Transport adapters use this entry point so OTLP and the JSON batch fallback
+ * share one immutable ledger, collision rule, and projection rebuild. The
+ * public JSON envelope remains capped at 500; an OTLP export may contain more
+ * records and is decoded before it reaches this function.
+ */
+export function ingestAgentLoopObservations(
+  db: Database.Database,
+  observations: unknown[],
+): BatchIngestResult {
+  const checked: CheckedObservation[] = observations.map((raw, index) => {
+    const parsed = observationSchema.safeParse(raw);
+    if (!parsed.success) {
+      const eventId =
+        typeof raw === "object" && raw !== null
+          ? ((raw as Record<string, unknown>).event_id ?? null)
+          : null;
+      return {
+        valid: false,
+        index,
+        event_id: typeof eventId === "string" ? eventId : null,
+        status: "rejected" as const,
+        errors: validationErrors(parsed.error),
+      };
+    }
+    return {
+      valid: true,
+      index,
+      observation: parsed.data,
+      hash: contentHash(parsed.data),
+    };
+  });
+
+  let accepted = 0;
+  let duplicates = 0;
+  const rejected: RejectedObservation[] = [];
+  const results: ObservationIngestResult[] = [];
+
+  for (const item of checked) {
+    if (!item.valid) {
+      rejected.push({
+        event_id: item.event_id,
+        code: "invalid_observation",
+        message: (item.errors ?? [])
+          .map((error) => `${error.path}: ${error.message}`)
+          .join("; "),
+      });
+      results.push(item);
+      continue;
+    }
+    const existing = db
+      .prepare("SELECT content_sha256 AS hash FROM agent_loop_observations WHERE event_id = ?")
+      .get(item.observation.event_id) as { hash: string } | undefined;
+    if (existing?.hash === item.hash) {
+      duplicates += 1;
+      results.push({
+        index: item.index,
+        event_id: item.observation.event_id,
+        status: "duplicate",
+      });
+    } else if (existing) {
+      rejected.push({
+        event_id: item.observation.event_id,
+        code: "event_id_collision",
+        message: "event_id already exists with different immutable content",
+      });
+      results.push({
+        index: item.index,
+        event_id: item.observation.event_id,
+        status: "rejected",
+        errors: [
+          {
+            path: "event_id",
+            message: "event_id already exists with different immutable content",
+          },
+        ],
+      });
+    } else {
+      insertObservation(db, item.observation, item.hash);
+      accepted += 1;
+      results.push({
+        index: item.index,
+        event_id: item.observation.event_id,
+        status: "accepted",
+      });
+    }
+  }
+
+  return {
+    schema_version: AGENT_LOOP_SCHEMA_VERSION,
+    accepted,
+    duplicates,
+    rejected,
+    rejected_count: rejected.length,
+    results,
+    projections: accepted > 0 ? rebuildAgentLoopProjections(db) : null,
+  };
+}
+
+/**
  * Validate and ingest up to 500 independent observations.
  *
  * Valid observations commit together and projections rebuild in the same
@@ -165,98 +266,10 @@ export function ingestAgentLoopBatch(
     };
   }
 
-  const checked: CheckedObservation[] = envelope.data.observations.map((raw, index) => {
-    const parsed = observationSchema.safeParse(raw);
-    if (!parsed.success) {
-      const eventId =
-        typeof raw === "object" && raw !== null
-          ? ((raw as Record<string, unknown>).event_id ?? null)
-          : null;
-      return {
-        valid: false,
-        index,
-        event_id: typeof eventId === "string" ? eventId : null,
-        status: "rejected" as const,
-        errors: validationErrors(parsed.error),
-      };
-    }
-    return {
-      valid: true,
-      index,
-      observation: parsed.data,
-      hash: contentHash(parsed.data),
-    };
-  });
-
   return withStore((db) => {
-    const result = db.transaction((): BatchIngestResult => {
-      let accepted = 0;
-      let duplicates = 0;
-      const rejected: RejectedObservation[] = [];
-      const results: ObservationIngestResult[] = [];
-
-      for (const item of checked) {
-        if (!item.valid) {
-          rejected.push({
-            event_id: item.event_id,
-            code: "invalid_observation",
-            message: (item.errors ?? [])
-              .map((error) => `${error.path}: ${error.message}`)
-              .join("; "),
-          });
-          results.push(item);
-          continue;
-        }
-        const existing = db
-          .prepare(
-            "SELECT content_sha256 AS hash FROM agent_loop_observations WHERE event_id = ?",
-          )
-          .get(item.observation.event_id) as { hash: string } | undefined;
-        if (existing?.hash === item.hash) {
-          duplicates += 1;
-          results.push({
-            index: item.index,
-            event_id: item.observation.event_id,
-            status: "duplicate",
-          });
-        } else if (existing) {
-          rejected.push({
-            event_id: item.observation.event_id,
-            code: "event_id_collision",
-            message: "event_id already exists with different immutable content",
-          });
-          results.push({
-            index: item.index,
-            event_id: item.observation.event_id,
-            status: "rejected",
-            errors: [
-              {
-                path: "event_id",
-                message: "event_id already exists with different immutable content",
-              },
-            ],
-          });
-        } else {
-          insertObservation(db, item.observation, item.hash);
-          accepted += 1;
-          results.push({
-            index: item.index,
-            event_id: item.observation.event_id,
-            status: "accepted",
-          });
-        }
-      }
-
-      return {
-        schema_version: AGENT_LOOP_SCHEMA_VERSION,
-        accepted,
-        duplicates,
-        rejected,
-        rejected_count: rejected.length,
-        results,
-        projections: accepted > 0 ? rebuildAgentLoopProjections(db) : null,
-      };
-    });
+    const result = db.transaction(() =>
+      ingestAgentLoopObservations(db, envelope.data.observations),
+    );
     return result();
   }, dbPath);
 }

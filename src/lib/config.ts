@@ -99,6 +99,7 @@ const configSchema = z
       .object({
         bearer_token: z.string().optional(),
         allow_loopback_unauthenticated: z.boolean().optional(),
+        otlp_max_body_bytes: z.number().int().positive().optional(),
       })
       .passthrough()
       .optional(),
@@ -116,12 +117,14 @@ export type BlackboxConfig = z.infer<typeof configSchema>;
 export interface AgentLoopApiConfig {
   bearerToken: string | null;
   allowLoopbackUnauthenticated: boolean;
+  otlpMaxBodyBytes: number;
 }
 
 /** Authentication boundary for the independently deployable telemetry API. */
 export function agentLoopApiConfig(): AgentLoopApiConfig {
   const cfg = loadConfig().agent_loop;
   const envBypass = process.env.BLACKBOX_AGENT_LOOP_ALLOW_LOOPBACK;
+  const envMaxBody = Number(process.env.BLACKBOX_OTLP_MAX_BODY_BYTES);
   return {
     bearerToken:
       process.env.BLACKBOX_AGENT_LOOP_TOKEN?.trim() || cfg?.bearer_token?.trim() || null,
@@ -129,6 +132,10 @@ export function agentLoopApiConfig(): AgentLoopApiConfig {
       envBypass === undefined
         ? (cfg?.allow_loopback_unauthenticated ?? false)
         : !["0", "false", "no", "off"].includes(envBypass.trim().toLowerCase()),
+    otlpMaxBodyBytes:
+      Number.isSafeInteger(envMaxBody) && envMaxBody > 0
+        ? envMaxBody
+        : (cfg?.otlp_max_body_bytes ?? 64 * 1024 * 1024),
   };
 }
 

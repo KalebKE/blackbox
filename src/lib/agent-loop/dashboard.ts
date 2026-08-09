@@ -1,7 +1,9 @@
 import type Database from "better-sqlite3";
 import { withStore } from "../store";
 import {
+  agentLoopScopedEpisodeKeys,
   buildAgentLoopEvidenceSnapshot,
+  scopedAgentLoopRows,
   type EvidenceFilters,
 } from "./evidence";
 import { AGENT_LOOP_EVENT_NAMES } from "./contract";
@@ -32,6 +34,7 @@ interface DecisionRow {
   task_type: string | null;
   task_occurred_at: string | null;
   loop_name: string | null;
+  initial: number;
 }
 
 interface RunRow {
@@ -56,6 +59,38 @@ interface OutcomeRow {
   status: string | null;
   success: number | null;
   completed_at: string | null;
+}
+
+export interface TransportHealthRow {
+  source_key: string;
+  transport: string;
+  signal: string;
+  service_name: string | null;
+  service_instance_id: string | null;
+  gateway_name: string | null;
+  gateway_version: string | null;
+  gateway_instance: string | null;
+  collector_name: string | null;
+  semconv_version: string | null;
+  provider: string | null;
+  model: string | null;
+  runtime: string | null;
+  arm_id: string | null;
+  effort: string | null;
+  agent: string | null;
+  latest_receipt_at: string;
+  latest_observed_at: string | null;
+  latest_replay_cursor: string | null;
+  replay_lag_events: number | null;
+  outbox_pending: number | null;
+  outbox_oldest_age_ms: number | null;
+  quarantine_pending: number | null;
+  receipts: number;
+  records: number;
+  accepted: number;
+  duplicates: number;
+  opaque: number;
+  quarantined: number;
 }
 
 export interface RouteDecisionAudit {
@@ -135,59 +170,46 @@ function key(taskId: string, episodeId: string): string {
   return `${taskId}\u0000${episodeId}`;
 }
 
-function decisionRows(db: Database.Database): DecisionRow[] {
+function economicsIdentityUsable(armId: string, model: string): boolean {
+  const invalid = new Set(["", "nil", "null", "unknown"]);
+  return !invalid.has(armId.trim().toLowerCase()) && !invalid.has(model.trim().toLowerCase());
+}
+
+function decisionRows(
+  db: Database.Database,
+  keys: Array<{ task_id: string; episode_id: string }>,
+  recentOnly = false,
+): DecisionRow[] {
+  if (keys.length === 0) return [];
   return db
     .prepare(
       `SELECT d.*, t.repo, t.task_type, t.occurred_at AS task_occurred_at,
-              t.loop_name
-       FROM agent_loop_decisions d
+              t.loop_name,
+              CASE WHEN d.event_id = (
+                SELECT first.event_id FROM agent_loop_decisions first
+                WHERE first.task_id = d.task_id AND first.episode_id = d.episode_id
+                ORDER BY first.occurred_at, first.event_id LIMIT 1
+              ) THEN 1 ELSE 0 END AS initial
+       FROM json_each(?) scoped
+       JOIN agent_loop_decisions d
+         ON d.task_id = json_extract(scoped.value, '$.task_id')
+        AND d.episode_id = json_extract(scoped.value, '$.episode_id')
        LEFT JOIN agent_loop_tasks t
          ON t.task_id = d.task_id AND t.episode_id = d.episode_id
-       ORDER BY d.occurred_at, d.event_id`,
+       ORDER BY d.occurred_at ${recentOnly ? "DESC" : "ASC"},
+                d.event_id ${recentOnly ? "DESC" : "ASC"}
+       ${recentOnly ? "LIMIT 25" : ""}`,
     )
-    .all() as DecisionRow[];
-}
-
-function scopedDecisions(rows: DecisionRow[], filters: EvidenceFilters): DecisionRow[] {
-  const firstByEpisode = new Map<string, DecisionRow>();
-  for (const row of rows) {
-    const episode = key(row.task_id, row.episode_id);
-    if (!firstByEpisode.has(episode)) firstByEpisode.set(episode, row);
-  }
-  const cutoff =
-    filters.window === "all"
-      ? null
-      : new Date(
-          Date.now() - Math.max(filters.window ?? 30, 1) * 86_400_000,
-        ).toISOString();
-  const included = new Set(
-    [...firstByEpisode.entries()]
-      .filter(([, first]) => {
-        return (
-          (cutoff === null ||
-            (first.task_occurred_at !== null && first.task_occurred_at >= cutoff)) &&
-          (!filters.repo || first.repo === filters.repo) &&
-          (!filters.task_type || first.task_type === filters.task_type) &&
-          (!filters.loop || first.loop_name === filters.loop) &&
-          (!filters.stage || first.stage === filters.stage)
-        );
-      })
-      .map(([episode]) => episode),
-  );
-  return rows.filter((row) => included.has(key(row.task_id, row.episode_id)));
+    .all(JSON.stringify(keys)) as DecisionRow[];
 }
 
 function auditRows(rows: DecisionRow[]): RouteDecisionAudit[] {
-  const seen = new Set<string>();
   return rows
     .map((row) => {
-      const episode = key(row.task_id, row.episode_id);
-      const initial = !seen.has(episode);
-      seen.add(episode);
       return {
         event_id: row.event_id,
         occurred_at: row.occurred_at,
-        initial,
+        initial: row.initial === 1,
         task_id: row.task_id,
         episode_id: row.episode_id,
         attempt_id: row.attempt_id,
@@ -209,9 +231,7 @@ function auditRows(rows: DecisionRow[]): RouteDecisionAudit[] {
         candidates: parseObjects(row.candidates_json),
         budgets: parseObject(row.budgets_json),
       };
-    })
-    .reverse()
-    .slice(0, 25);
+    });
 }
 
 function expensiveFailures(
@@ -235,7 +255,7 @@ function expensiveFailures(
   for (const outcome of outcomes.filter((row) => row.success === 0)) {
     const episode = key(outcome.task_id, outcome.episode_id);
     const decision = firstDecision.get(episode);
-    if (!decision) continue;
+    if (!decision || !economicsIdentityUsable(decision.arm_id, decision.model)) continue;
     const cap = parseObject(decision.budgets_json).cost_usd;
     if (typeof cap !== "number" || !Number.isFinite(cap) || cap <= 0) continue;
     cappedFailures += 1;
@@ -284,23 +304,16 @@ function expensiveFailures(
 export function agentLoopDashboardData(filters: EvidenceFilters = {}, dbPath?: string) {
   return withStore((db) => db.transaction(() => {
     const evidence = buildAgentLoopEvidenceSnapshot(db, filters);
-    const allDecisions = decisionRows(db);
-    const decisions = scopedDecisions(allDecisions, filters);
-    const episodeKeys = new Set(
-      decisions.map((decision) => key(decision.task_id, decision.episode_id)),
-    );
-    const allRuns = db.prepare("SELECT * FROM agent_loop_runs").all() as RunRow[];
-    const runs = allRuns.filter((run) =>
-      episodeKeys.has(key(run.task_id, run.episode_id)),
-    );
-    const outcomes = (
-      db.prepare("SELECT * FROM agent_loop_outcomes").all() as OutcomeRow[]
-    ).filter((outcome) => episodeKeys.has(key(outcome.task_id, outcome.episode_id)));
+    const episodeKeys = agentLoopScopedEpisodeKeys(db, filters);
+    const decisions = decisionRows(db, episodeKeys);
+    const runs = scopedAgentLoopRows<RunRow>(db, "agent_loop_runs", episodeKeys);
+    const outcomes = scopedAgentLoopRows<OutcomeRow>(db, "agent_loop_outcomes", episodeKeys);
     const observations = db
       .prepare(
-        `SELECT COUNT(*) AS total, MAX(occurred_at) AS latest_occurred_at,
-                MAX(received_at) AS latest_received_at
-         FROM agent_loop_observations`,
+        `SELECT COALESCE(SUM(observations), 0) AS total,
+                MAX(latest_occurred_at) AS latest_occurred_at,
+                MAX(latest_received_at) AS latest_received_at
+         FROM agent_loop_event_health`,
       )
       .get() as {
       total: number;
@@ -309,8 +322,8 @@ export function agentLoopDashboardData(filters: EvidenceFilters = {}, dbPath?: s
     };
     const rawEventCounts = db
       .prepare(
-        `SELECT event_name, COUNT(*) AS count
-         FROM agent_loop_observations GROUP BY event_name ORDER BY event_name`,
+        `SELECT event_name, observations AS count
+         FROM agent_loop_event_health ORDER BY event_name`,
       )
       .all() as { event_name: string; count: number }[];
     const countByEvent = new Map(
@@ -320,12 +333,22 @@ export function agentLoopDashboardData(filters: EvidenceFilters = {}, dbPath?: s
       event_name,
       count: countByEvent.get(event_name) ?? 0,
     }));
-    const noRunOwner = allRuns.filter(
-      (run) => run.arm_id === null || run.model === null,
-    ).length;
-    const missingPropensity = allDecisions.filter(
-      (decision) => decision.selection_probability === null,
-    ).length;
+    const projectionHealth = db
+      .prepare(`SELECT * FROM agent_loop_projection_health WHERE singleton = 1`)
+      .get() as {
+      runs_missing_arm_identity: number;
+      decisions_missing_propensity: number;
+      legacy_identity_decisions: number;
+      legacy_identity_runs: number;
+    };
+    const transportSources = db
+      .prepare(`SELECT * FROM agent_loop_transport_health ORDER BY latest_receipt_at DESC`)
+      .all() as TransportHealthRow[];
+    const openQuarantine = (
+      db
+        .prepare(`SELECT COUNT(*) AS n FROM agent_loop_quarantine WHERE resolved_at IS NULL`)
+        .get() as { n: number }
+    ).n;
     const { failures, cappedFailures } = expensiveFailures(decisions, runs, outcomes);
     return {
       evidence,
@@ -337,12 +360,16 @@ export function agentLoopDashboardData(filters: EvidenceFilters = {}, dbPath?: s
         incomplete_episodes: evidence.coverage.tasks - evidence.coverage.outcomes,
         missing_route_episodes:
           evidence.coverage.observational_episodes + evidence.coverage.unattributed_episodes,
-        runs_missing_arm_identity: noRunOwner,
-        decisions_missing_propensity: missingPropensity,
+        runs_missing_arm_identity: projectionHealth.runs_missing_arm_identity,
+        decisions_missing_propensity: projectionHealth.decisions_missing_propensity,
+        legacy_identity_decisions: projectionHealth.legacy_identity_decisions,
+        legacy_identity_runs: projectionHealth.legacy_identity_runs,
+        open_quarantine: openQuarantine,
+        transport_sources: transportSources,
         capped_failures: cappedFailures,
         expensive_failures: failures.length,
       },
-      recent_decisions: auditRows(decisions),
+      recent_decisions: auditRows(decisionRows(db, episodeKeys, true)),
       expensive_failures: failures,
     };
   })(), dbPath);

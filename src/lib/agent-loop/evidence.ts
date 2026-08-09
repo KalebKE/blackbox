@@ -10,6 +10,10 @@ export interface EvidenceFilters {
   task_type?: string | null;
   loop?: string | null;
   stage?: string | null;
+  provider?: string | null;
+  model?: string | null;
+  runtime?: string | null;
+  transport?: string | null;
 }
 
 interface TaskRow {
@@ -254,10 +258,21 @@ function resourceAcc(): ResourceAcc {
   };
 }
 
-function decisionIdentity(row: DecisionRow): ArmIdentity {
+function usableIdentity(armId: string | null, model: string | null): boolean {
+  const unusable = new Set(["", "nil", "null", "unknown"]);
+  return (
+    armId !== null &&
+    model !== null &&
+    !unusable.has(armId.trim().toLowerCase()) &&
+    !unusable.has(model.trim().toLowerCase())
+  );
+}
+
+function decisionIdentity(row: DecisionRow): ArmIdentity | null {
+  if (!usableIdentity(row.arm_id, row.model)) return null;
   return {
-    arm_id: row.arm_id,
-    model: row.model,
+    arm_id: row.arm_id as string,
+    model: row.model as string,
     provider: row.provider,
     effort: row.effort,
     agent: row.agent,
@@ -272,10 +287,10 @@ function decisionIdentity(row: DecisionRow): ArmIdentity {
 }
 
 function runIdentity(row: RunRow): ArmIdentity | null {
-  if (row.arm_id === null || row.model === null) return null;
+  if (!usableIdentity(row.arm_id, row.model)) return null;
   return {
-    arm_id: row.arm_id,
-    model: row.model,
+    arm_id: row.arm_id as string,
+    model: row.model as string,
     provider: row.provider,
     effort: row.effort,
     agent: row.agent,
@@ -372,35 +387,99 @@ function frontier(rows: ArmEvidence[], cost: keyof ArmEvidence["costs"]): Set<st
   return new Set(hull.slice(1).map((point) => point.id));
 }
 
-function build(db: Database.Database, input: EvidenceFilters) {
-  const filters = {
+function initialIdentityExpression(column: string): string {
+  return `CASE WHEN t.route_event_id IS NOT NULL
+    THEN t.route_${column} ELSE t.fallback_${column} END`;
+}
+
+export function scopedAgentLoopRows<T>(
+  db: Database.Database,
+  table:
+    | "agent_loop_decisions"
+    | "agent_loop_runs"
+    | "agent_loop_evaluations"
+    | "agent_loop_outcomes",
+  keys: Array<{ task_id: string; episode_id: string }>,
+): T[] {
+  if (keys.length === 0) return [];
+  return db
+    .prepare(
+      `SELECT row.*
+       FROM json_each(?) scoped
+       JOIN ${table} row
+         ON row.task_id = json_extract(scoped.value, '$.task_id')
+        AND row.episode_id = json_extract(scoped.value, '$.episode_id')`,
+    )
+    .all(JSON.stringify(keys)) as T[];
+}
+
+function normalizedFilters(input: EvidenceFilters) {
+  return {
     window: input.window ?? 30,
     repo: input.repo ?? null,
     task_type: input.task_type ?? null,
     loop: input.loop ?? null,
     stage: input.stage ?? null,
+    provider: input.provider ?? null,
+    model: input.model ?? null,
+    runtime: input.runtime ?? null,
+    transport: input.transport ?? null,
   };
+}
+
+function loadScopedTasks(db: Database.Database, input: EvidenceFilters): TaskRow[] {
+  const filters = normalizedFilters(input);
   const cutoff =
     filters.window === "all"
       ? null
       : new Date(Date.now() - Math.max(filters.window, 1) * 86_400_000).toISOString();
-  const tasks = db.prepare("SELECT * FROM agent_loop_tasks").all() as TaskRow[];
-  const scopedTasks = tasks.filter(
-    (task) =>
-      (cutoff === null || (task.occurred_at !== null && task.occurred_at >= cutoff)) &&
-      (filters.repo === null || task.repo === filters.repo) &&
-      (filters.task_type === null || task.task_type === filters.task_type) &&
-      (filters.loop === null || task.loop_name === filters.loop),
-  );
+  const predicates = [
+    "(@cutoff IS NULL OR t.occurred_at >= @cutoff)",
+    "(@repo IS NULL OR t.repo = @repo)",
+    "(@task_type IS NULL OR t.task_type = @task_type)",
+    "(@loop IS NULL OR t.loop_name = @loop)",
+    `(@stage IS NULL OR ${initialIdentityExpression("stage")} = @stage)`,
+    `(@provider IS NULL OR ${initialIdentityExpression("provider")} = @provider)`,
+    `(@model IS NULL OR ${initialIdentityExpression("model")} = @model)`,
+    `(@runtime IS NULL OR ${initialIdentityExpression("runtime")} = @runtime)`,
+    `(@transport IS NULL OR EXISTS (
+       SELECT 1 FROM agent_loop_observations transport_observation
+       JOIN agent_loop_transport_records transport_record
+         ON transport_record.event_id = transport_observation.event_id
+       WHERE transport_observation.task_id = t.task_id
+         AND transport_observation.episode_id = t.episode_id
+         AND transport_record.transport = @transport
+     ))`,
+  ];
+  return db
+    .prepare(
+      `SELECT t.task_id, t.episode_id, t.occurred_at, t.loop_name, t.repo, t.task_type
+       FROM agent_loop_tasks t
+       WHERE ${predicates.join(" AND ")}
+       ORDER BY t.occurred_at, t.task_id, t.episode_id`,
+    )
+    .all({ cutoff, ...filters }) as TaskRow[];
+}
+
+export function agentLoopScopedEpisodeKeys(
+  db: Database.Database,
+  filters: EvidenceFilters = {},
+): Array<{ task_id: string; episode_id: string }> {
+  return loadScopedTasks(db, filters).map(({ task_id, episode_id }) => ({
+    task_id,
+    episode_id,
+  }));
+}
+
+function build(db: Database.Database, input: EvidenceFilters) {
+  const filters = normalizedFilters(input);
+  const scopedTasks = loadScopedTasks(db, input);
   const candidateKeys = new Set(
     scopedTasks.map((task) => episodeKey(task.task_id, task.episode_id)),
   );
-  const allDecisions = (
-    db.prepare("SELECT * FROM agent_loop_decisions").all() as DecisionRow[]
-  ).filter((row) => candidateKeys.has(episodeKey(row.task_id, row.episode_id)));
-  const allRuns = (db.prepare("SELECT * FROM agent_loop_runs").all() as RunRow[]).filter(
-    (row) => candidateKeys.has(episodeKey(row.task_id, row.episode_id)),
-  );
+  const keyRows = scopedTasks.map(({ task_id, episode_id }) => ({ task_id, episode_id }));
+  const allDecisions = scopedAgentLoopRows<DecisionRow>(db, "agent_loop_decisions", keyRows);
+  const allRuns = scopedAgentLoopRows<RunRow>(db, "agent_loop_runs", keyRows);
 
   const decisionsByEpisode = new Map<string, DecisionRow[]>();
   for (const decision of allDecisions) {
@@ -425,26 +504,15 @@ function build(db: Database.Database, input: EvidenceFilters) {
     );
   }
 
-  // stage is a cohort selector. Once selected, the whole episode remains in
-  // scope so retries and escalation costs cannot disappear from policy evidence.
-  const scopedKeys = new Set(
-    [...candidateKeys].filter((key) => {
-      if (filters.stage === null) return true;
-      const firstDecision = decisionsByEpisode.get(key)?.[0];
-      if (firstDecision) return firstDecision.stage === filters.stage;
-      return runsByEpisode.get(key)?.[0]?.stage === filters.stage;
-    }),
-  );
+  // Identity/stage are cohort selectors in the task query. Once selected, the
+  // whole episode remains in scope so retries and escalations cannot vanish.
+  const scopedKeys = candidateKeys;
   const decisions = allDecisions.filter((row) =>
     scopedKeys.has(episodeKey(row.task_id, row.episode_id)),
   );
   const runs = allRuns.filter((row) => scopedKeys.has(episodeKey(row.task_id, row.episode_id)));
-  const evaluations = (
-    db.prepare("SELECT * FROM agent_loop_evaluations").all() as EvaluationRow[]
-  ).filter((row) => scopedKeys.has(episodeKey(row.task_id, row.episode_id)));
-  const outcomes = (
-    db.prepare("SELECT * FROM agent_loop_outcomes").all() as OutcomeRow[]
-  ).filter((row) => scopedKeys.has(episodeKey(row.task_id, row.episode_id)));
+  const evaluations = scopedAgentLoopRows<EvaluationRow>(db, "agent_loop_evaluations", keyRows);
+  const outcomes = scopedAgentLoopRows<OutcomeRow>(db, "agent_loop_outcomes", keyRows);
 
   const evidenceByArm = new Map<string, Acc>();
   const getEvidence = (identity: ArmIdentity): Acc => {

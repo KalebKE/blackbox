@@ -12,10 +12,10 @@ import { config, openWritable } from "./db";
  * Tables: usage_events, work_units, model_rates, ingest_offsets,
  * usage_event_tags / session_tags / work_unit_tags (v2), session_behavior
  * (v3), repo_events (v6), the agent-loop observation ledger/read models
- * (v11), and agent_events (v12).
+ * (v11), agent_events (v12), and the OTLP transport receipt ledger (v13).
  */
 
-export const SCHEMA_VERSION = 12;
+export const SCHEMA_VERSION = 13;
 
 const DDL = [
   `CREATE TABLE IF NOT EXISTS usage_events (
@@ -226,6 +226,18 @@ export function ensureSchema(db: Database.Database): void {
   )
     migrateV11(db);
   if (v < 12 || !tableExists(db, "agent_events")) migrateV12(db);
+  if (
+    v < 13 ||
+    !tableExists(db, "agent_loop_transport_receipts") ||
+    !tableExists(db, "agent_loop_transport_records") ||
+    !tableExists(db, "agent_loop_quarantine") ||
+    !tableExists(db, "agent_loop_transport_health") ||
+    !tableExists(db, "agent_loop_event_health") ||
+    !tableExists(db, "agent_loop_projection_health") ||
+    !columnExists(db, "agent_loop_tasks", "route_event_id") ||
+    !triggerExists(db, "agent_loop_transport_records_protect_non_trace")
+  )
+    migrateV13(db);
   if (v < SCHEMA_VERSION) db.pragma(`user_version = ${SCHEMA_VERSION}`);
 }
 
@@ -633,6 +645,265 @@ function migrateV11(db: Database.Database): void {
   if (!columnExists(db, "agent_loop_decisions", "billing_mode")) {
     db.exec("ALTER TABLE agent_loop_decisions ADD COLUMN billing_mode TEXT");
   }
+}
+
+// v13: transport-neutral OTLP receipt ledger and its small, rebuildable health
+// read model. Canonical agent-loop observations remain in the immutable v11
+// ledger. These tables retain enough wire provenance to audit collectors,
+// replays, opaque provider/model/runtime values, and quarantined records
+// without coupling the economics query to any producer database.
+const V13_DDL = [
+  `CREATE TABLE IF NOT EXISTS agent_loop_transport_receipts (
+    receipt_id TEXT PRIMARY KEY,
+    signal TEXT NOT NULL CHECK (signal IN ('logs','traces','observations')),
+    transport TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    content_encoding TEXT,
+    received_at TEXT NOT NULL,
+    payload_bytes INTEGER NOT NULL DEFAULT 0,
+    records_received INTEGER NOT NULL DEFAULT 0,
+    canonical_accepted INTEGER NOT NULL DEFAULT 0,
+    duplicates INTEGER NOT NULL DEFAULT 0,
+    opaque_records INTEGER NOT NULL DEFAULT 0,
+    quarantined_records INTEGER NOT NULL DEFAULT 0
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_agent_loop_transport_receipts_time
+     ON agent_loop_transport_receipts(received_at DESC, receipt_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_agent_loop_transport_receipts_transport
+     ON agent_loop_transport_receipts(transport, signal, received_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_agent_loop_transport_receipts_retention
+     ON agent_loop_transport_receipts(signal, received_at, receipt_id)`,
+  `CREATE TRIGGER IF NOT EXISTS agent_loop_transport_receipts_no_update
+     BEFORE UPDATE ON agent_loop_transport_receipts
+     BEGIN SELECT RAISE(ABORT, 'agent_loop_transport_receipts is immutable'); END`,
+  `CREATE TRIGGER IF NOT EXISTS agent_loop_transport_receipts_protect_non_trace
+     BEFORE DELETE ON agent_loop_transport_receipts WHEN OLD.signal != 'traces'
+     BEGIN SELECT RAISE(ABORT, 'non-trace transport receipts are immutable'); END`,
+  `CREATE TABLE IF NOT EXISTS agent_loop_transport_records (
+    receipt_id TEXT NOT NULL,
+    record_index INTEGER NOT NULL,
+    signal TEXT NOT NULL,
+    transport TEXT NOT NULL,
+    observed_at TEXT,
+    trace_id TEXT,
+    span_id TEXT,
+    service_name TEXT,
+    service_instance_id TEXT,
+    gateway_name TEXT,
+    gateway_version TEXT,
+    gateway_instance TEXT,
+    collector_name TEXT,
+    semconv_version TEXT,
+    provider TEXT,
+    model TEXT,
+    runtime TEXT,
+    arm_id TEXT,
+    effort TEXT,
+    agent TEXT,
+    replay_cursor TEXT,
+    replay_lag_events INTEGER,
+    outbox_pending INTEGER,
+    outbox_oldest_age_ms INTEGER,
+    quarantine_pending INTEGER,
+    event_id TEXT,
+    status TEXT NOT NULL CHECK (status IN ('accepted','duplicate','opaque','quarantined')),
+    attributes_json TEXT NOT NULL DEFAULT '{}',
+    body_json TEXT,
+    error_code TEXT,
+    error_message TEXT,
+    PRIMARY KEY (receipt_id, record_index),
+    FOREIGN KEY (receipt_id) REFERENCES agent_loop_transport_receipts(receipt_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_agent_loop_transport_records_event
+     ON agent_loop_transport_records(event_id, transport)`,
+  `CREATE INDEX IF NOT EXISTS idx_agent_loop_transport_records_identity
+     ON agent_loop_transport_records(provider, model, runtime, observed_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_agent_loop_transport_records_source
+     ON agent_loop_transport_records(transport, gateway_name, collector_name, observed_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_agent_loop_transport_records_status
+     ON agent_loop_transport_records(status, observed_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_agent_loop_transport_records_retention
+     ON agent_loop_transport_records(signal, observed_at, receipt_id)`,
+  `CREATE TRIGGER IF NOT EXISTS agent_loop_transport_records_no_update
+     BEFORE UPDATE ON agent_loop_transport_records
+     BEGIN SELECT RAISE(ABORT, 'agent_loop_transport_records is immutable'); END`,
+  `CREATE TRIGGER IF NOT EXISTS agent_loop_transport_records_protect_non_trace
+     BEFORE DELETE ON agent_loop_transport_records WHEN OLD.signal != 'traces'
+     BEGIN SELECT RAISE(ABORT, 'non-trace transport records are immutable'); END`,
+  `CREATE TABLE IF NOT EXISTS agent_loop_quarantine (
+    receipt_id TEXT NOT NULL,
+    record_index INTEGER NOT NULL,
+    signal TEXT NOT NULL,
+    event_id TEXT,
+    code TEXT NOT NULL,
+    message TEXT NOT NULL,
+    raw_json TEXT,
+    received_at TEXT NOT NULL,
+    resolved_at TEXT,
+    PRIMARY KEY (receipt_id, record_index),
+    FOREIGN KEY (receipt_id) REFERENCES agent_loop_transport_receipts(receipt_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_agent_loop_quarantine_open
+     ON agent_loop_quarantine(resolved_at, received_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS agent_loop_transport_health (
+    source_key TEXT PRIMARY KEY,
+    transport TEXT NOT NULL,
+    signal TEXT NOT NULL,
+    service_name TEXT,
+    service_instance_id TEXT,
+    gateway_name TEXT,
+    gateway_version TEXT,
+    gateway_instance TEXT,
+    collector_name TEXT,
+    semconv_version TEXT,
+    provider TEXT,
+    model TEXT,
+    runtime TEXT,
+    arm_id TEXT,
+    effort TEXT,
+    agent TEXT,
+    latest_receipt_at TEXT NOT NULL,
+    latest_observed_at TEXT,
+    latest_replay_cursor TEXT,
+    replay_lag_events INTEGER,
+    outbox_pending INTEGER,
+    outbox_oldest_age_ms INTEGER,
+    quarantine_pending INTEGER,
+    receipts INTEGER NOT NULL DEFAULT 0,
+    records INTEGER NOT NULL DEFAULT 0,
+    accepted INTEGER NOT NULL DEFAULT 0,
+    duplicates INTEGER NOT NULL DEFAULT 0,
+    opaque INTEGER NOT NULL DEFAULT 0,
+    quarantined INTEGER NOT NULL DEFAULT 0
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_agent_loop_transport_health_latest
+     ON agent_loop_transport_health(latest_receipt_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS agent_loop_event_health (
+    event_name TEXT PRIMARY KEY,
+    observations INTEGER NOT NULL,
+    latest_occurred_at TEXT,
+    latest_received_at TEXT
+  )`,
+  `CREATE TABLE IF NOT EXISTS agent_loop_projection_health (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    runs_missing_arm_identity INTEGER NOT NULL DEFAULT 0,
+    decisions_missing_propensity INTEGER NOT NULL DEFAULT 0,
+    legacy_identity_decisions INTEGER NOT NULL DEFAULT 0,
+    legacy_identity_runs INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_agent_loop_tasks_scope
+     ON agent_loop_tasks(occurred_at, repo, task_type, loop_name, task_id, episode_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_agent_loop_decisions_scope
+     ON agent_loop_decisions(provider, model, runtime, stage, occurred_at, task_id, episode_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_agent_loop_runs_scope
+     ON agent_loop_runs(provider, model, runtime, stage, started_at, task_id, episode_id)`,
+];
+
+function migrateV13(db: Database.Database): void {
+  for (const stmt of V13_DDL) db.exec(stmt);
+  for (const col of [
+    "route_event_id TEXT",
+    "route_arm_id TEXT",
+    "route_model TEXT",
+    "route_provider TEXT",
+    "route_runtime TEXT",
+    "route_stage TEXT",
+    "fallback_run_id TEXT",
+    "fallback_arm_id TEXT",
+    "fallback_model TEXT",
+    "fallback_provider TEXT",
+    "fallback_runtime TEXT",
+    "fallback_stage TEXT",
+  ]) {
+    const name = col.split(" ")[0];
+    if (!columnExists(db, "agent_loop_tasks", name)) {
+      db.exec(`ALTER TABLE agent_loop_tasks ADD COLUMN ${col}`);
+    }
+  }
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_agent_loop_tasks_repo_time
+      ON agent_loop_tasks(repo, occurred_at, task_id, episode_id);
+    CREATE INDEX IF NOT EXISTS idx_agent_loop_tasks_type_time
+      ON agent_loop_tasks(task_type, occurred_at, task_id, episode_id);
+    CREATE INDEX IF NOT EXISTS idx_agent_loop_tasks_loop_time
+      ON agent_loop_tasks(loop_name, occurred_at, task_id, episode_id);
+    CREATE INDEX IF NOT EXISTS idx_agent_loop_tasks_route_identity
+      ON agent_loop_tasks(route_provider, route_model, route_runtime, route_stage, occurred_at);
+    CREATE INDEX IF NOT EXISTS idx_agent_loop_tasks_fallback_identity
+      ON agent_loop_tasks(fallback_provider, fallback_model, fallback_runtime, fallback_stage, occurred_at);
+    UPDATE agent_loop_tasks AS t SET
+      route_event_id = (
+        SELECT d.event_id FROM agent_loop_decisions d
+        WHERE d.task_id=t.task_id AND d.episode_id=t.episode_id
+        ORDER BY d.occurred_at,d.event_id LIMIT 1),
+      route_arm_id = (
+        SELECT d.arm_id FROM agent_loop_decisions d
+        WHERE d.task_id=t.task_id AND d.episode_id=t.episode_id
+        ORDER BY d.occurred_at,d.event_id LIMIT 1),
+      route_model = (
+        SELECT d.model FROM agent_loop_decisions d
+        WHERE d.task_id=t.task_id AND d.episode_id=t.episode_id
+        ORDER BY d.occurred_at,d.event_id LIMIT 1),
+      route_provider = (
+        SELECT d.provider FROM agent_loop_decisions d
+        WHERE d.task_id=t.task_id AND d.episode_id=t.episode_id
+        ORDER BY d.occurred_at,d.event_id LIMIT 1),
+      route_runtime = (
+        SELECT d.runtime FROM agent_loop_decisions d
+        WHERE d.task_id=t.task_id AND d.episode_id=t.episode_id
+        ORDER BY d.occurred_at,d.event_id LIMIT 1),
+      route_stage = (
+        SELECT d.stage FROM agent_loop_decisions d
+        WHERE d.task_id=t.task_id AND d.episode_id=t.episode_id
+        ORDER BY d.occurred_at,d.event_id LIMIT 1),
+      fallback_run_id = (
+        SELECT r.run_id FROM agent_loop_runs r
+        WHERE r.task_id=t.task_id AND r.episode_id=t.episode_id
+        ORDER BY COALESCE(r.started_at,r.completed_at,''),r.run_id LIMIT 1),
+      fallback_arm_id = (
+        SELECT r.arm_id FROM agent_loop_runs r
+        WHERE r.task_id=t.task_id AND r.episode_id=t.episode_id
+        ORDER BY COALESCE(r.started_at,r.completed_at,''),r.run_id LIMIT 1),
+      fallback_model = (
+        SELECT r.model FROM agent_loop_runs r
+        WHERE r.task_id=t.task_id AND r.episode_id=t.episode_id
+        ORDER BY COALESCE(r.started_at,r.completed_at,''),r.run_id LIMIT 1),
+      fallback_provider = (
+        SELECT r.provider FROM agent_loop_runs r
+        WHERE r.task_id=t.task_id AND r.episode_id=t.episode_id
+        ORDER BY COALESCE(r.started_at,r.completed_at,''),r.run_id LIMIT 1),
+      fallback_runtime = (
+        SELECT r.runtime FROM agent_loop_runs r
+        WHERE r.task_id=t.task_id AND r.episode_id=t.episode_id
+        ORDER BY COALESCE(r.started_at,r.completed_at,''),r.run_id LIMIT 1),
+      fallback_stage = (
+        SELECT r.stage FROM agent_loop_runs r
+        WHERE r.task_id=t.task_id AND r.episode_id=t.episode_id
+        ORDER BY COALESCE(r.started_at,r.completed_at,''),r.run_id LIMIT 1);
+  `);
+  db.exec(`
+    DELETE FROM agent_loop_event_health;
+    INSERT INTO agent_loop_event_health
+      (event_name, observations, latest_occurred_at, latest_received_at)
+    SELECT event_name, COUNT(*), MAX(occurred_at), MAX(received_at)
+    FROM agent_loop_observations GROUP BY event_name;
+    INSERT OR REPLACE INTO agent_loop_projection_health
+      (singleton, runs_missing_arm_identity, decisions_missing_propensity,
+       legacy_identity_decisions, legacy_identity_runs, updated_at)
+    SELECT 1,
+      (SELECT COUNT(*) FROM agent_loop_runs
+       WHERE arm_id IS NULL OR model IS NULL OR TRIM(arm_id) = '' OR TRIM(model) = ''),
+      (SELECT COUNT(*) FROM agent_loop_decisions WHERE selection_probability IS NULL),
+      (SELECT COUNT(*) FROM agent_loop_decisions
+       WHERE LOWER(TRIM(arm_id)) IN ('', 'nil', 'null', 'unknown')
+          OR LOWER(TRIM(model)) IN ('', 'nil', 'null', 'unknown')),
+      (SELECT COUNT(*) FROM agent_loop_runs
+       WHERE arm_id IS NULL OR model IS NULL
+          OR LOWER(TRIM(COALESCE(arm_id, ''))) IN ('', 'nil', 'null', 'unknown')
+          OR LOWER(TRIM(COALESCE(model, ''))) IN ('', 'nil', 'null', 'unknown')),
+      STRFTIME('%Y-%m-%dT%H:%M:%fZ', 'now');
+  `);
 }
 
 // v1 → v2: the re-derivable cwd fact, tag join tables, lane→tag backfill.

@@ -12,6 +12,7 @@ The language-neutral artifacts are:
 - [`fixtures/batch-valid.json`](../contracts/agent-loop-telemetry/v1/fixtures/batch-valid.json) — full lifecycle, including additive fields
 - [`fixtures/batch-duplicate.json`](../contracts/agent-loop-telemetry/v1/fixtures/batch-duplicate.json) — idempotent replay
 - [`fixtures/batch-invalid.json`](../contracts/agent-loop-telemetry/v1/fixtures/batch-invalid.json) — representative validation failures
+- [`fixtures/otlp-opaque-identities.json`](../contracts/agent-loop-telemetry/v1/fixtures/otlp-opaque-identities.json) — allowlist-free OTLP provider/model/runtime fixture
 
 ## Producer contract
 
@@ -62,7 +63,26 @@ unsupported schema major returns `422`.
 `GET /api/v1/observations/schema` returns contract metadata and the embedded
 JSON Schema. `GET /api/v1/evidence/arms` returns the versioned routing-evidence
 snapshot and supports `window`, `repo`, `task_type`, `loop`, and `stage`
-filters. Evidence and schema reads support `ETag`/`If-None-Match`.
+filters, plus exact opaque `provider`, `model`, `runtime`, and `transport`
+filters. No vendor/model prefix allowlist is applied. Evidence and schema reads
+support `ETag`/`If-None-Match`.
+
+Standard OTLP/HTTP clients may instead export to `POST /v1/logs` and
+`POST /v1/traces`. Both endpoints accept `application/json` (OTLP lowerCamelCase
+JSON) and `application/x-protobuf`, with optional `Content-Encoding: gzip`, and
+respond in the request format. OTLP success is `200`; valid exports containing
+bad candidate Agent Loop log bodies return OTLP `partialSuccess`. Malformed,
+unsupported, or over-limit bodies return an OTLP Status error. The default
+compressed and decompressed body ceiling is 64 MiB and can be changed with
+`BLACKBOX_OTLP_MAX_BODY_BYTES` or `agent_loop.otlp_max_body_bytes`.
+
+A canonical v1 envelope belongs in the OTLP `LogRecord.body`, either as a
+KeyValueList/object or a JSON-object string. Unrelated logs and every span are
+accepted as opaque transport/health records; a generic structured log is not
+mistaken for an Agent Loop event. Exact replays converge in the same immutable
+ledger as the JSON batch fallback. `schemaUrl` is optional. Producers should
+pin their semantic-convention version using `crew.semconv.version` (Skeleton
+Crew currently emits `1.42.0`) rather than inventing a GenAI schema URL.
 
 The generic `/agent-loops` dashboard reads the same projections directly. It
 shows data health, policy-attributed arm economics and frontiers, execution
@@ -77,6 +97,20 @@ server may explicitly set `BLACKBOX_AGENT_LOOP_ALLOW_LOOPBACK=1` or
 `agent_loop.allow_loopback_unauthenticated: true`. Hostname is not proof of the
 network peer, so never enable that bypass behind a proxy or on a public
 listener. Non-loopback requests always require a configured matching token.
+
+Collector/resource health attributes are optional for direct clients. When
+present, Blackbox records these exact opaque values:
+
+- `service.name`, `service.instance.id`
+- `crew.telemetry.gateway.name`, `.version`, `.instance`
+- `crew.telemetry.replay.cursor`, `.lag_events`
+- `crew.telemetry.outbox.pending`, `.oldest_age_ms`
+- `crew.telemetry.quarantine.pending`
+- `gen_ai.provider.name`, `gen_ai.request.model` / `gen_ai.response.model`
+- `crew.runtime.name`, `crew.arm.id`, `crew.model.effort`, `crew.agent.name`
+
+Replay lag is an event count. Timestamp lag remains independently derivable
+from observed and received times.
 
 ## Evidence semantics
 
@@ -101,11 +135,19 @@ can be deleted and deterministically rebuilt from the raw envelopes, so a new
 projection does not require producers to replay data or adopt Blackbox's
 private schema.
 
+OTLP receipt and log provenance is immutable. Raw trace-class transport rows
+are deliberately retained for seven days and then purged; their compact health
+rollups remain. This cleanup never deletes canonical observations or their
+evidence projections. Quarantined canonical candidates remain inspectable so
+outbox/replay failures are data health rather than silent loss. Legacy
+`nil`/`unknown` arm identities are reported as health debt and excluded from
+economics and Pareto frontiers.
+
 ## OpenTelemetry mapping
 
 The contract is transport-neutral. A producer can also emit OTel spans using
 the envelope's `trace_id`, `span_id`, event name, and IDs. Token buckets map to
 the OpenTelemetry GenAI usage attributes; cost valuations and routing identity
 remain contract attributes until vendor-neutral semantic conventions cover
-them. This release accepts JSON/HTTP. Native OTLP protobuf ingestion is a
-deliberate later adapter and does not change the v1 observation vocabulary.
+them. OTLP/HTTP is an adapter around the same v1 parser and does not change the
+observation vocabulary.
