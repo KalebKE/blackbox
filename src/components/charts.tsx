@@ -2,6 +2,7 @@ import type { JSX } from "react";
 import { fmtCount, fmtDay } from "@/lib/format";
 import type { DailyRow } from "@/lib/metrics";
 import type { CoverageEntry, ReasoningByEffort, ThinkingPoint } from "@/lib/discipline";
+import { REWORK_WINDOW_DAYS } from "@/lib/completion";
 
 /**
  * Server-rendered SVG charts, ported 1:1 from the design reference
@@ -1437,6 +1438,31 @@ export function PriceFirstPassChart({
 // Weekly $ per clean delivery — the headline over time
 // -------------------------------------------------------------------
 
+/**
+ * Trailing weeks whose deliveries are all still inside the rework window
+ * carry no rate and never will until they age. Drawn as a labelled pending
+ * band rather than an empty tick, because an empty tick at the right-hand
+ * edge reads as "this chart stopped working".
+ */
+function pendingTail(
+  weeks: { week: string; costPerClean: number | null; pending: number }[],
+): { from: string; deliveries: number; judgeable: string } | null {
+  const tail: typeof weeks = [];
+  for (let i = weeks.length - 1; i >= 0; i--) {
+    if (weeks[i].costPerClean !== null) break;
+    tail.unshift(weeks[i]);
+  }
+  const deliveries = tail.reduce((n, k) => n + k.pending, 0);
+  if (tail.length === 0 || deliveries === 0) return null;
+  const first = Date.parse(tail[0].week + "T00:00:00Z");
+  return {
+    from: tail[0].week,
+    deliveries,
+    // The week's earliest delivery becomes judgeable one full window later.
+    judgeable: new Date(first + REWORK_WINDOW_DAYS * 86_400_000).toISOString().slice(0, 10),
+  };
+}
+
 export function CostTrendChart({
   weeks,
 }: {
@@ -1542,8 +1568,38 @@ export function CostTrendChart({
       >
         ${Math.round(measured[measured.length - 1].costPerClean)}
       </text>
+      {(() => {
+        const p = pendingTail(weeks);
+        if (p === null) return null;
+        const x = sx(Date.parse(p.from + "T00:00:00Z"));
+        return (
+          <g>
+            <rect
+              x={x}
+              y={padT}
+              width={Math.max(w - padR - x, 0)}
+              height={h - padT - padB}
+              fill="#3b82f6"
+              fillOpacity={0.06}
+            />
+            <line
+              x1={x}
+              x2={x}
+              y1={padT}
+              y2={h - padB}
+              stroke="#3b82f6"
+              strokeOpacity={0.3}
+              strokeWidth={1}
+              strokeDasharray="3 3"
+            />
+            <text x={x + 8} y={padT + 20} fontSize={12} fill="#6b7280">
+              {p.deliveries} deliveries ripening · judgeable {fmtDay(p.judgeable)}
+            </text>
+          </g>
+        );
+      })()}
       <text x={padL + 6} y={padT + 4} fontSize={13} fill="#8a8a92">
-        ↓ lower is better · gap = week not yet judgeable
+        ↓ lower is better · shaded = too recent to judge yet
       </text>
     </svg>
   );
