@@ -76,6 +76,19 @@ models:
     cached_input_per_m: 0.085
     cache_write_per_m: 0.85
     output_per_m: 5.00
+  # Codex's auto-review model. It selects itself as a first-class model in
+  # the rollout's thread_settings (model_provider_id "openai"), so it is a
+  # distinct arm in the per-model cuts and must NOT be aliased onto another
+  # model just to inherit a rate. Neither LiteLLM nor OpenRouter carries it,
+  # so this floor is hand-entered and dated; delete it the day a feed does,
+  # and `rates --check` will pick the synced rate up automatically.
+  # $2.50/$15.00 verified 2026-08-10 (getmaxim.ai bifrost calculator);
+  # cached-input unpublished, so the OpenAI convention of 0.1x input applies.
+  codex-auto-review:
+    input_per_m: 2.50
+    cached_input_per_m: 0.25
+    cache_write_per_m: 2.50
+    output_per_m: 15.00
   gpt-5.4:
     input_per_m: 2.50
     cached_input_per_m: 0.25
