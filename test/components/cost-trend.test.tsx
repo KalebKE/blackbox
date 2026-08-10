@@ -22,8 +22,9 @@ describe("CostTrendChart pending week", () => {
   it("says how many deliveries are still ripening and when they can be judged", () => {
     const svg = render([...settled, { week: "2026-08-03", costPerClean: null, clean: 0, pending: 337 }]);
     expect(svg).toContain("337");
-    // A week starting 8/3 has its first judgeable delivery seven days later.
-    expect(svg).toContain("8/10");
+    // A week starting 8/3 is judgeable once its LAST delivery has aged out:
+    // seven days of deliveries plus the seven-day rework window.
+    expect(svg).toContain("8/17");
   });
 
   it("does not claim a value for the pending week", () => {

@@ -699,8 +699,9 @@ export function priceVsFirstPass(
 
 export interface CostTrendWeek {
   week: string;
-  /** Window spend that week ÷ clean deliveries that week; null when the
-   *  week has no settled clean deliveries (pending weeks refuse a rate). */
+  /** Window spend that week ÷ clean deliveries that week; null until the
+   *  week has FULLY aged out — see costTrend for why a partly-settled week
+   *  cannot be divided. */
   costPerClean: number | null;
   clean: number;
   reworked: number;
@@ -740,11 +741,25 @@ export function costTrend(
       weeks.set(wk, acc);
     }
 
+    // A week is judgeable only once its LAST delivery has cleared the rework
+    // window: weekStart + one week of deliveries + one window of settling.
+    //
+    // Dividing earlier mixes a complete numerator by a partial denominator.
+    // Seen live: a week held 414 deliveries with 401 still inside the window,
+    // so the whole week's $10,098 was divided by the 5 that had settled clean
+    // and the chart printed $2,020/clean beside an $86 KPI. The rate was not
+    // wrong about those five — it was answering a different question than the
+    // one the axis claims.
+    const judgeableBefore = Date.now() - (7 + REWORK_WINDOW_DAYS) * 86_400_000;
+
     return [...weeks.entries()]
       .sort((a, b) => a[0].localeCompare(b[0]))
       .map(([week, w]) => ({
         week,
-        costPerClean: w.clean > 0 ? round2(w.usd / w.clean) : null,
+        costPerClean:
+          w.clean > 0 && Date.parse(week + "T00:00:00") <= judgeableBefore
+            ? round2(w.usd / w.clean)
+            : null,
         clean: w.clean,
         reworked: w.reworked,
         pending: w.pending,

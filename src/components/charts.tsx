@@ -1533,8 +1533,12 @@ function pendingTail(
   return {
     from: tail[0].week,
     deliveries,
-    // The week's earliest delivery becomes judgeable one full window later.
-    judgeable: new Date(first + REWORK_WINDOW_DAYS * 86_400_000).toISOString().slice(0, 10),
+    // A week is judgeable once its LAST delivery has cleared the window:
+    // seven days of deliveries plus one window of settling. Quoting the
+    // earlier date promised a number that would not arrive.
+    judgeable: new Date(first + (7 + REWORK_WINDOW_DAYS) * 86_400_000)
+      .toISOString()
+      .slice(0, 10),
   };
 }
 

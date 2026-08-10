@@ -603,6 +603,41 @@ describe("costTrend", () => {
     expect(pendingWeek.costPerClean).toBeNull();
   });
 
+  it("refuses a rate for any week that has not fully aged out", () => {
+    // The failure this guards, seen live: a week held 414 deliveries, 401 of
+    // them still inside the rework window. The numerator was the WHOLE week's
+    // spend, the denominator only the 5 that had settled clean, and the chart
+    // printed $2,020/clean beside an $86 KPI. A week is judgeable only once
+    // its LAST delivery has aged out — weekStart + 2 windows, not one.
+    // The discriminating case has to be built explicitly: a delivery that has
+    // ITSELF settled, sitting in a week that has not finished aging. Fixed
+    // day-offsets cannot guarantee that — which week a given offset lands in
+    // depends on today's weekday.
+    const lastWeekStart = new Date();
+    lastWeekStart.setHours(0, 30, 0, 0);
+    lastWeekStart.setDate(lastWeekStart.getDate() - 7);
+    lastWeekStart.setDate(lastWeekStart.getDate() - ((lastWeekStart.getDay() + 6) % 7));
+    const settledButRecentWeek = lastWeekStart.toISOString();
+
+    usage(2, daysAgo(30), "p0");
+    delivery("proj@old", daysAgo(30));
+    usage(100, settledButRecentWeek, "p1");
+    delivery("proj@midweek", settledButRecentWeek);
+    usage(100, daysAgo(2), "p2");
+    delivery("proj@young", daysAgo(2));
+
+    const horizon = Date.now() - 2 * REWORK_WINDOW_DAYS * 86_400_000;
+    for (const w of costTrend("all", null, store)) {
+      const started = Date.parse(w.week + "T00:00:00");
+      if (started > horizon) {
+        expect(w.costPerClean, `week ${w.week} is too recent to judge`).toBeNull();
+      }
+    }
+    // ...and a week well past the horizon still reports normally.
+    const old = costTrend("all", null, store).find((w) => Date.parse(w.week + "T00:00:00") <= horizon);
+    expect(old?.costPerClean).toBeCloseTo(2, 2);
+  });
+
   it("a reworked delivery's dollars stay in its week's numerator", () => {
     usage(2, daysAgo(40), "r1");
     delivery("proj@ok", daysAgo(39));
