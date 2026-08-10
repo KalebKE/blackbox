@@ -32,7 +32,7 @@ import {
   costOfOutput,
   costTrend,
   paretoFrontier,
-  priceVsFirstPass,
+  priceVsLocalFirstPass,
 } from "@/lib/completion";
 import { memoByStoreVersion } from "@/lib/memo";
 import { storePath, withStoreSnapshot } from "@/lib/store";
@@ -243,7 +243,7 @@ export function pageData(
   /** Hole in crew's event history (archive end -> live start), if any. */
   crewGap: { from: string; to: string } | null;
   /** Two-axis join: $/clean (git+telemetry) × CI first-pass (crew gates). */
-  priceFirstPass: ReturnType<typeof priceVsFirstPass>;
+  priceFirstPass: ReturnType<typeof priceVsLocalFirstPass>;
   /** Per-model local test/build first-pass rate, from harness hooks. */
   localFirstPass: ReturnType<typeof localFirstPassByArm>;
   /** The day "all time" was clamped to, for the UI to state plainly. */
@@ -277,7 +277,10 @@ export function pageData(
     crewGap,
     // Two-axis join: memoized cost data × fresh crew gates. Lives out here
     // with the other events.db read for the same reason outcomes does.
-    priceFirstPass: priceVsFirstPass(data.arms, qualityByModel(windowDays)),
+    // Arm-level: both axes at (model, effort) grain. CI first-pass cannot be
+    // split by effort — crew records none — so it stays the independent
+    // cross-check in Outcome Anchors rather than this chart's y axis.
+    priceFirstPass: priceVsLocalFirstPass(data.arms, localFirstPassByArm(resolved).models),
     // Hook-captured outcomes. Read fresh like the crew anchors: the events
     // file is tailed continuously, so a memoized copy would lag the store.
     localFirstPass: localFirstPassByArm(resolved),

@@ -1286,12 +1286,17 @@ export function PriceFirstPassChart({
   deflate,
 }: {
   points: {
+    /** "model / effort" — the label drawn beside the dot. */
+    arm: string;
     model: string;
+    effort: string;
     family: string;
     costPerClean: number;
     n: number;
-    ciRate: number;
-    ciN: number;
+    /** Local first-pass rate (0-1). */
+    rate: number;
+    /** Local checks behind the rate — the evidence the dot area encodes. */
+    runs: number;
     listPriced: boolean;
   }[];
   deflate?: Record<string, number>;
@@ -1309,7 +1314,7 @@ export function PriceFirstPassChart({
     return (
       <svg viewBox={`0 0 ${w} 60`} style={svgStyle}>
         <text x={0} y={30} fontSize={13} fill="#5c5c64">
-          no model clears both sample floors yet
+          no arm clears both sample floors yet
         </text>
       </svg>
     );
@@ -1338,12 +1343,12 @@ export function PriceFirstPassChart({
     for (const m of [1, 5]) if (d * m >= lo && d * m <= hi) ticks.push(d * m);
   }
 
-  const maxCiN = Math.max(...points.map((p) => p.ciN), 1);
-  const rOf = (n: number) => 5 + 8 * Math.sqrt(Math.min(n, maxCiN) / maxCiN);
+  const maxRuns = Math.max(...points.map((p) => p.runs), 1);
+  const rOf = (n: number) => 5 + 8 * Math.sqrt(Math.min(n, maxRuns) / maxRuns);
 
   // Push labels apart vertically; at ≤10 points this always resolves.
   const GAP = 22;
-  const placed = [...points].map((p) => ({ p, y: sy(p.ciRate) })).sort((a, b) => a.y - b.y);
+  const placed = [...points].map((p) => ({ p, y: sy(p.rate) })).sort((a, b) => a.y - b.y);
   for (let k = 1; k < placed.length; k++) {
     if (placed[k].y - placed[k - 1].y < GAP) placed[k].y = placed[k - 1].y + GAP;
   }
@@ -1374,7 +1379,7 @@ export function PriceFirstPassChart({
       ))}
       {/* The whole read, in two arrows. */}
       <text x={padL + 6} y={padT - 14} fontSize={13} fill="#8a8a92">
-        ↑ passes CI on the first try
+        ↑ passes its own checks on the first try
       </text>
       <text x={padL + 6} y={h - padB + 36} fontSize={13} fill="#8a8a92">
         ← cheaper per shipped commit
@@ -1386,12 +1391,12 @@ export function PriceFirstPassChart({
         const col = FAMILY_COLOR[p.family] ?? FAMILY_COLOR.other;
         const cx = lx(effOf(p));
         const listX = lx(p.costPerClean);
-        const cy = sy(p.ciRate);
-        const r = rOf(p.ciN);
+        const cy = sy(p.rate);
+        const r = rOf(p.runs);
         const flip = cx > w - padR - 160;
         const labX = flip ? cx - r - 8 : cx + r + 8;
         return (
-          <g key={p.model}>
+          <g key={p.arm}>
             {listX - cx > 1 && (
               <g>
                 <line
@@ -1426,6 +1431,7 @@ export function PriceFirstPassChart({
               fill="#ededf0"
             >
               {p.model.replace(/^claude-/, "").replace(/-\d{8}$/, "")}
+              {p.effort !== "—" && <tspan fill="#8a8a92"> · {p.effort}</tspan>}
             </text>
           </g>
         );

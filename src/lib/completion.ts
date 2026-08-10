@@ -697,6 +697,64 @@ export function priceVsFirstPass(
   return out.sort((a, b) => a.costPerClean - b.costPerClean);
 }
 
+export interface ArmPricePoint {
+  /** "model / effort", the same label armPerformance uses. */
+  arm: string;
+  model: string;
+  effort: string;
+  family: string;
+  costPerClean: number;
+  /** Share-weighted deliveries behind the price. */
+  n: number;
+  /** Local first-pass rate for this arm. */
+  rate: number;
+  /** Local test/build runs behind the rate — the evidence. */
+  runs: number;
+  listPriced: boolean;
+}
+
+/**
+ * Two ways to win, at ARM grain: price per clean delivery against the arm's
+ * own local first-pass rate.
+ *
+ * The CI-gate version of this chart is stuck at model grain — crew's
+ * node_executions records no effort, so every arm of a model would repeat one
+ * rate. Both axes here are arm-level and neither needs the pipeline: cost
+ * comes from git plus our own token telemetry, correctness from the harness
+ * hooks. CI remains on the page as an independent cross-check in Outcome
+ * Anchors, where its model grain is the honest one.
+ */
+export function priceVsLocalFirstPass(
+  arms: ArmRow[],
+  first: { model: string; effort: string; rate: number; attempts: number }[],
+): ArmPricePoint[] {
+  const rateByArm = new Map(first.map((f) => [`${f.model} / ${f.effort}`, f]));
+
+  const out: ArmPricePoint[] = [];
+  for (const a of arms) {
+    if (!a.reliable || a.cost_per_clean === null) continue;
+    const f = rateByArm.get(a.arm);
+    if (f === undefined) continue;
+    const family = a.model.startsWith("claude")
+      ? "anthropic"
+      : a.model.startsWith("gpt") || a.model.startsWith("codex")
+        ? "openai"
+        : "other";
+    out.push({
+      arm: a.arm,
+      model: a.model,
+      effort: f.effort,
+      family,
+      costPerClean: a.cost_per_clean,
+      n: round2(a.n),
+      rate: f.rate,
+      runs: f.attempts,
+      listPriced: !METERED_MODEL_PREFIXES.some((p) => a.model.startsWith(p)),
+    });
+  }
+  return out.sort((x, y) => x.costPerClean - y.costPerClean);
+}
+
 export interface CostTrendWeek {
   week: string;
   /** Window spend that week ÷ clean deliveries that week; null until the

@@ -273,12 +273,16 @@ export default async function EfficiencyPage({
             </span>
           </div>
           <div className="chart-label">
-            Two Ways to Win — price vs first-pass correctness
+            Two Ways to Win — price vs first-pass correctness, by arm
           </div>
           <PriceFirstPassChart points={priceFirstPass} deflate={deflate} />
           <div className="caption">
-            Up-and-left is the winner&apos;s corner. Dot size = evidence (CI runs
-            behind the point).{" "}
+            Up-and-left is the winner&apos;s corner. One point per (model,
+            effort); dot size = evidence (local checks behind the point).
+            Correctness here is the agent&apos;s own tests and builds, which is
+            the only correctness signal that carries effort — the pipeline
+            records none on a CI gate, so CI stays a separate cross-check in
+            Outcome Anchors.{" "}
             {effective === null
               ? "Prices are list — you pay subscriptions, so read $ as \u201cat most.\u201d"
               : "Solid dot = what you actually pay (subscription-deflated); faint ring = list price."}
