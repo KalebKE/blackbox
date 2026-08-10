@@ -285,11 +285,12 @@ export default async function EfficiencyPage({
           </div>
         <div className="chart-card" style={{ marginTop: 14 }}>
           <div className="chart-label">
-            Passes Its Own Checks First Try
+            Passes Its Own Checks First Try — by model and effort
           </div>
           <LocalFirstPassChart
             rows={localFirstPass.models.map((m) => ({
               model: m.model,
+              effort: m.effort,
               rate: m.rate,
               passed: m.passed,
               attempts: m.attempts,
@@ -299,7 +300,8 @@ export default async function EfficiencyPage({
           <div className="caption">
             → higher is better. The agent&apos;s own test and build runs, scored
             before git or CI ever sees the work — so this axis owes nothing to
-            either.{" "}
+            either. Split by requested effort where the harness reports one;
+            Claude Code reports none, so its models are one arm each.{" "}
             {localFirstPass.failuresObserved
               ? `Counted from ${localFirstPass.from?.slice(0, 10)}, when failures began being recorded.`
               : "No failure has been recorded yet, so a perfect score here is unproven rather than earned."}

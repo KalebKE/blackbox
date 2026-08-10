@@ -1446,7 +1446,15 @@ export function PriceFirstPassChart({
 export function LocalFirstPassChart({
   rows,
 }: {
-  rows: { model: string; rate: number; passed: number; attempts: number; sessions: number }[];
+  rows: {
+    model: string;
+    /** Requested effort; "—" for harnesses that report none. */
+    effort?: string;
+    rate: number;
+    passed: number;
+    attempts: number;
+    sessions: number;
+  }[];
 }): JSX.Element {
   const w = 1240;
   const labelW = 250;
@@ -1490,9 +1498,12 @@ export function LocalFirstPassChart({
         // Green only once a model is getting it right nine times in ten.
         const col = r.rate >= 0.95 ? "#34d399" : r.rate >= 0.85 ? "#f59e0b" : "#f87171";
         return (
-          <g key={r.model}>
+          <g key={`${r.model} ${r.effort ?? ""}`}>
             <text x={0} y={cy + 5} fontSize={15} fill="#c9c9d0">
               {r.model.replace(/^claude-/, "").replace(/-\d{8}$/, "")}
+              {r.effort && r.effort !== "—" && (
+                <tspan fill="#6b7280"> · {r.effort}</tspan>
+              )}
             </text>
             <rect x={x0} y={cy - 10} width={bw} height={20} fill="#131317" />
             <rect x={x0} y={cy - 10} width={Math.max(bw * r.rate, 2)} height={20} fill={col} fillOpacity={0.85} />

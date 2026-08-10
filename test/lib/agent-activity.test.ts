@@ -5,6 +5,7 @@ import {
   IDLE_CAP_MS,
   activitySummary,
   localFirstPass,
+  localFirstPassByArm,
   outcomeEraStart,
   runsByModel,
   stateIntervals,
@@ -474,5 +475,60 @@ describe("localFirstPass", () => {
     const r = localFirstPass("all", dbPath, 5);
     expect(r.failuresObserved).toBe(false);
     expect(r.models[0].rate).toBe(1);
+  });
+});
+
+describe("localFirstPassByArm", () => {
+  it("splits a model by requested effort and keeps effortless harnesses whole", () => {
+    // Only this axis can carry effort: the pipeline's CI gates record none.
+    withStore((db) => {
+      insertUsageEvents(db, [
+        {
+          ts: "2026-08-09T05:00:00Z", source: "codex", lane: null, agent: "codex",
+          model: "gpt-5.6-luna", session_id: "hi", project: null, input_tokens: 10,
+          output_tokens: 10, cache_read_tokens: 0, cache_write_tokens: 0,
+          reasoning_tokens: 0, cost_usd_reported: null, work_ref: null, raw_ref: null,
+          requested_effort: "xhigh", dedup_key: "arm-u1",
+        },
+        {
+          ts: "2026-08-09T05:00:00Z", source: "codex", lane: null, agent: "codex",
+          model: "gpt-5.6-luna", session_id: "lo", project: null, input_tokens: 10,
+          output_tokens: 10, cache_read_tokens: 0, cache_write_tokens: 0,
+          reasoning_tokens: 0, cost_usd_reported: null, work_ref: null, raw_ref: null,
+          requested_effort: "low", dedup_key: "arm-u2",
+        },
+        {
+          ts: "2026-08-09T05:00:00Z", source: "claude", lane: null, agent: "claude-code",
+          model: "claude-opus-5", session_id: "cc", project: null, input_tokens: 10,
+          output_tokens: 10, cache_read_tokens: 0, cache_write_tokens: 0,
+          reasoning_tokens: 0, cost_usd_reported: null, work_ref: null, raw_ref: null,
+          dedup_key: "arm-u3",
+        },
+      ]);
+      const mk = (session: string, i: number, ok: boolean) => ({
+        ts: "2026-08-09T06:00:00Z", ms: Date.parse("2026-08-09T06:00:00Z"),
+        provider: "codex", session_id: session, agent_id: "main",
+        event: "PostToolUse", tool: "Bash", state: ok ? "success" : "failure",
+        activity: "test", success: ok, cwd: null, dedup_key: `arm-a-${session}-${i}`,
+      });
+      // The era opens with a recorded failure, as production did.
+      insertAgentEvents(db, [
+        { ...mk("hi", 0, false), event: "PostToolUseFailure", ts: "2026-08-09T05:08:14Z" },
+        ...Array.from({ length: 6 }, (_, i) => mk("hi", i + 1, true)),
+        ...Array.from({ length: 5 }, (_, i) => mk("lo", i, false)),
+        ...Array.from({ length: 5 }, (_, i) => mk("cc", i, true)),
+      ]);
+    }, dbPath);
+
+    const arms = localFirstPassByArm("all", dbPath, 5).models;
+    const hi = arms.find((a) => a.effort === "xhigh")!;
+    const lo = arms.find((a) => a.effort === "low")!;
+    const cc = arms.find((a) => a.model === "claude-opus-5")!;
+
+    expect(hi.model).toBe("gpt-5.6-luna");
+    expect(lo.model).toBe("gpt-5.6-luna");
+    expect(hi.rate).toBeGreaterThan(lo.rate);
+    // A harness that reports no effort is one arm, not dropped.
+    expect(cc.effort).toBe("—");
   });
 });

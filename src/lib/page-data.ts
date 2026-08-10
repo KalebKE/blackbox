@@ -23,7 +23,7 @@ import {
 } from "@/lib/discipline";
 import { reworkMatrices, spearman } from "@/lib/quality";
 import { eventsGap, qualityByModel } from "@/lib/crew-queries";
-import { localFirstPass } from "@/lib/agent-activity";
+import { localFirstPassByArm } from "@/lib/agent-activity";
 import { subscriptionPlans } from "@/lib/config";
 import { loadPlans, proratedFee } from "@/lib/subscription-sync";
 import {
@@ -245,7 +245,7 @@ export function pageData(
   /** Two-axis join: $/clean (git+telemetry) × CI first-pass (crew gates). */
   priceFirstPass: ReturnType<typeof priceVsFirstPass>;
   /** Per-model local test/build first-pass rate, from harness hooks. */
-  localFirstPass: ReturnType<typeof localFirstPass>;
+  localFirstPass: ReturnType<typeof localFirstPassByArm>;
   /** The day "all time" was clamped to, for the UI to state plainly. */
   coverageFrom: string | null;
   /** Effective-dollar lane; null until subscriptions are configured. */
@@ -280,7 +280,7 @@ export function pageData(
     priceFirstPass: priceVsFirstPass(data.arms, qualityByModel(windowDays)),
     // Hook-captured outcomes. Read fresh like the crew anchors: the events
     // file is tailed continuously, so a memoized copy would lag the store.
-    localFirstPass: localFirstPass(resolved),
+    localFirstPass: localFirstPassByArm(resolved),
     coverageFrom: era,
     effective:
       effective === null
