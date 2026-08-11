@@ -106,6 +106,15 @@ export default async function EfficiencyPage({
   // Subscription leverage per provider (list$ / effective$), pooled across
   // agents on the same provider — moves the Two Ways to Win dots from list
   // to effective price.
+  // Named, not counted: an arm can have a pass rate and still be unplottable
+  // because the cost axis needs shipped commits. Saying "5 arms" told nobody
+  // anything.
+  const plotted = new Set(priceFirstPass.map((p) => p.arm));
+  const missingFromCost = localFirstPass.models
+    .filter((m) => !plotted.has(`${m.model} / ${m.effort}`))
+    .map((m) => (m.effort === "—" ? m.model : `${m.model} · ${m.effort}`))
+    .slice(0, 4);
+
   const deflate: Record<string, number> = {};
   if (effective !== null) {
     const pool = new Map<string, { list: number; eff: number }>();
@@ -233,7 +242,7 @@ export default async function EfficiencyPage({
 
       {/* MODEL × EFFORT PERFORMANCE */}
       <section className="section">
-        <div className="section-header">Which Arm Earns Its Rate ({windowLabel})</div>
+        <div className="section-header">Which Model Earns Its Rate ({windowLabel})</div>
         <div className="chart-card">
           <div className="legend">
             <span>
@@ -255,11 +264,7 @@ export default async function EfficiencyPage({
             coverage={curve.coverage}
             hidden={curve.hidden}
           />
-          <div className="caption">
-            Flat row = more budget buys nothing. Still-climbing row = keeps
-            converting money into clean work. ◆ = best value. Higher score is
-            better. Routing isn&apos;t random — evidence, not a verdict.
-          </div>
+          <div className="caption">Flat row = more budget buys nothing. ◆ = best value.</div>
         </div>
         <div className="chart-card" style={{ marginTop: 14 }}>
           <div className="legend">
@@ -273,25 +278,17 @@ export default async function EfficiencyPage({
             </span>
           </div>
           <div className="chart-label">
-            Two Ways to Win — price vs first-pass correctness, by arm
+            Two Ways to Win — price vs first-pass correctness
           </div>
           <PriceFirstPassChart points={priceFirstPass} deflate={deflate} />
           <div className="caption">
-            Up-and-left is the winner&apos;s corner. One point per (model,
-            effort); dot size = evidence (local checks behind the point).
-            Correctness here is the agent&apos;s own tests and builds, which is
-            the only correctness signal that carries effort — the pipeline
-            records none on a CI gate, so CI stays a separate cross-check in
-            Outcome Anchors.{" "}
-            {localFirstPass.models.length > priceFirstPass.length &&
-              `${localFirstPass.models.length - priceFirstPass.length} arm(s) have a first-pass rate but too few deliveries to price, so they cannot be placed on the cost axis. `}
-            {effective === null
-              ? "Prices are list — you pay subscriptions, so read $ as \u201cat most.\u201d"
-              : "Solid dot = what you actually pay (subscription-deflated); faint ring = list price."}
+            Up-and-left wins. Bigger dot = more checks behind it.{" "}
+            {missingFromCost.length > 0 &&
+              `Not shown: ${missingFromCost.join(", ")} — too few shipped commits to price.`}
           </div>
         <div className="chart-card" style={{ marginTop: 14 }}>
           <div className="chart-label">
-            Passes Its Own Checks First Try — by model and effort
+            Passes Its Own Checks First Try
           </div>
           <LocalFirstPassChart
             rows={localFirstPass.models.map((m) => ({
@@ -304,19 +301,8 @@ export default async function EfficiencyPage({
             }))}
           />
           <div className="caption">
-            → higher is better. The agent&apos;s own test and build runs, scored
-            before git or CI ever sees the work — so this axis owes nothing to
-            either. Split by requested effort where the harness reports one;
-            Claude Code reports none, so its models are one arm each.{" "}
-            {localFirstPass.failuresObserved
-              ? `Counted from ${localFirstPass.from?.slice(0, 10)}, when failures began being recorded.`
-              : "No failure has been recorded yet, so a perfect score here is unproven rather than earned."}
-            {localFirstPass.excluded > 0 &&
-              ` ${localFirstPass.excluded} earlier runs excluded — the emitter could not see failures then.`}
-            {localFirstPass.belowFloor > 0 &&
-              ` ${localFirstPass.belowFloor} model(s) hidden below the 5-check floor.`}
-            {localFirstPass.ambiguous > 0 &&
-              ` ${localFirstPass.ambiguous} run(s) had two models active at once — attribution is a guess there.`}
+            → higher is better. The agent&apos;s own tests and builds, before git
+            or CI sees them.
           </div>
         </div>
         </div>

@@ -1261,7 +1261,7 @@ export function CostCurveHeatmap({
       })}
       <text x={0} y={h - 6} fontSize={12} fill="#5c5c64">
         covers {fmtCount(coverage.covered)} of {fmtCount(coverage.settled)} deliveries
-        {hidden > 0 ? ` · ${hidden} small arm${hidden === 1 ? "" : "s"} hidden` : ""}
+        {hidden > 0 ? ` · ${hidden} rarely-used hidden` : ""}
       </text>
     </svg>
   );
@@ -1314,7 +1314,7 @@ export function PriceFirstPassChart({
     return (
       <svg viewBox={`0 0 ${w} 60`} style={svgStyle}>
         <text x={0} y={30} fontSize={13} fill="#5c5c64">
-          no arm clears both sample floors yet
+          nothing has enough data yet
         </text>
       </svg>
     );
