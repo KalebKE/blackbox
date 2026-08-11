@@ -1,5 +1,6 @@
 import type Database from "better-sqlite3";
 import { withStore } from "./store";
+import { creditWeight } from "./credit";
 
 /**
  * Task complexity × agent performance over ALL work (git-only deliveries).
@@ -109,7 +110,7 @@ export function unitModelShares(db: Database.Database, window: QualityWindow): U
   });
   const events = db
     .prepare(
-      `SELECT t.tag AS tag, e.model AS model, e.ts AS ts,
+      `SELECT t.tag AS tag, e.model AS model, e.ts AS ts, e.cwd AS cwd,
               (COALESCE(e.input_tokens,0) + COALESCE(e.output_tokens,0) +
                COALESCE(e.cache_read_tokens,0) + COALESCE(e.cache_write_tokens,0) +
                COALESCE(e.reasoning_tokens,0)) AS tok
@@ -122,6 +123,7 @@ export function unitModelShares(db: Database.Database, window: QualityWindow): U
     tag: string;
     model: string;
     ts: string;
+    cwd: string | null;
     tok: number;
   }[];
 
@@ -136,16 +138,31 @@ export function unitModelShares(db: Database.Database, window: QualityWindow): U
     const evs = eventsByTag.get(tag) ?? [];
     let i = 0;
     for (const unit of unitList) {
+      // Credit follows the WORK: each event's tokens are scaled by its
+      // role's credit weight (implementing 1.0, planning/review reduced —
+      // src/lib/credit.ts) before shares are computed. Dollars elsewhere
+      // stay raw; this only decides who a delivery is credited to.
       const seg = new Map<string, number>();
+      const raw = new Map<string, number>();
       let segTotal = 0;
+      let weightedTotal = 0;
       while (i < evs.length && evs[i].ts <= unit.at) {
-        seg.set(evs[i].model, (seg.get(evs[i].model) ?? 0) + evs[i].tok);
+        const w = creditWeight(evs[i].cwd);
+        seg.set(evs[i].model, (seg.get(evs[i].model) ?? 0) + evs[i].tok * w);
+        raw.set(evs[i].model, (raw.get(evs[i].model) ?? 0) + evs[i].tok);
         segTotal += evs[i].tok;
+        weightedTotal += evs[i].tok * w;
         i += 1;
       }
+      // segTokens stays RAW volume — it answers "how big was this segment",
+      // not "who earned it".
       unit.segTokens = segTotal;
-      if (segTotal > 0) {
-        for (const [model, tok] of seg) unit.shares.set(model, tok / segTotal);
+      if (weightedTotal > 0) {
+        for (const [model, tok] of seg) unit.shares.set(model, tok / weightedTotal);
+      } else if (segTotal > 0) {
+        // Every event down-weighted to zero (e.g. an all-planning segment
+        // under credit.planning: 0). Unweighted shares are truer than none.
+        for (const [model, tok] of raw) unit.shares.set(model, tok / segTotal);
       }
     }
   }

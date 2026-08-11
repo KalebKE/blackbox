@@ -84,6 +84,7 @@ The full commented reference is [`data/config.example.yaml`](../data/config.exam
 | `pricing.path` | `BLACKBOX_PRICING` | `data/pricing.yaml` | per-model $/M rates + local shadow rates |
 | `store.agent_events` | `BLACKBOX_AGENT_EVENTS` | `~/.blackbox/agent-events.jsonl` | hook-dropped agent lifecycle events (`blackbox hooks install`) |
 | `subscriptions` | — | `{}` | agent → plan id (e.g. `claude-code: claude-max-20x`); turns list-$ into effective-$ on the dashboard. Catalog cached at `~/.blackbox/subscription-plans.json` (`BLACKBOX_SUBS_CACHE`), refreshed by `blackbox rates --check` |
+| `credit.planning` / `credit.review` | — | `0.25` / `0.25` | delivery-credit weight for non-implementing pipeline roles (0..1); implementing is pinned at 1.0 |
 | `judge.url / model` | `BLACKBOX_JUDGE_URL/KEY` | localhost:4000, `gemini-flash` | optional LLM-as-judge |
 | `integrations.skeleton_crew.root` | `BLACKBOX_EVENTS_DB` (db path) | `~/.skeleton-crew` | optional pipeline integration; absent = everything interactive |
 | `agent_loop.bearer_token` | `BLACKBOX_AGENT_LOOP_TOKEN` | unset | Bearer token for Agent Loop ingestion/evidence API |

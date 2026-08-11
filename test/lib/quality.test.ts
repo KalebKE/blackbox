@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import fs from "node:fs";
 import path from "node:path";
 import { tmpDir } from "../helpers/tmp";
-import { reworkMatrices, spearman } from "@/lib/quality";
+import { reworkMatrices, spearman, unitModelShares } from "@/lib/quality";
+import { clearConfigCache } from "@/lib/config";
 import { parseVerdict, runJudge, calibrate } from "@/lib/judge";
 import {
   insertEventTags,
@@ -37,7 +39,7 @@ function seedUnit(ref: string, over: object = {}): void {
   }, store);
 }
 
-function seedUsage(model: string, tok: number, ts: string, dedup: string): void {
+function seedUsage(model: string, tok: number, ts: string, dedup: string, cwd?: string): void {
   withStore((db) => {
     const n = insertUsageEvents(db, [
       {
@@ -46,6 +48,7 @@ function seedUsage(model: string, tok: number, ts: string, dedup: string): void 
         agent: "claude-code",
         model,
         input_tokens: tok,
+        cwd: cwd ?? null,
         dedup_key: dedup,
       },
     ]);
@@ -273,5 +276,52 @@ describe("spearman", () => {
     ]);
     expect(r).not.toBeNull();
     expect(r!).toBeGreaterThan(0.8);
+  });
+});
+
+describe("role-weighted delivery credit", () => {
+  const WT = (node: string) =>
+    `${process.env.HOME}/.skeleton-crew/worktrees/proj/p1v1-auto-${node}`;
+
+  it("weights shares by role: the implementer out-credits the planner", () => {
+    // Equal tokens; model-a implemented, model-b planned. At planning weight
+    // 0.25 the split is 100 : 25 → 0.8 / 0.2.
+    seedUsage("model-a", 100, "2026-07-10T10:00:00Z", "rc1", WT("implementing"));
+    seedUsage("model-b", 100, "2026-07-10T11:00:00Z", "rc2", WT("planning"));
+    seedUnit("proj@rc");
+
+    const shares = withStore((db) => unitModelShares(db, "all"), store)[0].shares;
+    expect(shares.get("model-a")).toBeCloseTo(0.8, 4);
+    expect(shares.get("model-b")).toBeCloseTo(0.2, 4);
+  });
+
+  const ENVC = process.env.BLACKBOX_CONFIG;
+  afterEach(() => {
+    process.env.BLACKBOX_CONFIG = ENVC;
+    clearConfigCache();
+  });
+
+  it("falls back to raw token shares when every role is down-weighted to zero", () => {
+    // An all-planning segment with planning weight 0 must not lose its
+    // attribution entirely — unweighted shares are truer than none.
+    const p = path.join(tmp.dir, "config.yaml");
+    fs.writeFileSync(p, "credit:\n  planning: 0\n");
+    process.env.BLACKBOX_CONFIG = p;
+    clearConfigCache();
+
+    seedUsage("model-a", 300, "2026-07-10T10:00:00Z", "rz1", WT("planning"));
+    seedUsage("model-b", 100, "2026-07-10T11:00:00Z", "rz2", WT("planning"));
+    seedUnit("proj@rz");
+
+    const u = withStore((db) => unitModelShares(db, "all"), store)[0];
+    expect(u.shares.get("model-a")).toBeCloseTo(0.75, 4);
+    expect(u.shares.get("model-b")).toBeCloseTo(0.25, 4);
+  });
+
+  it("keeps segTokens as raw volume, not weighted volume", () => {
+    seedUsage("model-a", 100, "2026-07-10T10:00:00Z", "rv1", WT("implementing"));
+    seedUsage("model-b", 100, "2026-07-10T11:00:00Z", "rv2", WT("planning"));
+    seedUnit("proj@rv");
+    expect(withStore((db) => unitModelShares(db, "all"), store)[0].segTokens).toBe(200);
   });
 });

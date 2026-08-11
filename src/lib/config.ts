@@ -72,6 +72,13 @@ const configSchema = z
     // agent name -> plan id from the community catalog, e.g.
     //   subscriptions: { claude-code: claude-max-20x, codex: chatgpt-pro }
     subscriptions: z.record(z.string(), z.string()).optional(),
+    // Delivery-credit weights by pipeline role (0..1). Implementing is
+    // pinned at 1.0 — it is the unit the others are measured against.
+    //   credit: { planning: 0.25, review: 0.25 }
+    credit: z
+      .object({ planning: z.number().optional(), review: z.number().optional() })
+      .passthrough()
+      .optional(),
     tags: z
       .object({
         rules: z
@@ -491,6 +498,35 @@ export type SourceName = "claude" | "codex" | "litellm" | "lmstudio";
 /** Whether a scanner should run. Default true; config.yaml can disable. */
 export function sourceEnabled(name: SourceName): boolean {
   return loadConfig().sources?.[name]?.enabled ?? true;
+}
+
+export interface CreditWeights {
+  planning: number;
+  review: number;
+}
+
+const DEFAULT_CREDIT: CreditWeights = { planning: 0.25, review: 0.25 };
+
+/**
+ * Delivery-credit weights for non-implementing pipeline roles. Implementing
+ * work (and anything without a role — interactive sessions, roleless
+ * sources) is always 1.0; these scale the planning-ish and review-ish nodes.
+ * Out-of-range values warn once and fall back, like every other accessor.
+ */
+export function creditWeights(): CreditWeights {
+  const cfg = loadConfig().credit;
+  const pick = (v: number | undefined, name: string, dflt: number): number => {
+    if (v === undefined) return dflt;
+    if (typeof v !== "number" || !Number.isFinite(v) || v < 0 || v > 1) {
+      warnOnce(`credit.${name} must be between 0 and 1 — using default ${dflt}`);
+      return dflt;
+    }
+    return v;
+  };
+  return {
+    planning: pick(cfg?.planning, "planning", DEFAULT_CREDIT.planning),
+    review: pick(cfg?.review, "review", DEFAULT_CREDIT.review),
+  };
 }
 
 export interface CrewIntegration {

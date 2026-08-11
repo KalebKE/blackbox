@@ -320,6 +320,15 @@ off it is strictly dominated. Difficulty is bucketed by DISPERSION (distinct
 directories touched), never by size points — bucketing by the estimator's own
 output would rank arms by the metric under test.
 
+**Credit follows the work.** A delivery's credit is split across models by
+role-weighted token share: implementing work (and interactive sessions)
+counts at full weight; planning-ish and review-ish pipeline nodes count at
+0.25 by default (`credit:` in config.yaml). The role comes from the crew
+worktree path (`…-auto-implementing`). Dollars are never weighted — spend is
+real regardless of role; the weights only decide who a delivery is credited
+to. A segment whose every event is down-weighted to zero falls back to raw
+token shares.
+
 **Effective dollars.** Every price above is a LIST price, and both major
 agents here are subscription-billed — list-$ is an upper bound, not cash.
 Declare what you actually pay in `config.yaml` and the dashboard adds the

@@ -10,6 +10,7 @@ import {
   type UnitShares,
 } from "./quality";
 import { windowCutoffIso } from "./metrics";
+import { creditWeight } from "./credit";
 
 /**
  * Cost of OUTPUT — what a completed piece of work costs, failures included.
@@ -79,8 +80,10 @@ const round2 = (n: number): number => Math.round(n * 100) / 100;
 interface Priced {
   unit: UnitShares;
   usd: number;
-  /** arm key -> { usd, tok } within this unit's segment. */
-  arms: Map<string, { usd: number; tok: number }>;
+  /** arm key -> { usd, tok, wtok } within this unit's segment. `wtok` is
+   *  tokens scaled by the role's credit weight (src/lib/credit.ts) — the
+   *  basis for delivery CREDIT. `tok` stays raw; `usd` stays real money. */
+  arms: Map<string, { usd: number; tok: number; wtok: number }>;
 }
 
 /**
@@ -145,7 +148,8 @@ function pricedSegments(
               COALESCE(e.input_tokens,0) i, COALESCE(e.output_tokens,0) o,
               COALESCE(e.cache_read_tokens,0) cr, COALESCE(e.cache_write_tokens,0) cw,
               COALESCE(e.cache_write_1h_tokens,0) cw1, COALESCE(e.reasoning_tokens,0) r,
-              e.requested_effort AS effort, e.cost_usd_reported AS reported
+              e.requested_effort AS effort, e.cost_usd_reported AS reported,
+              e.cwd AS cwd
        FROM usage_events e
        WHERE ${preds.join(" AND ")}
        ORDER BY tag, e.ts`,
@@ -164,6 +168,7 @@ function pricedSegments(
     r: number;
     effort: string | null;
     reported: number | null;
+    cwd: string | null;
   }[];
 
   const priceOf = (row: (typeof rows)[number]): number => {
@@ -209,15 +214,17 @@ function pricedSegments(
     let i = 0;
     for (const unit of list) {
       let usd = 0;
-      const arms = new Map<string, { usd: number; tok: number }>();
+      const arms = new Map<string, { usd: number; tok: number; wtok: number }>();
       while (i < evs.length && evs[i].ts <= unit.at) {
         const row = evs[i];
         const cost = priceOf(row);
         usd += cost;
         const key = armKey(row.model, row.effort);
-        const acc = arms.get(key) ?? { usd: 0, tok: 0 };
+        const acc = arms.get(key) ?? { usd: 0, tok: 0, wtok: 0 };
+        const tok = row.i + row.o + row.cr + row.cw + row.r;
         acc.usd += cost;
-        acc.tok += row.i + row.o + row.cr + row.cw + row.r;
+        acc.tok += tok;
+        acc.wtok += tok * creditWeight(row.cwd);
         arms.set(key, acc);
         i += 1;
       }
@@ -417,12 +424,15 @@ export function armPerformance(
       const isClean = p.unit.rework_ref === null;
       const bucket = dispersionBucket(p.unit.dirs);
       const segTok = [...p.arms.values()].reduce((t, a) => t + a.tok, 0);
+      // Credit basis: role-weighted tokens; a segment whose every event is
+      // down-weighted to zero falls back to raw volume (see credit.ts).
+      const segWtok = [...p.arms.values()].reduce((t, a) => t + a.wtok, 0);
 
       for (const [arm, a] of p.arms) {
         const row = acc.get(arm) ?? { n: 0, clean: 0, usd: 0, cells: new Map() };
         row.usd += a.usd; // dollars count regardless of settlement
         if (settled && segTok > 0) {
-          const share = a.tok / segTok;
+          const share = segWtok > 0 ? a.wtok / segWtok : a.tok / segTok;
           row.n += share;
           if (isClean) row.clean += share;
           const cell = row.cells.get(bucket) ?? { n: 0, clean: 0 };
@@ -575,9 +585,11 @@ export function costCurve(
       const clean = p.unit.rework_ref === null;
       const segTok = [...p.arms.values()].reduce((t, a) => t + a.tok, 0);
       if (segTok <= 0) continue;
+      const segWtok = [...p.arms.values()].reduce((t, a) => t + a.wtok, 0);
       covered += 1;
       for (const [arm, a] of p.arms) {
-        const share = a.tok / segTok;
+        // Same credit basis as armPerformance: role-weighted, raw fallback.
+        const share = segWtok > 0 ? a.wtok / segWtok : a.tok / segTok;
         const row = acc.get(arm) ?? { n: 0, costs: [] };
         row.n += share;
         // The arm's own slice of this delivery — BOTH its cost and its

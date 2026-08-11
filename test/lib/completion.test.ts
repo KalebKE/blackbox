@@ -301,6 +301,7 @@ describe("armPerformance", () => {
     tokensM: number,
     ts: string,
     dedup: string,
+    cwd?: string,
   ) => {
     withStore((db) => {
       const n = insertUsageEvents(db, [
@@ -311,6 +312,7 @@ describe("armPerformance", () => {
           model,
           requested_effort: effort,
           input_tokens: tokensM * 1_000_000,
+          cwd: cwd ?? null,
           dedup_key: dedup,
         },
       ]);
@@ -648,6 +650,59 @@ describe("costTrend", () => {
     const wk = costTrend("all", null, store).find((w) => w.clean > 0)!;
     // $8 total that week ÷ 1 clean — failure-inclusive within the bucket.
     expect(wk.costPerClean).toBeCloseTo(8, 2);
+  });
+});
+
+describe("role-weighted arm credit", () => {
+  const WT = (node: string) =>
+    `${process.env.HOME}/.skeleton-crew/worktrees/proj/p1v1-auto-${node}`;
+
+  it("reweights per-arm n while leaving per-arm dollars raw", () => {
+    // Equal tokens, equal dollars. model-a implemented; model-b planned.
+    // Credit (n) splits 0.8/0.2 at planning weight 0.25 — dollars stay 50/50,
+    // because the planner's tokens cost real money whoever gets the credit.
+    withStore((db) => {
+      // model-b needs its own rate or its dollars are legitimately $0 and
+      // the "dollars stay raw" claim would be vacuous.
+      upsertModelRate(db, {
+        model: "model-b",
+        input_per_m: 1,
+        output_per_m: 1,
+        cache_read_per_m: 1,
+        cache_write_per_m: 1,
+      });
+      const seed = (model: string, dedup: string, cwd: string) => {
+        insertUsageEvents(db, [
+          {
+            ts: daysAgo(40),
+            source: "claude",
+            agent: "claude-code",
+            model,
+            requested_effort: "high",
+            input_tokens: 1_000_000,
+            cwd,
+            dedup_key: dedup,
+          },
+        ]);
+        const id = (
+          db.prepare("SELECT id FROM usage_events WHERE dedup_key = ?").get(dedup) as {
+            id: number;
+          }
+        ).id;
+        insertEventTags(db, id, ["proj"]);
+      };
+      seed("model-a", "rw1", WT("implementing"));
+      seed("model-b", "rw2", WT("planning"));
+    }, store);
+    delivery("proj@rw", daysAgo(39));
+
+    const arms = armPerformance("all", null, store);
+    const a = arms.find((x) => x.arm.startsWith("model-a"))!;
+    const b = arms.find((x) => x.arm.startsWith("model-b"))!;
+    expect(a.n).toBeCloseTo(0.8, 4);
+    expect(b.n).toBeCloseTo(0.2, 4);
+    expect(a.usd).toBeCloseTo(1, 4);
+    expect(b.usd).toBeCloseTo(1, 4);
   });
 });
 
