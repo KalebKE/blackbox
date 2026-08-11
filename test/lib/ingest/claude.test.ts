@@ -43,6 +43,7 @@ function assistantMsg(
   model: string,
   usage: Record<string, number>,
   content?: unknown[],
+  effort?: string,
 ): object {
   return {
     type: "assistant",
@@ -50,6 +51,7 @@ function assistantMsg(
     requestId: reqId,
     timestamp: "2026-07-01T12:00:00.000Z",
     sessionId: "sess-1",
+    ...(effort ? { effort } : {}),
     message: { id: msgId, model, usage, ...(content ? { content } : {}) },
   };
 }
@@ -64,6 +66,32 @@ function writeJsonl(rel: string, lines: object[]): string {
 const crewCwd = path.join(os.homedir(), ".skeleton-crew/worktrees/billfold/bf1v2-auto-implementing");
 
 describe("claude scanner", () => {
+  it("records the requested effort, so Claude arms are not all one bucket", () => {
+    // Claude Code puts `effort` at the top level of every assistant record,
+    // alongside the usage it is billed for — 2,816 of them in one real
+    // transcript. Only the codex scanner read it, so every Claude model
+    // collapsed to a single "—" arm and no per-effort comparison was possible
+    // for the harness doing most of the work.
+    writeJsonl("p/effort.jsonl", [
+      assistantMsg(crewCwd, "m-eff", "r-eff", "claude-opus-5", { input_tokens: 10 }, undefined, "high"),
+      assistantMsg(crewCwd, "m-non", "r-non", "claude-opus-5", { input_tokens: 10 }),
+    ]);
+    scan({ root, storePath: store });
+
+    const rows = withStore(
+      (db) =>
+        db
+          .prepare("SELECT dedup_key, requested_effort FROM usage_events ORDER BY dedup_key")
+          .all() as { dedup_key: string; requested_effort: string | null }[],
+      store,
+    );
+    const withEffort = rows.find((r) => r.dedup_key.includes("m-eff"))!;
+    const without = rows.find((r) => r.dedup_key.includes("m-non"))!;
+    expect(withEffort.requested_effort).toBe("high");
+    // A record that reports none stays null rather than being invented.
+    expect(without.requested_effort).toBeNull();
+  });
+
   it("records the 1h slice of cache creation, keeping cache_write as the total", () => {
     writeJsonl("p/ttl.jsonl", [
       assistantMsg(crewCwd, "m1", "r1", "claude-opus-5", {

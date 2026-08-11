@@ -165,6 +165,12 @@ function rowFrom(obj: Record<string, unknown>, msg: Record<string, unknown>): Us
     reasoning_tokens: 0,
     thinking_chars: chars,
     thinking_turns: turns,
+    // Claude Code carries the effort at the TOP LEVEL of the assistant
+    // record, beside the usage it is billed for — not inside `message` like
+    // the model. Only codex's scanner read an effort, so every Claude model
+    // collapsed into a single "—" arm and the harness doing most of the work
+    // was the one that could not be compared across efforts.
+    requested_effort: typeof obj.effort === "string" && obj.effort !== "" ? obj.effort : null,
     cost_usd_reported: null,
     work_ref: attr.work_ref,
     raw_ref: cwd,

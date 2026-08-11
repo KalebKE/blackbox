@@ -283,6 +283,8 @@ export default async function EfficiencyPage({
             the only correctness signal that carries effort — the pipeline
             records none on a CI gate, so CI stays a separate cross-check in
             Outcome Anchors.{" "}
+            {localFirstPass.models.length > priceFirstPass.length &&
+              `${localFirstPass.models.length - priceFirstPass.length} arm(s) have a first-pass rate but too few deliveries to price, so they cannot be placed on the cost axis. `}
             {effective === null
               ? "Prices are list — you pay subscriptions, so read $ as \u201cat most.\u201d"
               : "Solid dot = what you actually pay (subscription-deflated); faint ring = list price."}
