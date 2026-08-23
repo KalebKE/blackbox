@@ -101,6 +101,48 @@ export function armKey(model: string | null, effort: string | null): string {
  * walked, but keeping token BUCKETS per model instead of shares — cost needs
  * per-bucket rates, and a share has already thrown that away.
  */
+/**
+ * Shared base for the four cost aggregates. `unitModelShares` (~2.8s at window=all) and
+ * `pricedSegments` (~9s) were each computed FOUR times per page — once inside
+ * armPerformance, costTrend, costOfOutput and costCurve — with identical arguments, for
+ * ~35s of the page's 82s spent recomputing the same numbers.
+ *
+ * Cached per (window, tag) against the connection object, so the entry lives exactly as
+ * long as the surrounding `withStoreSnapshot` does: within a snapshot the four callers
+ * share one connection and one deferred read transaction, so a base computed once is by
+ * construction the consistent view that snapshot exists to guarantee. A later snapshot
+ * opens a new connection and the WeakMap drops the old entry with it.
+ */
+const costBaseCache = new WeakMap<
+  Database.Database,
+  Map<string, { units: UnitShares[]; priced: Priced[]; tailUsd: number; totalUsd: number }>
+>();
+
+function costBase(
+  db: Database.Database,
+  window: QualityWindow,
+  tag: string | null,
+): { units: UnitShares[]; priced: Priced[]; tailUsd: number; totalUsd: number } {
+  let perDb = costBaseCache.get(db);
+  if (perDb === undefined) {
+    perDb = new Map();
+    costBaseCache.set(db, perDb);
+  }
+  const key = `${window}\u001f${tag ?? ""}`;
+  const hit = perDb.get(key);
+  if (hit !== undefined) return hit;
+
+  const rates = allModelRates(db);
+  const epochs = rateEpochs(rates);
+  const all = unitModelShares(db, window);
+  const units = tag === null ? all : all.filter((u) => u.project.toLowerCase() === tag);
+  const { priced, tailUsd, totalUsd } = pricedSegments(db, units, window, tag, rates, epochs);
+
+  const base = { units, priced, tailUsd, totalUsd };
+  perDb.set(key, base);
+  return base;
+}
+
 function pricedSegments(
   db: Database.Database,
   units: UnitShares[],
@@ -253,12 +295,7 @@ export function costOfOutput(
   dbPath?: string,
 ): CostOfOutput {
   return withStore((db) => {
-    const rates = allModelRates(db);
-    const epochs = rateEpochs(rates);
-    const all = unitModelShares(db, window);
-    const units = tag === null ? all : all.filter((u) => u.project.toLowerCase() === tag);
-
-    const { priced, tailUsd, totalUsd } = pricedSegments(db, units, window, tag, rates, epochs);
+    const { units, priced, tailUsd, totalUsd } = costBase(db, window, tag);
 
     const cutoff = Date.now() - REWORK_WINDOW_DAYS * 86_400_000;
     let clean = 0;
@@ -403,11 +440,7 @@ export function armPerformance(
   dbPath?: string,
 ): ArmRow[] {
   return withStore((db) => {
-    const rates = allModelRates(db);
-    const epochs = rateEpochs(rates);
-    const all = unitModelShares(db, window);
-    const units = tag === null ? all : all.filter((u) => u.project.toLowerCase() === tag);
-    const { priced } = pricedSegments(db, units, window, tag, rates, epochs);
+    const { units, priced } = costBase(db, window, tag);
 
     const cutoff = Date.now() - REWORK_WINDOW_DAYS * 86_400_000;
     const acc = new Map<
@@ -563,11 +596,7 @@ export function costCurve(
   capUsd?: number,
 ): { cap: number; arms: ArmCurve[]; coverage: { covered: number; settled: number } } {
   return withStore((db) => {
-    const rates = allModelRates(db);
-    const epochs = rateEpochs(rates);
-    const all = unitModelShares(db, window);
-    const units = tag === null ? all : all.filter((u) => u.project.toLowerCase() === tag);
-    const { priced } = pricedSegments(db, units, window, tag, rates, epochs);
+    const { units, priced } = costBase(db, window, tag);
 
     const cutoff = Date.now() - REWORK_WINDOW_DAYS * 86_400_000;
     const acc = new Map<string, { n: number; costs: { usd: number; share: number }[] }>();
@@ -792,11 +821,7 @@ export function costTrend(
   dbPath?: string,
 ): CostTrendWeek[] {
   return withStore((db) => {
-    const rates = allModelRates(db);
-    const epochs = rateEpochs(rates);
-    const all = unitModelShares(db, window);
-    const units = tag === null ? all : all.filter((u) => u.project.toLowerCase() === tag);
-    const { priced } = pricedSegments(db, units, window, tag, rates, epochs);
+    const { units, priced } = costBase(db, window, tag);
     const cutoff = Date.now() - REWORK_WINDOW_DAYS * 86_400_000;
 
     const weeks = new Map<string, { usd: number; clean: number; reworked: number; pending: number }>();

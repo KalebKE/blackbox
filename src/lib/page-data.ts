@@ -270,6 +270,9 @@ export function pageData(
   const outcomes = outcomeRows(windowDays);
   const crewGap = eventsGap();
   const effective = effectiveLane(resolved, windowDays);
+  // Read fresh (the events file is tailed continuously, so a memoized copy would lag),
+  // but ONCE — priceFirstPass and localFirstPass both need it and both used to call it.
+  const localFirstPass = localFirstPassByArm(resolved);
   return {
     ...data,
     outcomes,
@@ -280,10 +283,10 @@ export function pageData(
     // Arm-level: both axes at (model, effort) grain. CI first-pass cannot be
     // split by effort — crew records none — so it stays the independent
     // cross-check in Outcome Anchors rather than this chart's y axis.
-    priceFirstPass: priceVsLocalFirstPass(data.arms, localFirstPassByArm(resolved).models),
+    priceFirstPass: priceVsLocalFirstPass(data.arms, localFirstPass.models),
     // Hook-captured outcomes. Read fresh like the crew anchors: the events
     // file is tailed continuously, so a memoized copy would lag the store.
-    localFirstPass: localFirstPassByArm(resolved),
+    localFirstPass,
     coverageFrom: era,
     effective:
       effective === null

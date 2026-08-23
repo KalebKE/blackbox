@@ -34,19 +34,44 @@ describe("memoByStoreVersion", () => {
     expect(computes).toBe(2);
   });
 
-  it("recomputes after the store file changes", () => {
+  it("recomputes after the store file changes, once the TTL has lapsed", () => {
     let computes = 0;
-    const fn = memoByStoreVersion("t2", (key: string) => {
-      computes++;
-      return computes;
-    });
+    let clock = 0;
+    const fn = memoByStoreVersion("t2", (_key: string) => ++computes, { ttlMs: 1000, now: () => clock });
     expect(fn(storePath, "a")).toBe(1);
     // any write bumps the store version (file/wal stat changes)
     const db = openStore(storePath);
     putOffset(db, "claude", "last_scan_at", "2026-01-01T00:00:00Z");
     db.close();
+    clock += 1001;
     expect(fn(storePath, "a")).toBe(2);
     expect(computes).toBe(2);
+  });
+
+  it("serves a stale result inside the TTL even though the store moved", () => {
+    // The whole point: blackbox ingests continuously, so the store version moves
+    // between renders and the pre-TTL cache never survived a single one. These are
+    // trend aggregates — a minute of lag is invisible, a 40s recompute is not.
+    let computes = 0;
+    let clock = 0;
+    const fn = memoByStoreVersion("t4", (_key: string) => ++computes, { ttlMs: 60_000, now: () => clock });
+    expect(fn(storePath, "a")).toBe(1);
+    const db = openStore(storePath);
+    putOffset(db, "claude", "last_scan_at", "2026-01-02T00:00:00Z");
+    db.close();
+    clock += 59_000;
+    expect(fn(storePath, "a")).toBe(1);
+    expect(computes).toBe(1);
+  });
+
+  it("does not recompute after the TTL when the store did not actually move", () => {
+    let computes = 0;
+    let clock = 0;
+    const fn = memoByStoreVersion("t5", (_key: string) => ++computes, { ttlMs: 1000, now: () => clock });
+    expect(fn(storePath, "a")).toBe(1);
+    clock += 5000;
+    expect(fn(storePath, "a")).toBe(1);
+    expect(computes).toBe(1);
   });
 
   it("treats a missing store as always-recompute rather than throwing", () => {
