@@ -79,7 +79,7 @@ export function installedEmitterPath(): string {
 function sourceEmitterPath(): string {
   // dist/cli/commands/hooks.js and src/cli/commands/hooks.ts are both three
   // levels under the package root.
-  return path.join(__dirname, "..", "..", "..", "hooks", "blackbox_hook.py");
+  return path.join(process.env.BLACKBOX_PACKAGE_ROOT ?? path.resolve(__dirname, "..", "..", ".."), "hooks", "blackbox_hook.py");
 }
 
 export function claudeSettingsPath(): string {

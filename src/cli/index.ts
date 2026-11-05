@@ -10,6 +10,21 @@
  */
 
 const COMMANDS: Record<string, { load: () => Promise<{ run: (argv: string[]) => Promise<number> }>; help: string }> = {
+  telemetry: {load:()=>import("./commands/telemetry"),help:"Import usage from any coding tool: import --file batch.json|- [--json]"},
+  connect: {load:()=>import("./commands/connect"),help:"Connect a machine to a shared team server"},
+  disconnect: {load:()=>import("./commands/disconnect"),help:"Revoke this machine and stop uploads"},
+  collector: {load:()=>import("./commands/collector"),help:"Background telemetry: install|run|status|retry|uninstall"},
+  mcp: {load:()=>import("./commands/mcp"),help:"Run the local stdio MCP server"},
+  team: {load:()=>import("./commands/team"),help:"Team server worker and selected-repository history import"},
+  history: {
+    load: () => import("./commands/history"),
+    help: "PR-only historical reassessment: status | import --dir DIR --budget USD | worker --run-id ID [--workers N] [--priority-linked] | resume --run-id ID [--budget USD] [--retry-transient] [--json]",
+  },
+  efficiency: {load: () => import("./commands/efficiency"), help: "Cached efficiency summary: status|refresh|worker"},
+  deliveries: {
+    load: () => import("./commands/deliveries"),
+    help: "GitHub delivery economics: status | providers | sync | assess | worker | group | link | correct | rebuild | retry [--json]",
+  },
   init: {
     load: () => import("./commands/init"),
     help: "detect sources and write ~/.blackbox/config.yaml  [--force] [--authors a,b] [--points-mode m] [--json]",

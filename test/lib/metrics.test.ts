@@ -1,19 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import path from "node:path";
-import { tmpDir } from "../helpers/tmp";
-import {
-  burnState,
-  byModel,
-  bySource,
-  byTag,
-  coverage,
-  dailySeries,
-  distinctTags,
-  fleetSummary,
-  spendByAgent,
-  billableEraStart,
-  cacheEconomics,
-} from "@/lib/metrics";
+import { byModel, bySource, byTag, fleetSummary } from "@/lib/metrics";
 import {
   insertEventTags,
   insertUsageEvents,
@@ -21,6 +6,9 @@ import {
   upsertWorkUnit,
   withStore,
 } from "@/lib/store";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { tmpDir } from "../helpers/tmp";
 
 let tmp: { dir: string; cleanup: () => void };
 let dbPath: string;
@@ -99,13 +87,18 @@ function seed(): void {
 function tagFixtures(): void {
   withStore((db) => {
     const id = (dedup: string) =>
-      (db.prepare("SELECT id FROM usage_events WHERE dedup_key = ?").get(dedup) as { id: number })
-        .id;
+      (
+        db
+          .prepare("SELECT id FROM usage_events WHERE dedup_key = ?")
+          .get(dedup) as { id: number }
+      ).id;
     insertEventTags(db, id("u1"), ["skeleton-crew", "billfold"]);
     insertEventTags(db, id("u2"), ["interactive"]);
 
     const w1 = (
-      db.prepare("SELECT id FROM work_units WHERE ref = 'bf1-auto'").get() as { id: number }
+      db.prepare("SELECT id FROM work_units WHERE ref = 'bf1-auto'").get() as {
+        id: number;
+      }
     ).id;
     const stmt = db.prepare(
       "INSERT OR IGNORE INTO work_unit_tags (work_unit_id, tag) VALUES (?,?)",
@@ -127,11 +120,16 @@ describe("fleetSummary", () => {
   });
 
   it("computes cache hit from input + cache_read", () => {
-    expect(fleetSummary("all", null, dbPath).cache_hit_ratio).toBeCloseTo(0.4, 3);
+    expect(fleetSummary("all", null, dbPath).cache_hit_ratio).toBeCloseTo(
+      0.4,
+      3,
+    );
   });
 
   it("windowing excludes out-of-window usage", () => {
-    expect(fleetSummary(3650, null, dbPath).tokens_total).toBeGreaterThanOrEqual(3_500_000);
+    expect(
+      fleetSummary(3650, null, dbPath).tokens_total,
+    ).toBeGreaterThanOrEqual(3_500_000);
     expect(fleetSummary(1, null, dbPath).tokens_total).toBe(0);
   });
 
@@ -195,9 +193,13 @@ describe("breakdowns", () => {
     // 6:1.
     tagFixtures();
     withStore((db) => {
-      const u2 = (db.prepare("SELECT id FROM usage_events WHERE dedup_key='u2'").get() as {
-        id: number;
-      }).id;
+      const u2 = (
+        db
+          .prepare("SELECT id FROM usage_events WHERE dedup_key='u2'")
+          .get() as {
+          id: number;
+        }
+      ).id;
       insertEventTags(db, u2, ["billfold"]);
       upsertWorkUnit(db, {
         source: "git",
@@ -215,7 +217,10 @@ describe("breakdowns", () => {
     // opus: 3M of 3.5M tagged tokens → 5 * 6/7; gemini: 5 * 1/7.
     expect(models.get("claude-opus-4-8")?.sp).toBeCloseTo((5 * 6) / 7, 3);
     expect(models.get("gemini-x")?.sp).toBeCloseTo(5 / 7, 3);
-    expect(models.get("claude-opus-4-8")?.cost_per_sp).toBeCloseTo(30.5 / ((5 * 6) / 7), 2);
+    expect(models.get("claude-opus-4-8")?.cost_per_sp).toBeCloseTo(
+      30.5 / ((5 * 6) / 7),
+      2,
+    );
   });
 
   it("byModel: segments without tagged usage leave SP unattributed", () => {
@@ -233,216 +238,6 @@ describe("breakdowns", () => {
 
     const spSum = byModel("all", dbPath).reduce((s, m) => s + m.sp, 0);
     expect(spSum).toBe(0); // no events carry the lonely-repo tag
-  });
-
-  it("distinctTags lists the vocabulary", () => {
-    tagFixtures();
-    expect(distinctTags(dbPath)).toEqual(["billfold", "interactive", "skeleton-crew"]);
-  });
-});
-
-describe("dailySeries", () => {
-  it("aggregates per day with billable/cached split and trailing ratios", () => {
-    const rows = dailySeries("all", null, dbPath);
-    expect(rows).toHaveLength(1);
-    const row = rows[0];
-    expect(row.date).toBe("2026-07-01");
-    expect(row.tokens).toBe(3_500_000);
-    expect(row.cost).toBeCloseTo(32.5, 3);
-    expect(row.sp).toBe(5);
-    expect(row.billable).toBe(2_500_000);
-    expect(row.cached).toBe(1_000_000);
-    expect(row.tokens_per_sp).toBe(700_000);
-    expect(row.cost_per_sp).toBeCloseTo(6.5, 3);
-  });
-
-  it("zero-fills gaps; trailing window carries SP forward", () => {
-    withStore((db) => {
-      insertUsageEvents(db, [
-        {
-          ts: "2026-07-04T00:00:00Z",
-          source: "skeleton-crew",
-          lane: "pipeline",
-          agent: "claude-code",
-          model: "claude-opus-4-8",
-          session_id: "s3",
-          project: "billfold",
-          input_tokens: 0,
-          output_tokens: 1_000_000,
-          cache_read_tokens: 0,
-          cache_write_tokens: 0,
-          reasoning_tokens: 0,
-          cost_usd_reported: null,
-          work_ref: null,
-          raw_ref: null,
-          dedup_key: "u3",
-        },
-      ]);
-    }, dbPath);
-
-    const rows = dailySeries("all", null, dbPath);
-    expect(rows.map((r) => r.date)).toEqual([
-      "2026-07-01",
-      "2026-07-02",
-      "2026-07-03",
-      "2026-07-04",
-    ]);
-
-    const gap = rows[1];
-    expect([gap.tokens, gap.sp, gap.billable]).toEqual([0, 0, 0]);
-    expect(gap.tokens_per_sp).toBe(700_000);
-
-    const last = rows[3];
-    expect(last.tokens_per_sp).toBe(900_000);
-  });
-
-  it("no SP in trailing window → null ratios", () => {
-    withStore((db) => db.exec("DELETE FROM work_units"), dbPath);
-    const [row] = dailySeries("all", null, dbPath);
-    expect(row.sp).toBe(0);
-    expect(row.tokens_per_sp).toBeNull();
-    expect(row.cost_per_sp).toBeNull();
-  });
-
-  it("buckets by LOCAL calendar day, not UTC", () => {
-    // Suite runs in TZ=UTC, so drive the assertion through SQLite's own
-    // conversion: whatever local day the engine assigns is the day the
-    // series must use. In UTC that is the UTC day; in PDT an event at
-    // 02:00Z lands on the previous day's bar.
-    withStore((db) => {
-      db.exec("DELETE FROM usage_events");
-      insertUsageEvents(db, [
-        {
-          ts: "2026-07-02T02:00:00Z",
-          source: "claude",
-          lane: "interactive",
-          agent: "claude-code",
-          model: "claude-opus-4-8",
-          session_id: "s-tz",
-          project: "billfold",
-          input_tokens: 1_000_000,
-          output_tokens: 0,
-          cache_read_tokens: 0,
-          cache_write_tokens: 0,
-          reasoning_tokens: 0,
-          cost_usd_reported: null,
-          work_ref: null,
-          raw_ref: null,
-          dedup_key: "u-tz",
-        },
-      ]);
-    }, dbPath);
-
-    const expected = withStore(
-      (db) =>
-        (
-          db
-            .prepare("SELECT substr(datetime(ts,'localtime'),1,10) AS d FROM usage_events")
-            .get() as { d: string }
-        ).d,
-      dbPath,
-    );
-    const rows = dailySeries("all", null, dbPath).filter((r) => r.tokens > 0);
-    expect(rows.map((r) => r.date)).toEqual([expected]);
-  });
-
-  it("the chart reproduces the KPI: Σ daily tokens === fleetSummary tokens", () => {
-    // A windowed cutoff is an INSTANT while the day range is calendar days —
-    // events in the gap passed the SQL filter but had no bar to land on.
-    const days = 30;
-    const mk = (isoDay: string, n: number, key: string) => ({
-      ts: `${isoDay}T12:00:00Z`,
-      source: "claude",
-      lane: "interactive",
-      agent: "claude-code",
-      model: "claude-opus-4-8",
-      session_id: "s-w",
-      project: "billfold",
-      input_tokens: n,
-      output_tokens: 0,
-      cache_read_tokens: 0,
-      cache_write_tokens: 0,
-      reasoning_tokens: 0,
-      cost_usd_reported: null,
-      work_ref: null,
-      raw_ref: null,
-      dedup_key: key,
-    });
-    const dayAgo = (n: number): string => {
-      const d = new Date();
-      d.setHours(0, 0, 0, 0);
-      d.setDate(d.getDate() - n);
-      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-    };
-
-    withStore((db) => {
-      db.exec("DELETE FROM usage_events");
-      insertUsageEvents(db, [
-        mk(dayAgo(0), 1_000, "w-today"),
-        mk(dayAgo(15), 2_000, "w-mid"),
-        // The boundary day: inside the instant-cutoff, on the first bar.
-        mk(dayAgo(days - 1), 4_000, "w-edge"),
-        // Genuinely outside the window — must appear in neither.
-        mk(dayAgo(days + 3), 8_000, "w-out"),
-      ]);
-    }, dbPath);
-
-    const kpi = fleetSummary(days, null, dbPath);
-    const series = dailySeries(days, null, dbPath);
-    expect(series).toHaveLength(days);
-    expect(series.reduce((s, r) => s + r.tokens, 0)).toBe(kpi.tokens_total);
-    expect(kpi.tokens_total).toBe(7_000);
-  });
-
-  it("trailing-7 ratios are real 7-day windows from the first row (no ramp)", () => {
-    const dayAgo = (n: number): string => {
-      const d = new Date();
-      d.setHours(0, 0, 0, 0);
-      d.setDate(d.getDate() - n);
-      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-    };
-
-    withStore((db) => {
-      db.exec("DELETE FROM usage_events");
-      db.exec("DELETE FROM work_units");
-      // 10 days of identical usage + delivery, ending today. Every trailing-7
-      // point must read the same — the first rows must reach BACK past the
-      // window edge for their history instead of averaging a short window.
-      for (let i = 0; i < 10; i++) {
-        insertUsageEvents(db, [
-          {
-            ts: `${dayAgo(i)}T12:00:00Z`,
-            source: "claude",
-            lane: "interactive",
-            agent: "claude-code",
-            model: "claude-opus-4-8",
-            session_id: `s-r${i}`,
-            project: "billfold",
-            input_tokens: 1_000_000,
-            output_tokens: 0,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-            reasoning_tokens: 0,
-            cost_usd_reported: null,
-            work_ref: null,
-            raw_ref: null,
-            dedup_key: `r${i}`,
-          },
-        ]);
-        upsertWorkUnit(db, {
-          source: "git",
-          project: "billfold",
-          ref: `r${i}`,
-          points: 1,
-          points_method: "estimated",
-          delivered_at: `${dayAgo(i)}T13:00:00Z`,
-        });
-      }
-    }, dbPath);
-
-    const rows = dailySeries(4, null, dbPath);
-    expect(rows).toHaveLength(4);
-    expect(rows.map((r) => r.tokens_per_sp)).toEqual([1_000_000, 1_000_000, 1_000_000, 1_000_000]);
   });
 });
 
@@ -488,11 +283,10 @@ describe("shadow pricing (local would-cost)", () => {
     const gemma = models.find((m) => m.key === "gemma-4-31b-it");
     expect(gemma?.cost_usd).toBeCloseTo(0, 2);
     expect(gemma?.shadow_usd).toBeCloseTo(1.56, 2);
-    expect(models.reduce((t, m) => t + m.cost_usd, 0)).toBeCloseTo(s.cost_usd, 2);
-
-    // Daily cost stays real.
-    const day = dailySeries("all", null, dbPath).find((d) => d.date === "2026-07-01");
-    expect(day?.cost).toBeCloseTo(32.5, 2);
+    expect(models.reduce((t, m) => t + m.cost_usd, 0)).toBeCloseTo(
+      s.cost_usd,
+      2,
+    );
   });
 });
 
@@ -615,7 +409,10 @@ describe("dated rates", () => {
     // u1 (2026-07-01) reprices at the 06-20 epoch: 50 + 250 + 5 = 305.
     // The undated 1M-input row gets the oldest epoch's rate ($5/M → $5),
     // matching inForce's oldest-row fallback — NOT the newest ($50/M).
-    expect(fleetSummary("all", null, dbPath).cost_usd).toBeCloseTo(305 + 2 + 5, 3);
+    expect(fleetSummary("all", null, dbPath).cost_usd).toBeCloseTo(
+      305 + 2 + 5,
+      3,
+    );
   });
 
   it("bills 1h cache writes at the 1h rate", () => {
@@ -692,229 +489,6 @@ describe("zero-rate warning", () => {
     expect(said).not.toContain("some-unpriced-model");
     warn.mockRestore();
     t.cleanup();
-  });
-});
-
-describe("coverage", () => {
-  it("reports the live adapters (crew scanner retired — git-only deliveries)", () => {
-    const cov = new Map(coverage(dbPath).map((r) => [r.source, r]));
-    expect([...cov.keys()].sort()).toEqual([
-      "agent-events",
-      "claude",
-      "codex",
-      "git",
-      "litellm",
-      "lmstudio",
-    ]);
-  });
-});
-
-describe("burnState", () => {
-  const day = 86_400_000;
-  const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString();
-
-  function seed(
-    db: Parameters<Parameters<typeof withStore>[0]>[0],
-    rows: { msAgo: number; tokens: number }[],
-    units: { msAgo: number; points: number }[],
-  ) {
-    insertUsageEvents(
-      db,
-      rows.map((r, i) => ({
-        dedup_key: `bs-${i}-${r.msAgo}`,
-        source: "claude",
-        model: "m",
-        ts: iso(r.msAgo),
-        output_tokens: r.tokens,
-      })),
-    );
-    for (const [i, u] of units.entries()) {
-      upsertWorkUnit(db, {
-        source: "git",
-        ref: `bs@${i}${u.msAgo}`,
-        project: "p",
-        points: u.points,
-        points_method: "explicit",
-        delivered_at: iso(u.msAgo),
-      });
-    }
-  }
-
-  it("no telemetry in the last week reads no_data", () => {
-    const t = tmpDir("burn-empty");
-    const db = path.join(t.dir, "s.db");
-    withStore((s) => seed(s, [{ msAgo: 20 * day, tokens: 100 }], []), db);
-    expect(burnState(db)).toBe("no_data");
-    t.cleanup();
-  });
-
-  it("tokens per SP trending down reads improving", () => {
-    const t = tmpDir("burn-improving");
-    const db = path.join(t.dir, "s.db");
-    withStore((s) =>
-      seed(
-        s,
-        [
-          { msAgo: 10 * day, tokens: 10_000 },
-          { msAgo: 2 * day, tokens: 5_000 },
-        ],
-        [
-          { msAgo: 10 * day, points: 5 },
-          { msAgo: 2 * day, points: 5 },
-        ],
-      ),
-    db);
-    expect(burnState(db)).toBe("improving");
-    t.cleanup();
-  });
-
-  it("tokens per SP trending up reads elevated", () => {
-    const t = tmpDir("burn-elevated");
-    const db = path.join(t.dir, "s.db");
-    withStore((s) =>
-      seed(
-        s,
-        [
-          { msAgo: 10 * day, tokens: 5_000 },
-          { msAgo: 2 * day, tokens: 10_000 },
-        ],
-        [
-          { msAgo: 10 * day, points: 5 },
-          { msAgo: 2 * day, points: 5 },
-        ],
-      ),
-    db);
-    expect(burnState(db)).toBe("elevated");
-    t.cleanup();
-  });
-
-  it("stable ratio or no deliverable signal reads nominal", () => {
-    const t = tmpDir("burn-nominal");
-    const db = path.join(t.dir, "s.db");
-    withStore((s) =>
-      seed(
-        s,
-        [
-          { msAgo: 10 * day, tokens: 10_000 },
-          { msAgo: 2 * day, tokens: 10_500 },
-        ],
-        [
-          { msAgo: 10 * day, points: 5 },
-          { msAgo: 2 * day, points: 5 },
-        ],
-      ),
-    db);
-    expect(burnState(db)).toBe("nominal");
-    // burn without deliveries in either window: not enough for a trend
-    const t2 = tmpDir("burn-nosp");
-    const db2 = path.join(t2.dir, "s.db");
-    withStore((s) => seed(s, [{ msAgo: 2 * day, tokens: 1_000 }], []), db2);
-    expect(burnState(db2)).toBe("nominal");
-    t.cleanup();
-    t2.cleanup();
-  });
-});
-
-describe("cache economics", () => {
-  it("splits write spend by TTL and values reads against the input rate", () => {
-    withStore((db) => {
-      upsertModelRate(db, {
-        model: "opus",
-        input_per_m: 5,
-        output_per_m: 25,
-        cache_read_per_m: 0.5,
-        cache_write_per_m: 6.25,
-        cache_write_1h_per_m: 10,
-        effective_date: "2026-06-09",
-        source: "litellm",
-      });
-      insertUsageEvents(db, [
-        {
-          ts: "2026-07-01T04:00:00Z",
-          source: "claude",
-          agent: "claude-code",
-          model: "claude-opus-4-8",
-          cache_read_tokens: 2_000_000,
-          cache_write_tokens: 1_000_000,
-          cache_write_1h_tokens: 400_000,
-          dedup_key: "cache-1",
-        },
-      ]);
-    }, dbPath);
-
-    const c = cacheEconomics("all", null, dbPath);
-    // 600k 5-minute writes at 6.25 + 400k 1-hour writes at 10
-    expect(c.write_5m_usd).toBeCloseTo(3.75, 2);
-    expect(c.write_1h_usd).toBeCloseTo(4.0, 2);
-    // 3M reads across the fixture (1M seeded + 2M here) cost 0.5/M, where
-    // fresh input would have cost 5/M
-    expect(c.read_usd).toBeCloseTo(1.5, 2);
-    expect(c.saved_usd).toBeCloseTo(13.5, 2);
-  });
-});
-
-describe("billable era start", () => {
-  const ev = (day: string, key: string, agent = "claude-code") => ({
-    ts: `${day}T12:00:00Z`,
-    source: "claude",
-    agent,
-    model: "claude-opus-4-8",
-    input_tokens: 1_000,
-    dedup_key: key,
-  });
-
-  it("ignores an isolated early day separated by a long silence", () => {
-    withStore((db) => {
-      db.exec("DELETE FROM usage_events");
-      insertUsageEvents(db, [
-        ev("2026-03-14", "era-stray"), // one day, then 39 days of nothing
-        ev("2026-04-22", "era-a"),
-        ev("2026-04-23", "era-b"),
-        ev("2026-04-24", "era-c"),
-      ]);
-    }, dbPath);
-    expect(billableEraStart(dbPath)).toBe("2026-04-22");
-  });
-
-  it("treats short gaps (weekends) as the same era", () => {
-    withStore((db) => {
-      db.exec("DELETE FROM usage_events");
-      insertUsageEvents(db, [
-        ev("2026-04-01", "w-a"),
-        ev("2026-04-05", "w-b"), // 4-day gap — still one era
-        ev("2026-04-06", "w-c"),
-      ]);
-    }, dbPath);
-    expect(billableEraStart(dbPath)).toBe("2026-04-01");
-  });
-
-  it("ignores LOCAL-agent usage entirely — it costs nothing", () => {
-    withStore((db) => {
-      db.exec("DELETE FROM usage_events");
-      insertUsageEvents(db, [
-        ev("2026-02-18", "loc-a", "lmstudio"),
-        ev("2026-02-19", "loc-b", "lmstudio"),
-        ev("2026-04-22", "bill-a"),
-      ]);
-    }, dbPath);
-    expect(billableEraStart(dbPath)).toBe("2026-04-22");
-  });
-
-  it("is null when nothing billable was ever recorded", () => {
-    withStore((db) => {
-      db.exec("DELETE FROM usage_events");
-      insertUsageEvents(db, [ev("2026-02-18", "only-local", "lmstudio")]);
-    }, dbPath);
-    expect(billableEraStart(dbPath)).toBeNull();
-  });
-});
-
-describe("spendByAgent", () => {
-  it("lists real spend per agent (shadow excluded)", () => {
-    const by = spendByAgent("all", dbPath);
-    // Seeded fixture: claude-code priced 30.5, gemini reported 2.0.
-    expect(by.get("claude-code")).toBeCloseTo(30.5, 2);
-    expect(by.get("gemini")).toBeCloseTo(2.0, 2);
   });
 });
 

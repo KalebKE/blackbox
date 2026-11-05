@@ -4,7 +4,7 @@ import path from "node:path";
 import { tmpDir } from "../../helpers/tmp";
 import * as litellm from "@/lib/ingest/litellm";
 import * as sessionTags from "@/lib/ingest/session-tags";
-import { classify } from "@/lib/ingest/attribution";
+import { classify, crewPathSuffix } from "@/lib/ingest/attribution";
 import { countUsageEvents, getSessionTags, withStore } from "@/lib/store";
 import { clearCache } from "@/lib/tags";
 import { clearRepoTagCache } from "@/lib/repo-tags";
@@ -32,6 +32,12 @@ afterEach(() => {
 });
 
 describe("attribution", () => {
+  it("recognizes resolved crew roots even when historical worktree children are gone", () => {
+    const target=path.join(tmp.dir,'CrewState'),link=path.join(tmp.dir,'.crew');
+    fs.mkdirSync(target);fs.symlinkSync(target,link);
+    expect(crewPathSuffix(fs.realpathSync(target)+'/worktrees/app/task-auto-implementing',link)).toBe('worktrees/app/task-auto-implementing');
+    expect(crewPathSuffix(target+'-other/worktrees/app/task-auto-implementing',link)).toBeNull();
+  });
   it("classifies worktrees, oversight dirs, and interactive cwds", () => {
     expect(classify("/u/.skeleton-crew/worktrees/billfold/bf14v2-auto-local_review", "claude")).toEqual({
       lane: "pipeline",

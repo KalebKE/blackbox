@@ -1,0 +1,107 @@
+.team-settings {
+  max-width: 960px;
+  margin: 2rem auto;
+}
+.team-settings section {
+  padding: 1.5rem 0;
+  border-bottom: 1px solid var(--line, #28282e);
+}
+.team-settings h2 {
+  font-size: 1rem;
+  margin-bottom: 1rem;
+}
+.team-settings ul {
+  list-style: none;
+  padding: 0;
+}
+.team-settings li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.8rem 0;
+}
+.team-settings small {
+  display: block;
+  color: #999;
+  margin-top: 0.4rem;
+}
+.team-settings form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  align-items: end;
+  margin: 1rem 0;
+}
+.team-settings label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  font-size: 0.8rem;
+}
+.team-settings input,
+.team-settings select {
+  background: #141418;
+  border: 1px solid #333;
+  color: #eee;
+  padding: 0.6rem;
+  border-radius: 4px;
+  max-width: 100%;
+}
+.team-settings button,
+.team-settings a {
+  border: 1px solid #444;
+  padding: 0.6rem 0.8rem;
+  border-radius: 4px;
+  color: #ddd;
+}
+.team-settings button:disabled {
+  opacity: 0.5;
+}
+.team-error {
+  color: #f0a27c;
+}
+.team-settings p {
+  font-size: 0.85rem;
+  color: #aaa;
+  overflow-wrap: anywhere;
+}
+.team-auth {
+  max-width: 520px;
+  margin: 10vh auto;
+  padding: 2rem;
+}
+.team-auth h1 {
+  font-size: 1.5rem;
+  margin-bottom: 1rem;
+}
+.team-auth p {
+  margin: 1rem 0;
+  color: #aaa;
+}
+.team-auth button,
+.team-auth a {
+  display: inline-block;
+  padding: 0.7rem 1rem;
+  background: #8355ed;
+  color: white;
+  border-radius: 4px;
+}
+.team-auth code {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 600px) {
+  .team-settings li {
+    align-items: start;
+  }
+  .team-settings form,
+  .team-settings label {
+    width: 100%;
+  }
+  .team-settings code {
+    font-size: 0.75rem;
+  }
+  .team-auth {
+    margin: 4vh auto;
+  }
+}

@@ -1,0 +1,109 @@
+{
+  "schema_version": "1.0",
+  "observations": [
+    {
+      "schema_version": "1.0",
+      "occurred_at": "2026-11-01T12:00:00Z",
+      "producer": {
+        "name": "aider",
+        "version": "example",
+        "environment": "local"
+      },
+      "loop": {
+        "name": "architect-editor",
+        "version": "example"
+      },
+      "task_id": "aider:example:task",
+      "episode_id": "aider:example:session",
+      "attributes": {},
+      "event_id": "aider:example:admission",
+      "event_name": "agent_loop.task.admitted",
+      "payload": {
+        "github": {
+          "repository_id": "42",
+          "pull_request": 1
+        }
+      }
+    },
+    {
+      "schema_version": "1.0",
+      "occurred_at": "2026-11-01T12:00:00Z",
+      "producer": {
+        "name": "aider",
+        "version": "example",
+        "environment": "local"
+      },
+      "loop": {
+        "name": "architect-editor",
+        "version": "example"
+      },
+      "task_id": "aider:example:task",
+      "episode_id": "aider:example:session",
+      "attributes": {},
+      "event_id": "aider:example:architect:completed",
+      "event_name": "agent_loop.run.completed",
+      "run_id": "aider:example:architect",
+      "stage": "architect",
+      "payload": {
+        "status": "success",
+        "arm": {
+          "arm_id": "architect",
+          "model": "claude-example",
+          "provider": "anthropic",
+          "runtime": "aider",
+          "effort": "high"
+        },
+        "usage": {
+          "input_tokens": 1000,
+          "output_tokens": 100
+        },
+        "costs": {
+          "charged_usd": 1.2,
+          "api_equivalent_usd": 1.2,
+          "currency": "USD",
+          "billing_mode": "metered"
+        }
+      }
+    },
+    {
+      "schema_version": "1.0",
+      "occurred_at": "2026-11-01T12:00:00Z",
+      "producer": {
+        "name": "aider",
+        "version": "example",
+        "environment": "local"
+      },
+      "loop": {
+        "name": "architect-editor",
+        "version": "example"
+      },
+      "task_id": "aider:example:task",
+      "episode_id": "aider:example:session",
+      "attributes": {},
+      "event_id": "aider:example:editor:completed",
+      "event_name": "agent_loop.run.completed",
+      "run_id": "aider:example:editor",
+      "stage": "editor",
+      "payload": {
+        "status": "success",
+        "arm": {
+          "arm_id": "editor",
+          "model": "gpt-example",
+          "provider": "openai",
+          "runtime": "aider",
+          "effort": "high"
+        },
+        "usage": {
+          "input_tokens": 1000,
+          "output_tokens": 100
+        },
+        "costs": {
+          "charged_usd": 0.8,
+          "api_equivalent_usd": 0.8,
+          "currency": "USD",
+          "billing_mode": "metered"
+        }
+      }
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import yaml from "js-yaml";
+import * as yaml from "js-yaml";
 import { describe, expect, it } from "vitest";
 import valid from "../../../contracts/agent-loop-telemetry/v1/fixtures/batch-valid.json";
 import invalid from "../../../contracts/agent-loop-telemetry/v1/fixtures/batch-invalid.json";

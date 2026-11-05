@@ -1,8 +1,11 @@
+import { teamMode } from "@/lib/team/config";
+import { teamObservationHttp } from "@/lib/team/observations";
 import { NextResponse } from "next/server";
 import { requireAgentLoopAuth } from "@/lib/agent-loop/http-auth";
 import { ingestAgentLoopBatch } from "@/lib/agent-loop/ingest";
 
 export async function POST(req: Request): Promise<NextResponse> {
+  if (teamMode()) return await teamObservationHttp(req) as NextResponse;
   const unauthorized = requireAgentLoopAuth(req);
   if (unauthorized) return unauthorized;
 

@@ -19,32 +19,6 @@ function rate(num: number, total: number): number | null {
   return Math.round((num / total) * 1e4) / 1e4;
 }
 
-/**
- * The hole in crew's own event history: the archive table ends before the
- * live table begins. Work items in the hole run zero CI gates — they drop
- * out of the anchors rather than skew them, but a reader deserves to know
- * the outage exists. Detected from the data (never hardcoded) so it heals
- * itself if crew backfills.
- */
-export function eventsGap(dbPath?: string): { from: string; to: string } | null {
-  try {
-    return withEventsDb((db) => {
-      const row = db
-        .prepare(
-          `SELECT (SELECT MAX(created_at) FROM work_item_events_archive) AS arch_end,
-                  (SELECT MIN(created_at) FROM work_item_events) AS live_start`,
-        )
-        .get() as { arch_end: string | null; live_start: string | null } | undefined;
-      if (!row?.arch_end || !row.live_start) return null;
-      const gapDays = (Date.parse(row.live_start) - Date.parse(row.arch_end)) / 86_400_000;
-      if (gapDays <= 2) return null;
-      return { from: row.arch_end.slice(0, 10), to: row.live_start.slice(0, 10) };
-    }, dbPath);
-  } catch {
-    return null;
-  }
-}
-
 export interface QualityRow {
   model: string;
   review_pass: number;
@@ -80,8 +54,7 @@ export interface QualityRow {
  *
  * `node_executions.model` is NULL for a large minority of rows. Those work
  * items are dropped rather than guessed at (a mixed attribution rule is
- * exactly what crew's LESSONS #15 warns produces opposite conclusions); use
- * `implCoverage` to report how much of the window that is.
+ * exactly what crew's LESSONS #15 warns produces opposite conclusions).
  */
 export function qualityByModel(windowDays = 14, dbPath?: string): QualityRow[] {
   const since = windowCutoff(windowDays);
@@ -166,33 +139,5 @@ export function qualityByModel(windowDays = 14, dbPath?: string): QualityRow[] {
     }, dbPath);
   } catch {
     return [];
-  }
-}
-
-/**
- * How many work items in the window could be attributed to a model at all.
- * `node_executions.model` is unpopulated for a large minority of rows, so the
- * panel says what it is speaking for instead of letting a shrinking
- * denominator pass as a complete picture.
- */
-export function implCoverage(
-  windowDays = 14,
-  dbPath?: string,
-): { attributed: number; total: number } {
-  const since = windowCutoff(windowDays);
-  try {
-    return withEventsDb((db) => {
-      const row = db
-        .prepare(
-          `SELECT COUNT(DISTINCT work_item_id) AS total,
-                  COUNT(DISTINCT CASE WHEN model IS NOT NULL THEN work_item_id END) AS attributed
-           FROM node_executions
-           WHERE node_id = 'implementing' AND started_at >= ?`,
-        )
-        .get(since) as { total: number; attributed: number };
-      return { attributed: row.attributed, total: row.total };
-    }, dbPath);
-  } catch {
-    return { attributed: 0, total: 0 };
   }
 }

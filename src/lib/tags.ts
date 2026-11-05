@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import yaml from "js-yaml";
+import * as yaml from "./yaml";
 import { config } from "./db";
 import { crew, tagRules } from "./config";
 import { aliasRepoId, repoTagForCwd } from "./repo-tags";

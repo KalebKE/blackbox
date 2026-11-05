@@ -110,6 +110,7 @@ blackbox tag --source S --session ID tag1 [tag2…]   register session tags (als
 blackbox hooks status|print|install|uninstall [--provider p] [--dry-run]   agent lifecycle hooks
 blackbox tune [--write]                             fit pointing buckets to labeled units
 blackbox judge [--window N|all] [--limit N] [--model M] [--force]   optional LLM-as-judge
+blackbox deliveries status|sync|assess|worker|group|link|correct|rebuild|retry [--json]
 blackbox rates                                      audit local shadow rates vs LiteLLM's DB
 blackbox parity <file>                              compare vs the Elixir reference output
 ```
@@ -156,8 +157,8 @@ points:
 delivery 1 point (tokens/SP = tokens-per-delivery); `strict` refuses to
 invent points — unpointed commits show as 0-SP deliveries. Changing mode
 re-points only newly scanned commits; `blackbox scan --full` re-stamps
-history. Strict-mode caveat: the by-size rework matrix degenerates (all
-0-SP units land in the smallest bucket).
+history. This setting applies to compatibility diff-size metrics; it does not
+change the dashboard’s assessed complexity or expert-effort estimates.
 
 **Count only your commits** in shared repos:
 
@@ -186,3 +187,9 @@ pricing isn't stale. After a backfill you want, per enabled source,
 discovered repo has commits since the backfill floor.
 
 Windows note: paths and probing assume macOS/Linux (agent-host machines).
+
+## Shared team deployment
+
+For a shared server or a developer connecting to a team, use [TEAM.md](TEAM.md).
+Keep the existing standalone setup for local-only use. Team mode requires explicit
+configuration; installing an update never uploads history automatically.

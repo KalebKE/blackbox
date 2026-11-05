@@ -1,5 +1,13 @@
 import path from "node:path";
-import { crew } from "../config";
+import { crew, realOrSelf } from "../config";
+
+/** Resolve the configured root itself: historical child directories may be gone. */
+export function crewPathSuffix(cwd: string, root = crew().root): string | null {
+  for (const prefix of new Set([root, realOrSelf(root)])) {
+    if (cwd.startsWith(prefix + "/")) return cwd.slice(prefix.length + 1);
+  }
+  return null;
+}
 
 /**
  * Classify a transcript cwd into a fleet lane + source + work reference.
@@ -24,8 +32,9 @@ export function classify(cwd: string | null | undefined, defaultSource: string):
   }
 
   const worktreeFragment = crew().worktreeFragment;
-  if (cwd.includes(worktreeFragment)) {
-    const rest = cwd.split(worktreeFragment).pop() ?? "";
+  const suffix = crewPathSuffix(cwd);
+  if (cwd.includes(worktreeFragment) || suffix?.startsWith("worktrees/")) {
+    const rest = suffix?.startsWith("worktrees/") ? suffix.slice(10) : cwd.split(worktreeFragment).pop() ?? "";
     const slash = rest.indexOf("/");
     if (slash > 0) {
       const repo = rest.slice(0, slash);
@@ -50,7 +59,7 @@ export function classify(cwd: string | null | undefined, defaultSource: string):
 }
 
 function isOversight(cwd: string): boolean {
-  return crew().oversightFragments.some((f) => cwd.includes(f));
+  return crew().oversightFragments.some((f) => cwd.includes(f)) || /^(agents|admiral|monitor)(\/|$)/.test(crewPathSuffix(cwd) ?? "");
 }
 
 // Worktree dir is `{work_item_id}-{node_id}`; WI ids end in `-auto`, so the

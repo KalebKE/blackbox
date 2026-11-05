@@ -1,0 +1,8 @@
+.git
+.next
+node_modules
+dist
+.env*
+*.pem
+team-data
+*.db*

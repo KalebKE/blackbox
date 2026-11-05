@@ -62,7 +62,7 @@ export function fitDimension(samples: { value: number; points: number }[]): Dime
     byPoints.set(s.points, list);
   }
 
-  let classes = [...byPoints.entries()]
+  const classes = [...byPoints.entries()]
     .map(([points, values]) => ({ points, n: values.length, median: median(values), values }))
     .sort((a, b) => a.points - b.points);
 

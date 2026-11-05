@@ -7,10 +7,8 @@ import { getOffset, putOffset } from "../store";
 export const nowIso = (): string => new Date().toISOString();
 
 /**
- * Record the last-scan time for an adapter (coverage chip), at most once a
- * minute. An unconditional write on every pass moved the db/-wal stats every
- * scan cycle, which invalidated the page memo whether or not a single event
- * had been ingested — the cache could never survive a quiet period.
+ * Record adapter freshness at most once a minute. Throttling avoids repeated
+ * database writes during quiet scan cycles with no new events.
  */
 const STAMP_MIN_INTERVAL_MS = 60_000;
 
@@ -63,6 +61,22 @@ export function completeLines(chunk: Buffer): { consumed: number; lines: string[
     .split("\n")
     .filter((l) => l.trim() !== "");
   return { consumed, lines };
+}
+
+/** Read JSONL in bounded batches; retain byte offsets and incomplete UTF-8 tails. */
+export function* lineBatches(file:string,offset:number,end:number,chunkBytes=8*1024*1024):Generator<{offset:number;lines:string[]}> {
+  if(!Number.isInteger(chunkBytes)||chunkBytes<1)throw new Error('chunkBytes must be positive');
+  const fd=fs.openSync(file,'r');let at=offset,committed=offset,pending:Buffer=Buffer.alloc(0);
+  try{
+    while(at<end){
+      const buffer=Buffer.alloc(Math.min(chunkBytes,end-at)),read=fs.readSync(fd,buffer,0,buffer.length,at);
+      if(!read)break;at+=read;
+      const chunk=pending.length?Buffer.concat([pending,buffer.subarray(0,read)]):buffer.subarray(0,read);
+      const {consumed,lines}=completeLines(chunk);
+      pending=Buffer.from(chunk.subarray(consumed));
+      if(consumed){committed+=consumed;yield {offset:committed,lines};}
+    }
+  }finally{fs.closeSync(fd);}
 }
 
 export function parseJson(line: string): Record<string, unknown> | null {

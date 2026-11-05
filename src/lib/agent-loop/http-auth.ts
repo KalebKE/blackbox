@@ -1,3 +1,5 @@
+import { teamMode } from "../team/config";
+import { principal } from "../team/auth";
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { agentLoopApiConfig } from "../config";
@@ -15,6 +17,7 @@ function sameToken(actual: string, expected: string): boolean {
 
 /** Returns an HTTP response when authorization fails, otherwise null. */
 export function requireAgentLoopAuth(req: Request): NextResponse | null {
+  if (teamMode()) return principal(req) ? null : NextResponse.json({error:"Authentication required"},{status:401});
   const config = agentLoopApiConfig();
   if (config.allowLoopbackUnauthenticated && loopbackRequest(req)) return null;
   const header = req.headers.get("authorization") ?? "";

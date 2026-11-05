@@ -1,0 +1,21 @@
+{
+  "verified_at": "2026-11-04",
+  "basis": "Standard short-context API-equivalent reference prices, not subscription charges or tier/context premiums. Initial epochs use published model release dates; existing rows are preserved.",
+  "sources": ["https://developers.openai.com/api/docs/pricing", "https://developers.openai.com/api/docs/changelog", "https://platform.claude.com/docs/en/about-claude/pricing", "https://www.anthropic.com/news/claude-opus-4-6", "https://www.anthropic.com/news/claude-sonnet-4-6", "https://www.anthropic.com/news/claude-opus-4-7", "https://www.anthropic.com/news/claude-opus-4-8", "https://www.anthropic.com/news/claude-haiku-4-5", "https://www.anthropic.com/news/claude-4", "https://www.anthropic.com/news/claude-fable-5-mythos-5"],
+  "rates": [
+    {"model":"gpt-6-astra","effective_date":"2026-09-03","input_per_m":10,"output_per_m":50,"cache_read_per_m":1,"cache_write_per_m":12.5},
+    {"model":"gpt-6-sol","effective_date":"2026-09-22","input_per_m":2,"output_per_m":10,"cache_read_per_m":0.2,"cache_write_per_m":2.5},
+    {"model":"gpt-6-luna","effective_date":"2026-09-22","input_per_m":0.1,"output_per_m":0.5,"cache_read_per_m":0.01,"cache_write_per_m":0.125},
+    {"model":"gpt-6.1-sol","effective_date":"2026-09-29","input_per_m":2,"output_per_m":10,"cache_read_per_m":0.1,"cache_write_per_m":2.5},
+    {"model":"gpt-6.1-terra","effective_date":"2026-10-26","input_per_m":1,"output_per_m":5,"cache_read_per_m":0.05,"cache_write_per_m":1.25},
+    {"model":"gpt-5.6-sol","effective_date":"2026-08-21","input_per_m":4,"output_per_m":20,"cache_read_per_m":0.4,"cache_write_per_m":5},
+    {"model":"claude-opus-4-6","effective_date":"2026-02-05","input_per_m":5,"output_per_m":25,"cache_read_per_m":0.5,"cache_write_per_m":6.25,"cache_write_1h_per_m":10},
+    {"model":"claude-sonnet-4-6","effective_date":"2026-02-17","input_per_m":3,"output_per_m":15,"cache_read_per_m":0.3,"cache_write_per_m":3.75,"cache_write_1h_per_m":6},
+    {"model":"claude-opus-4-7","effective_date":"2026-04-16","input_per_m":5,"output_per_m":25,"cache_read_per_m":0.5,"cache_write_per_m":6.25,"cache_write_1h_per_m":10},
+    {"model":"claude-opus-4-8","effective_date":"2026-05-28","input_per_m":5,"output_per_m":25,"cache_read_per_m":0.5,"cache_write_per_m":6.25,"cache_write_1h_per_m":10},
+    {"model":"claude-haiku-4-5-20251001","effective_date":"2025-10-15","input_per_m":1,"output_per_m":5,"cache_read_per_m":0.1,"cache_write_per_m":1.25,"cache_write_1h_per_m":2},
+    {"model":"claude-sonnet-4-20250514","effective_date":"2025-05-22","input_per_m":3,"output_per_m":15,"cache_read_per_m":0.3,"cache_write_per_m":3.75,"cache_write_1h_per_m":6},
+    {"model":"claude-fable-5","effective_date":"2026-06-09","input_per_m":10,"output_per_m":50,"cache_read_per_m":1,"cache_write_per_m":12.5,"cache_write_1h_per_m":20},
+    {"model":"claude-fable-5-1","effective_date":"2026-09-01","input_per_m":10,"output_per_m":50,"cache_read_per_m":0.25,"cache_write_per_m":12.5,"cache_write_1h_per_m":20,"source":"https://platform.claude.com/docs/en/models/fable-5-1/overview"}
+  ]
+}

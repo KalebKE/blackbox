@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { githubReferenceSchema, interventionSchema } from "../deliveries/types";
 
 /**
  * Runtime boundary for the Agent Loop Telemetry Contract v1.
@@ -98,6 +99,10 @@ const costsSchema = z
 
 const payloadSchema = z
   .object({
+    workflow: z.object({id:z.string().min(1),version:z.string().min(1),configuration_hash:z.string().regex(/^[a-f0-9]{64}$/)}).optional(),
+    github: githubReferenceSchema.optional(),
+    human_intervention: interventionSchema.optional(),
+    replaces_local_sessions: z.array(z.object({ source: z.string().min(1), session_id: z.string().min(1) }).passthrough()).optional(),
     selected: armSchema.optional(),
     arm: armSchema.optional(),
     candidates: z.array(candidateSchema).optional(),

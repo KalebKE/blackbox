@@ -1,5 +1,7 @@
 import type Database from "better-sqlite3";
 import { config, openWritable } from "./db";
+import { migrateDeliveries } from "./deliveries/schema";
+import { migrateBackfill } from "./deliveries/backfill-schema";
 
 /**
  * Blackbox's OWN canonical database (`~/.blackbox/blackbox.db`, WAL).
@@ -15,7 +17,7 @@ import { config, openWritable } from "./db";
  * (v11), agent_events (v12), and the OTLP transport receipt ledger (v13).
  */
 
-export const SCHEMA_VERSION = 13;
+export const SCHEMA_VERSION = 15;
 
 const DDL = [
   `CREATE TABLE IF NOT EXISTS usage_events (
@@ -238,6 +240,9 @@ export function ensureSchema(db: Database.Database): void {
     !triggerExists(db, "agent_loop_transport_records_protect_non_trace")
   )
     migrateV13(db);
+  if (v < 14 || !tableExists(db, "delivery_jobs") || !triggerExists(db, "delivery_assessments_no_update"))
+    migrateDeliveries(db);
+  if (v < 15 || !tableExists(db, "delivery_backfill_jobs")) migrateBackfill(db);
   if (v < SCHEMA_VERSION) db.pragma(`user_version = ${SCHEMA_VERSION}`);
 }
 
@@ -1174,11 +1179,14 @@ export function insertUsageEvents(
     }
     return count;
   });
-  return runAll(rows);
+  // Acquire the writer before dedup reads. A deferred transaction can fail
+  // to upgrade its WAL snapshot when a backfill worker commits in between.
+  return runAll.immediate(rows);
 }
 
 function stripTags(row: UsageEventRow): Omit<UsageEventRow, "tags"> {
-  const { tags: _tags, ...rest } = row;
+  const rest = { ...row };
+  delete rest.tags;
   return rest;
 }
 

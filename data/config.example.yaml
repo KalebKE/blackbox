@@ -86,3 +86,69 @@ repos:
 # judge:
 #   url: http://localhost:4000/v1/chat/completions
 #   model: gemini-flash
+
+# --- Independent PR assessment and delivery economics -----------------
+# See docs/delivery-economics.md. Disabled until explicitly configured.
+# deliveries:
+#   repos: [owner/repository]
+#   survival_days: 7
+#   poll_seconds: 300
+#   hourly_rate_usd: 100
+#   assessor:
+#     enabled: true
+#     provider: compatible  # openai | anthropic | openrouter | deepinfra | compatible
+#     url: http://localhost:1234/v1/chat/completions
+#     model: your-selected-model
+#     max_turns: 12
+#     max_output_tokens: 4096
+#     max_context_chars: 120000
+#     timeout_seconds: 180
+#     rubric_mode: expert-hours-v1 # or project-guide-v1 for calibrated fixed-context sizing
+#     # guide_bundle: ~/.blackbox/backfills/my-history/guides.json
+#     # temperature: 0.2
+#     # reasoning_effort: none
+#     # input_per_million: 1  # exact assessment model rates; required for bounded history jobs
+#     # output_per_million: 2
+#     # key_file: ~/.blackbox/secrets/assessor.key  # private local file; never commit keys
+#     # Optional declared transport alias for the SAME calibrated model:
+#     # route:
+#     #   provider: openrouter
+#     #   model: qwen/qwen3-coder
+#     #   canonical_model: Qwen/Qwen3-Coder-480B-A35B-Instruct
+#     #   key_file: ~/.blackbox/secrets/openrouter.key
+#     #   provider_only: [deepinfra] # no provider fallback; actual backend is recorded
+#     #   input_per_million: 0.3
+#     #   output_per_million: 1
+# Credentials: BLACKBOX_GITHUB_TOKEN, BLACKBOX_ASSESSOR_KEY,
+# BLACKBOX_GITHUB_WEBHOOK_SECRET, BLACKBOX_DELIVERY_VERIFIER_TOKEN.
+# BLACKBOX_DELIVERY_ADMIN_TOKEN protects HTTP assessment/attribution changes.
+# Optional delivery efficiency configuration (inside deliveries):
+#   efficiency:
+#     version: work-v1
+#     complexity_weight: 0.5
+#     complexity_anchor: 3
+#     hours_anchor: 4
+#     buckets: [0.5, 1, 2, 4, 8, 16]
+#   workflows:
+#     - id: coding-pipeline
+#       name: Coding pipeline
+#       version: "1"
+#       configuration:
+#         stages: [plan, implement, verify]
+#         routing_policy_version: "1"
+#         models: [{model: your-model, effort: high}]
+#         scaffold_version: "1"
+#         prompt_profile_version: "1"
+#         tool_profile_version: "1"
+#         retry_policy: {max_attempts: 3}
+
+# Shared server mode is opt-in. Standalone stays the default.
+# Team server secrets may be provided through the corresponding BLACKBOX_* env vars.
+# team:
+#   mode: team
+#   url: https://blackbox.example.com
+#   admin_github_id: "YOUR_NUMERIC_GITHUB_USER_ID"
+#   app_id: "GITHUB_APP_ID"
+#   client_id: "GITHUB_APP_CLIENT_ID"
+#   private_key_file: /run/secrets/github-app.pem
+# See docs/TEAM.md for GitHub App setup, invitations, connector installation, and imports.

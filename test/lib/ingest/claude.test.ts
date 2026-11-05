@@ -66,6 +66,17 @@ function writeJsonl(rel: string, lines: object[]): string {
 const crewCwd = path.join(os.homedir(), ".skeleton-crew/worktrees/billfold/bf1v2-auto-implementing");
 
 describe("claude scanner", () => {
+  it('ingests across bounded batches and resumes a trailing partial record without duplication',()=>{
+    const first=assistantMsg('/p/foo','large','r-large','claude-opus-4-8',{input_tokens:10,output_tokens:3},[{type:'text',text:'x'.repeat(9*1024*1024)+'é'}]);
+    const second=JSON.stringify(assistantMsg('/p/foo','second','r-second','claude-opus-4-8',{input_tokens:20}));
+    const file=writeJsonl('p/large.jsonl',[first]);const completeSize=fs.statSync(file).size;
+    fs.appendFileSync(file,second.slice(0,-2));
+    expect(scan({storePath:store,root}).count).toBe(1);
+    withStore(db=>expect(Number(getOffset(db,'claude',file))).toBe(completeSize),store);
+    fs.appendFileSync(file,second.slice(-2)+'\n');expect(scan({storePath:store,root}).count).toBe(1);
+    expect(scan({storePath:store,root}).count).toBe(0);
+    withStore(db=>expect(countUsageEvents(db)).toBe(2),store);
+  });
   it("records the requested effort, so Claude arms are not all one bucket", () => {
     // Claude Code puts `effort` at the top level of every assistant record,
     // alongside the usage it is billed for — 2,816 of them in one real

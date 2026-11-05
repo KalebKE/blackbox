@@ -126,6 +126,7 @@ function insertObservation(
 export function ingestAgentLoopObservations(
   db: Database.Database,
   observations: unknown[],
+  options: { deferProjection?: boolean } = {},
 ): BatchIngestResult {
   const checked: CheckedObservation[] = observations.map((raw, index) => {
     const parsed = observationSchema.safeParse(raw);
@@ -212,7 +213,7 @@ export function ingestAgentLoopObservations(
     rejected,
     rejected_count: rejected.length,
     results,
-    projections: accepted > 0 ? rebuildAgentLoopProjections(db) : null,
+    projections: accepted > 0 && !options.deferProjection ? rebuildAgentLoopProjections(db) : null,
   };
 }
 

@@ -1,33 +1,28 @@
+import { teamMode } from "../team/config";
 import { spawn } from "node:child_process";
 import path from "node:path";
-import { getOffset, withStore } from "../store";
 import { sourceEnabled } from "../config";
 import { seedModelRates } from "../rates";
+import { getOffset, withStore } from "../store";
 import * as agentEvents from "./agent-events";
-import * as sessionTags from "./session-tags";
 import * as claude from "./claude";
 import * as codex from "./codex";
+import * as gitDeliveries from "./git";
 import * as litellm from "./litellm";
 import * as lmstudio from "./lmstudio";
-import * as gitDeliveries from "./git";
+import * as sessionTags from "./session-tags";
 import type { ScanSummary } from "./util";
 
 /**
- * Scan orchestration — the Next.js replacement for the reference's GenServer
- * runner. Scans are offset-tracked and cheap, so instead of a background
- * daemon the dashboard calls `ensureFresh()` on data load: if the last pass
- * is older than the staleness window, run one pass inline (single-flight via
- * a module-level promise so concurrent requests share it).
- *
- * SessionTags runs FIRST so events ingested later in the same pass pick up
- * tag registrations dropped since the previous scan.
+ * Session tags run first so later adapters pick up newly registered tags.
+ * The dashboard starts this synchronous pipeline in a child process when stale.
  */
-
 export const STALENESS_MS = 2 * 60 * 1000;
 
 export function runAll(
   opts: { full?: boolean; fetch?: boolean; storePath?: string } = {},
 ): ScanSummary[] {
+  if (teamMode()) return [];
   const scanners = [
     () => sessionTags.scan({ full: opts.full, storePath: opts.storePath }),
     () => agentEvents.scan({ full: opts.full, storePath: opts.storePath }),
@@ -44,7 +39,11 @@ export function runAll(
       ? [() => lmstudio.scan({ full: opts.full, storePath: opts.storePath })]
       : []),
     () =>
-      gitDeliveries.scan({ full: opts.full, fetch: opts.fetch, storePath: opts.storePath }),
+      gitDeliveries.scan({
+        full: opts.full,
+        fetch: opts.fetch,
+        storePath: opts.storePath,
+      }),
   ];
   // Rates first: pricing.yaml edits reach model_rates on the next pass,
   // not only on manual backfills.
@@ -64,38 +63,6 @@ export function runAll(
   return summaries;
 }
 
-let inflight: Promise<ScanSummary[] | null> | null = null;
-
-/**
- * Run a scan pass if the newest adapter stamp is older than STALENESS_MS.
- * Concurrent callers coalesce onto one pass. Returns the pass summaries, or
- * null when data was already fresh. Set BLACKBOX_NO_INGEST=1 to disable
- * (tests / read-only deployments). `runner` and `storePath` exist for tests.
- */
-export async function ensureFresh(
-  opts: { storePath?: string; runner?: () => ScanSummary[] } = {},
-): Promise<ScanSummary[] | null> {
-  if (process.env.BLACKBOX_NO_INGEST === "1") return null;
-  if (inflight) return inflight;
-
-  const last = lastScanAt(opts.storePath);
-  if (last !== null && Date.now() - last < STALENESS_MS) return null;
-
-  const runner = opts.runner ?? (() => runAll({ storePath: opts.storePath }));
-  // The runner is synchronous, so an async-IIFE body would execute — finally
-  // included — while the right-hand side is still being evaluated, and the
-  // latch assignment would then store the already-settled promise. The latch
-  // must be SET before the pass starts and cleared only when it settles;
-  // deferring the runner to a microtask guarantees that order.
-  const pass = Promise.resolve()
-    .then(() => runner())
-    .finally(() => {
-      inflight = null;
-    });
-  inflight = pass;
-  return pass;
-}
-
 let bgScan: Promise<unknown> | null = null;
 
 function spawnScanChild(): Promise<void> {
@@ -113,14 +80,13 @@ function spawnScanChild(): Promise<void> {
  * would otherwise block the event loop for the whole pass) and return
  * immediately: the page renders as-of-last-scan and the next load picks up
  * the fresh pass. Single-flight per process; the latch is set before the
- * pass starts and cleared only when the child settles (see ensureFresh's
- * history for why that order is load-bearing). Returns whether a scan was
+ * pass starts and cleared only when the child settles. Returns whether a scan was
  * started.
  */
 export function startBackgroundScan(
   opts: { storePath?: string; spawner?: () => Promise<unknown> } = {},
 ): boolean {
-  if (process.env.BLACKBOX_NO_INGEST === "1") return false;
+  if (teamMode() || process.env.BLACKBOX_NO_INGEST === "1") return false;
   if (bgScan) return false;
 
   const last = lastScanAt(opts.storePath);

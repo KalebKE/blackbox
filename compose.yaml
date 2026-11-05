@@ -1,0 +1,49 @@
+services:
+  web:
+    build: .
+    image: blackbox-team:local
+    restart: unless-stopped
+    env_file: .env.team
+    environment:
+      BLACKBOX_MODE: team
+      BLACKBOX_STORE_DB: /data/blackbox.db
+      BLACKBOX_CONFIG: /data/config.yaml
+      BLACKBOX_GITHUB_APP_PRIVATE_KEY_FILE: /run/secrets/github-app.pem
+    ports: ["127.0.0.1:4002:4002"]
+    volumes:
+      - blackbox-data:/data
+      - ${BLACKBOX_GITHUB_APP_PRIVATE_KEY_FILE:?Set the host GitHub App private key path}:/run/secrets/github-app.pem:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4002/login').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+  worker:
+    image: blackbox-team:local
+    restart: unless-stopped
+    command: ["node", "bin/blackbox.js", "team", "worker"]
+    env_file: .env.team
+    environment:
+      BLACKBOX_MODE: team
+      BLACKBOX_STORE_DB: /data/blackbox.db
+      BLACKBOX_CONFIG: /data/config.yaml
+      BLACKBOX_GITHUB_APP_PRIVATE_KEY_FILE: /run/secrets/github-app.pem
+    volumes:
+      - blackbox-data:/data
+      - ${BLACKBOX_GITHUB_APP_PRIVATE_KEY_FILE:?Set the host GitHub App private key path}:/run/secrets/github-app.pem:ro
+    depends_on:
+      web:
+        condition: service_healthy
+  proxy:
+    image: caddy:2
+    profiles: [tls]
+    restart: unless-stopped
+    env_file: .env.team
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    depends_on: [web]
+volumes:
+  blackbox-data:
+  caddy-data:

@@ -1,3 +1,6 @@
+import { teamMode } from "../team/config";
+import { requireTeam } from "../team/auth";
+import { ingestTeamObservations } from "../team/observations";
 import crypto from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import type Database from "better-sqlite3";
@@ -675,7 +678,8 @@ export async function handleOtlpHttp(req: Request, signal: OtlpSignal): Promise<
   const records = signal === "logs" ? normalizedLogs(decoded) : normalizedTraces(decoded);
   const transport: OtlpTransport =
     format === "json" ? "otlp_http_json" : "otlp_http_protobuf";
-  const stored = withStore((db) =>
+  const teamResult = teamMode() ? ingestTeamObservations(records.map(r=>r.canonical), requireTeam(req,{device:true})) : null;
+  const stored = teamResult ? {rejected:teamResult.rejected_count,message:teamResult.rejected.map(r=>r.message).join("; ")} : withStore((db) =>
     db.transaction(() =>
       storeExport(
         db,

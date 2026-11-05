@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import yaml from "js-yaml";
+import * as yaml from "./yaml";
 import { z } from "zod";
 
 /**
@@ -93,6 +93,8 @@ const configSchema = z
       .passthrough()
       .optional(),
     points: z.record(z.string(), z.unknown()).optional(),
+    deliveries: z.record(z.string(), z.unknown()).optional(),
+    team: z.record(z.string(), z.unknown()).optional(),
     pricing: z.object({ path: z.string().optional() }).passthrough().optional(),
     judge: z
       .object({
@@ -308,7 +310,7 @@ export const paths = {
       loadConfig().pricing?.path !== undefined
         ? path.resolve(process.cwd(), expandHome(loadConfig().pricing!.path!))
         : undefined,
-      path.join(process.cwd(), "data", "pricing.yaml"),
+      path.join(process.env.BLACKBOX_PACKAGE_ROOT ?? process.cwd(), "data", "pricing.yaml"),
     ),
 };
 

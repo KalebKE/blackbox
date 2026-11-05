@@ -1,17 +1,16 @@
 import { localAgents } from "../../lib/config";
-import { ratesFor } from "../../lib/rates";
-import { withStore } from "../../lib/store";
 import {
   applyRates,
   diffRates,
   fetchOpenRouterDb,
   fetchPriceDb,
   firstSeenDates,
-  type PriceDb,
   type RateDrift,
   type SyncReport,
   type Unpriced,
 } from "../../lib/pricing-sync";
+import { ratesFor } from "../../lib/rates";
+import { withStore } from "../../lib/store";
 import { fetchPlans } from "../../lib/subscription-sync";
 import { hasFlag, printJson } from "../args";
 
@@ -94,8 +93,12 @@ function printDrift(drift: RateDrift[], unpriced: Unpriced[]): void {
       `\nUNPRICED — no exact rate row, billed at a borrowed rate (${unpriced.length}, ${fixable.length} fixable):`,
     );
     for (const u of unpriced) {
-      const fix = u.liveKey ? `→ '${u.liveKey}'` : "(not upstream either — needs a manual rate)";
-      console.log(`  ${u.model.slice(0, W).padEnd(W)} via ${u.resolvedVia.padEnd(9)} ${fix}`);
+      const fix = u.liveKey
+        ? `→ '${u.liveKey}'`
+        : "(not upstream either — needs a manual rate)";
+      console.log(
+        `  ${u.model.slice(0, W).padEnd(W)} via ${u.resolvedVia.padEnd(9)} ${fix}`,
+      );
     }
   }
   if (drift.length > 0) {
@@ -117,18 +120,24 @@ async function runSync(argv: string[]): Promise<number> {
   const backfill = hasFlag(argv, "--backfill-initial");
   const asOf = today();
 
-  const { db: priceDb, fetched: lFetched, reason: lReason } = await fetchPriceDb(DB_URL);
+  const {
+    db: priceDb,
+    fetched: lFetched,
+    reason: lReason,
+  } = await fetchPriceDb(DB_URL);
   // Second feed, LAST rung — passed to diffRates as an explicit fallback,
   // never merged: OpenRouter prices are the cheapest routed offer, and a
   // merge let them shadow litellm's exact list rates (see diffRates).
   const or = await fetchOpenRouterDb();
-  if (!or.fetched && !json) console.warn(`openrouter feed not refreshed: ${or.reason}`);
+  if (!or.fetched && !json)
+    console.warn(`openrouter feed not refreshed: ${or.reason}`);
   const fetched = lFetched || or.fetched;
   const reason = lReason ?? or.reason;
   // Piggyback the subscription-plan catalog on the same daily touchpoint.
   // Failure is a shrug: the effective-dollar lane just keeps its cached fees.
   const subs = await fetchPlans();
-  if (!subs.fetched && !json) console.warn(`subscription catalog not refreshed: ${subs.reason}`);
+  if (!subs.fetched && !json)
+    console.warn(`subscription catalog not refreshed: ${subs.reason}`);
   if (!priceDb) {
     const report: SyncReport = {
       fetched: false,
@@ -138,22 +147,38 @@ async function runSync(argv: string[]): Promise<number> {
       applied: 0,
     };
     if (json) printJson(report);
-    else console.error(`pricing fetch failed and no cache available: ${report.reason}`);
+    else
+      console.error(
+        `pricing fetch failed and no cache available: ${report.reason}`,
+      );
     return 1;
   }
 
   return withStore((store) => {
-    const { drift, unpriced } = diffRates(store, priceDb, asOf, or.db ?? undefined);
+    const { drift, unpriced } = diffRates(
+      store,
+      priceDb,
+      asOf,
+      or.db ?? undefined,
+    );
     let applied = 0;
     if (apply && fetched) {
-      applied = applyRates(store, drift, asOf, backfill ? firstSeenDates(store) : undefined);
+      applied = applyRates(
+        store,
+        drift,
+        asOf,
+        backfill ? firstSeenDates(store) : undefined,
+      );
     }
 
     const report: SyncReport = { fetched, reason, drift, unpriced, applied };
     if (json) {
       printJson(report);
     } else {
-      if (!fetched) console.warn(`warning: using cached pricing (${reason}) — not applying`);
+      if (!fetched)
+        console.warn(
+          `warning: using cached pricing (${reason}) — not applying`,
+        );
       printDrift(drift, unpriced);
       if (apply) {
         console.log(
@@ -197,7 +222,9 @@ async function runLocalAudit(): Promise<number> {
   for (const model of fleet) {
     const ours = ratesFor(model);
     const needle = needleOf(model);
-    console.log(`\n${model} — ours: $${ours.input_per_m}/$${ours.output_per_m} per M`);
+    console.log(
+      `\n${model} — ours: $${ours.input_per_m}/$${ours.output_per_m} per M`,
+    );
 
     const hits = Object.entries(db)
       .filter(([k, v]) => {
@@ -216,13 +243,19 @@ async function runLocalAudit(): Promise<number> {
       .sort((a, b) => a.input + a.output - (b.input + b.output));
 
     if (hits.length === 0) {
-      console.log("  (not in LiteLLM DB — verify against a provider's model page directly)");
+      console.log(
+        "  (not in LiteLLM DB — verify against a provider's model page directly)",
+      );
       continue;
     }
     for (const h of hits) {
       const flag =
-        Math.abs(h.input - ours.input_per_m) / Math.max(ours.input_per_m, 0.01) > 0.5 &&
-        Math.abs(h.output - ours.output_per_m) / Math.max(ours.output_per_m, 0.01) > 0.5
+        Math.abs(h.input - ours.input_per_m) /
+          Math.max(ours.input_per_m, 0.01) >
+          0.5 &&
+        Math.abs(h.output - ours.output_per_m) /
+          Math.max(ours.output_per_m, 0.01) >
+          0.5
           ? "  <-- differs >50%"
           : "";
       console.log(
@@ -235,6 +268,7 @@ async function runLocalAudit(): Promise<number> {
 }
 
 export async function run(argv: string[] = []): Promise<number> {
-  if (hasFlag(argv, "--check") || hasFlag(argv, "--apply")) return runSync(argv);
+  if (hasFlag(argv, "--check") || hasFlag(argv, "--apply"))
+    return runSync(argv);
   return runLocalAudit();
 }

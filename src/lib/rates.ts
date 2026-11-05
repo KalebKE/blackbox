@@ -1,8 +1,7 @@
-import fs from "node:fs";
-import path from "node:path";
-import yaml from "js-yaml";
-import { paths } from "./config";
 import type Database from "better-sqlite3";
+import * as yaml from "./yaml";
+import fs from "node:fs";
+import { paths } from "./config";
 import { upsertModelRate, type ModelRate, type RateBook } from "./store";
 
 /**
@@ -54,7 +53,8 @@ export function loadPricing(filePath?: string): PricingFile {
   if (cached && !filePath) return cached;
   let data: PricingFile;
   try {
-    data = (yaml.load(fs.readFileSync(filePath ?? pricingPath(), "utf8")) ?? {}) as PricingFile;
+    data = (yaml.load(fs.readFileSync(filePath ?? pricingPath(), "utf8")) ??
+      {}) as PricingFile;
   } catch (e) {
     console.error(`Blackbox rates: failed to load pricing.yaml: ${e}`);
     data = { models: {}, fallback: "gpt-5", last_verified: "1970-01-01" };
@@ -113,7 +113,9 @@ function familyKey(model: string): string | null {
 }
 
 function longestPrefixKey(keys: string[], model: string): string | null {
-  const matches = keys.filter((k) => model.startsWith(k)).sort((a, b) => b.length - a.length);
+  const matches = keys
+    .filter((k) => model.startsWith(k))
+    .sort((a, b) => b.length - a.length);
   return matches[0] ?? null;
 }
 
@@ -138,7 +140,10 @@ export function ratesFor(model: string, filePath?: string): Rate {
  * Single-epoch convenience wrapper over `matchAt`; prefer `matchAt` anywhere
  * an event timestamp is available so dated rates are honored.
  */
-export function match(rates: Map<string, ModelRate | Rate>, model: string): Rate {
+export function match(
+  rates: Map<string, ModelRate | Rate>,
+  model: string,
+): Rate {
   const exact = rates.get(model);
   if (exact) return exact as Rate;
   const fam = familyKey(model);
@@ -158,7 +163,9 @@ export function rateBook(rows: ModelRate[]): RateBook {
     else book.set(r.model, [r]);
   }
   for (const list of book.values()) {
-    list.sort((a, b) => (b.effective_date ?? "").localeCompare(a.effective_date ?? ""));
+    list.sort((a, b) =>
+      (b.effective_date ?? "").localeCompare(a.effective_date ?? ""),
+    );
   }
   return book;
 }
@@ -224,7 +231,8 @@ export function costFromRates(r: Rate, tokens: TokenBuckets): number {
   const rate1h = r.cache_write_1h_per_m || (r.cache_write_per_m ?? 0);
   const cost =
     ((tokens.input_tokens ?? 0) * (r.input_per_m ?? 0) +
-      ((tokens.output_tokens ?? 0) + (tokens.reasoning_tokens ?? 0)) * (r.output_per_m ?? 0) +
+      ((tokens.output_tokens ?? 0) + (tokens.reasoning_tokens ?? 0)) *
+        (r.output_per_m ?? 0) +
       (tokens.cache_read_tokens ?? 0) * (r.cache_read_per_m ?? 0) +
       (writeTotal - write1h) * (r.cache_write_per_m ?? 0) +
       write1h * rate1h) /
@@ -253,11 +261,12 @@ const YAML_FLOOR = "1970-01-01";
 export function seedModelRates(db: Database.Database, filePath?: string): void {
   const data = loadPricing(filePath);
   const models = data.models ?? {};
-  const source = data.last_verified ? `pricing.yaml@${data.last_verified}` : "pricing.yaml";
+  const source = data.last_verified
+    ? `pricing.yaml@${data.last_verified}`
+    : "pricing.yaml";
 
   // No-op when the seeded rows already match. DELETE + re-INSERT on every
-  // scan pass rewrote the table (and so the db stats) even when the yaml had
-  // not changed, defeating the page memo — see stampScan for the same fix.
+  // scan pass rewrote the table even when pricing.yaml had not changed.
   const current = db
     .prepare(
       `SELECT model, input_per_m, output_per_m, cache_read_per_m, cache_write_per_m,
@@ -276,9 +285,14 @@ export function seedModelRates(db: Database.Database, filePath?: string): void {
       return (
         c.model === wRow.model &&
         c.source === wRow.source &&
-        (["input_per_m", "output_per_m", "cache_read_per_m", "cache_write_per_m"] as const).every(
-          (k) => (c[k] ?? null) === (wRow[k] ?? null),
-        ) &&
+        (
+          [
+            "input_per_m",
+            "output_per_m",
+            "cache_read_per_m",
+            "cache_write_per_m",
+          ] as const
+        ).every((k) => (c[k] ?? null) === (wRow[k] ?? null)) &&
         (c.cache_write_1h_per_m ?? null) === (wRow.cache_write_1h_per_m ?? null)
       );
     });

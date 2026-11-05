@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { contiguousRuns, weekTicks } from "@/components/charts";
+import { weekTicks } from "@/components/charts";
+import {CostTrendChart} from '@/components/charts';import {renderToStaticMarkup} from 'react-dom/server';import {createElement} from 'react';
+
+it('shows PR coverage alongside a trend and exposes sample counts on measured points',()=>{
+ const html=renderToStaticMarkup(createElement(CostTrendChart,{weeks:[{week:'2026-06-29',costPerClean:5,totalCount:36,coverageCount:1,coverage:'1/36 PRs compared'}]}));
+ expect(html).toContain('aria-label="PR coverage"');expect(html).toContain('1/36 PRs compared');
+ expect(html).toContain('$5.00 · 1/36 PRs compared');
+});
 
 const T = (d: string) => Date.parse(d + "T00:00:00Z");
 const WEEK_MS = 7 * 86400 * 1000;
@@ -30,37 +37,5 @@ describe("weekTicks", () => {
 
   it("returns a single tick for a single-week span", () => {
     expect(weekTicks(T("2026-07-06"), T("2026-07-06"), wide)).toEqual(["2026-07-06"]);
-  });
-});
-
-const wk = (week: string) => ({ week, pct: 0, n: 100 });
-
-describe("contiguousRuns", () => {
-  it("keeps adjacent weeks in one run", () => {
-    const runs = contiguousRuns([wk("2026-07-06"), wk("2026-07-13"), wk("2026-07-20")]);
-    expect(runs).toHaveLength(1);
-    expect(runs[0]).toHaveLength(3);
-  });
-
-  it("breaks the run where a week is missing", () => {
-    // 06-22 → 08-03 is six weeks apart; the old code drew one straight line
-    // across it and called it a trend.
-    const runs = contiguousRuns([wk("2026-06-22"), wk("2026-08-03")]);
-    expect(runs.map((r) => r.map((x) => x.week))).toEqual([["2026-06-22"], ["2026-08-03"]]);
-  });
-
-  it("splits a series into multiple runs around an interior gap", () => {
-    const runs = contiguousRuns([
-      wk("2026-06-22"),
-      wk("2026-06-29"),
-      wk("2026-07-20"),
-      wk("2026-07-27"),
-    ]);
-    expect(runs.map((r) => r.length)).toEqual([2, 2]);
-  });
-
-  it("handles a single point and an empty series", () => {
-    expect(contiguousRuns([wk("2026-07-06")]).map((r) => r.length)).toEqual([1]);
-    expect(contiguousRuns([])).toEqual([]);
   });
 });

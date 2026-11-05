@@ -6,6 +6,9 @@ const { spawnSync } = require("node:child_process");
 const path = require("node:path");
 
 const root = path.join(__dirname, "..");
+process.env.BLACKBOX_PACKAGE_ROOT ??= root;
+const fs = require("node:fs");
+if (fs.existsSync(path.join(root,"dist","cli.cjs")) && !fs.existsSync(path.join(root,"src","cli","index.ts"))) { require(path.join(root,"dist","cli.cjs")); } else {
 let tsxCli;
 try {
   tsxCli = require.resolve("tsx/cli", { paths: [root] });
@@ -22,3 +25,5 @@ const result = spawnSync(
   { stdio: "inherit" },
 );
 process.exit(result.status ?? 1);
+
+}

@@ -1,18 +1,10 @@
 import type Database from "better-sqlite3";
-import { withStore } from "./store";
 import { creditWeight } from "./credit";
 
 /**
- * Task complexity × agent performance over ALL work (git-only deliveries).
- *
- * Performance = the REWORK VERIFIER: a delivery is "clean" until a
- * fix/revert commit touches its files within 7 days (stamped by the git
- * scanner). Objective, verifier-class signal — implicit operator feedback
- * recorded by git itself. Complexity = two axes: SIZE (SP buckets) and TASK
- * TYPE (conventional-commit bucket). Each unit's outcome is split across the
- * models in its delivery segment BY TOKEN SHARE (same segmentation as
- * per-model SP in metrics.ts), so `n` is a weight, not a count — a delivery
- * three models worked on contributes a third of itself to each.
+ * Role-weighted model shares for the CLI's compatibility diff-size metrics.
+ * Each git delivery receives the usage since its repository's prior delivery.
+ * These token shares are separate from assessed PR work units on the dashboard.
  */
 
 export type QualityWindow = number | "all";
@@ -34,7 +26,10 @@ export interface UnitShares {
   segTokens: number;
 }
 
-function windowClause(col: string, window: QualityWindow): { clause: string; binds: string[] } {
+function windowClause(
+  col: string,
+  window: QualityWindow,
+): { clause: string; binds: string[] } {
   if (window === "all") return { clause: "", binds: [] };
   const cutoff = new Date(Date.now() - window * 86_400_000).toISOString();
   return { clause: `WHERE ${col} >= ?`, binds: [cutoff] };
@@ -50,7 +45,10 @@ function joinWhere(clause: string, pred: string): string {
  * repo's timeline by its deliveries; each unit's segment is the usage (by
  * repo tag) since the previous delivery, split proportionally by model.
  */
-export function unitModelShares(db: Database.Database, window: QualityWindow): UnitShares[] {
+export function unitModelShares(
+  db: Database.Database,
+  window: QualityWindow,
+): UnitShares[] {
   const { clause, binds } = windowClause("delivered_at", window);
   // `points >= 0`, not `> 0`: rework/CFR are SP-independent, and under
   // `points.mode: strict` (every unit 0 SP) a `> 0` filter silently emptied
@@ -158,7 +156,8 @@ export function unitModelShares(db: Database.Database, window: QualityWindow): U
       // not "who earned it".
       unit.segTokens = segTotal;
       if (weightedTotal > 0) {
-        for (const [model, tok] of seg) unit.shares.set(model, tok / weightedTotal);
+        for (const [model, tok] of seg)
+          unit.shares.set(model, tok / weightedTotal);
       } else if (segTotal > 0) {
         // Every event down-weighted to zero (e.g. an all-planning segment
         // under credit.planning: 0). Unweighted shares are truer than none.
@@ -175,7 +174,9 @@ function dirsOf(diffJson: string | null): number {
   try {
     const files = (JSON.parse(diffJson) as { files?: string[] }).files ?? [];
     return new Set(
-      files.map((f) => (f.includes("/") ? f.slice(0, f.lastIndexOf("/")) : ".")),
+      files.map((f) =>
+        f.includes("/") ? f.slice(0, f.lastIndexOf("/")) : ".",
+      ),
     ).size;
   } catch {
     return 0;
@@ -212,7 +213,9 @@ function langOf(diffJson: string | null): string {
   }
   const counts = new Map<string, number>();
   for (const f of files) {
-    const ext = f.includes(".") ? f.slice(f.lastIndexOf(".") + 1).toLowerCase() : "";
+    const ext = f.includes(".")
+      ? f.slice(f.lastIndexOf(".") + 1).toLowerCase()
+      : "";
     const lang = EXT_LANG[ext] ?? "other";
     counts.set(lang, (counts.get(lang) ?? 0) + 1);
   }
@@ -225,181 +228,4 @@ function langOf(diffJson: string | null): string {
     }
   }
   return best;
-}
-
-export const DISPERSION_BUCKETS = [
-  { key: "Focused", sub: "1 dir" },
-  { key: "Local", sub: "2–3 dirs" },
-  { key: "Spread", sub: "4–7 dirs" },
-  { key: "Cross-cutting", sub: "8+ dirs" },
-] as const;
-
-export const LANG_BUCKETS = [
-  { key: "typescript", sub: "" },
-  { key: "kotlin", sub: "" },
-  { key: "swift", sub: "" },
-  { key: "elixir", sub: "" },
-  { key: "python", sub: "" },
-  { key: "docs/config", sub: "" },
-  { key: "other", sub: "" },
-] as const;
-
-export const TYPE_BUCKETS = [
-  { key: "feat", sub: "" },
-  { key: "fix", sub: "" },
-  { key: "refactor", sub: "" },
-  { key: "test", sub: "" },
-  { key: "docs", sub: "" },
-  { key: "chore", sub: "" },
-  { key: "other", sub: "" },
-] as const;
-
-function sizeBucket(points: number): string {
-  if (points <= 1) return "XS";
-  if (points <= 2) return "S";
-  if (points <= 4) return "M";
-  return "L/XL";
-}
-
-export function dispersionBucket(dirs: number): string {
-  if (dirs <= 1) return "Focused"; // incl. 0 (no file list)
-  if (dirs <= 3) return "Local";
-  if (dirs <= 7) return "Spread";
-  return "Cross-cutting";
-}
-
-function typeBucket(taskType: string | null): string {
-  const known = new Set(["feat", "fix", "refactor", "test", "docs", "chore"]);
-  if (taskType && known.has(taskType)) return taskType;
-  return "other"; // incl. perf/revert/null — small populations fold here
-}
-
-export interface RateCell {
-  rate: number;
-  n: number;
-  reliable: boolean;
-}
-
-export interface RateMatrix {
-  cols: { key: string; sub: string }[];
-  rows: { model: string; cells: Record<string, RateCell> }[];
-}
-
-export const MIN_RELIABLE_N = 5;
-
-/**
- * Rework-free rate per model × bucket. `byType` buckets by
- * conventional-commit task type, `byDispersion` by distinct
- * directories touched (structural complexity — the sharpest predictor of
- * rework on real data). Rows sorted by total n desc.
- */
-export function reworkMatrices(
-  window: QualityWindow = "all",
-  dbPath?: string,
-): {
-  byType: RateMatrix;
-  byDispersion: RateMatrix;
-  byLanguage: RateMatrix;
-} {
-  return withStore((db) => {
-    const units = unitModelShares(db, window);
-
-    const build = (
-      cols: readonly { key: string; sub: string }[],
-      bucketOf: (u: UnitShares) => string,
-    ): RateMatrix => {
-      // SHARE-WEIGHTED, not winner-take-all. A unit whose segment split
-      // 40/30/30 across models used to credit the plurality model with the
-      // whole outcome and the other two with nothing — so a model doing a
-      // third of the work carried none of the blame for a rework, and the
-      // 40% model carried all of it. Each model now carries exactly its
-      // share, and the shares still sum to one delivery.
-      const byModel = new Map<string, Map<string, { clean: number; n: number }>>();
-      for (const u of units) {
-        const bucket = bucketOf(u);
-        for (const [model, share] of u.shares) {
-          if (share <= 0) continue;
-          const buckets = byModel.get(model) ?? new Map();
-          const cell = buckets.get(bucket) ?? { clean: 0, n: 0 };
-          cell.n += share;
-          if (u.rework_ref === null) cell.clean += share;
-          buckets.set(bucket, cell);
-          byModel.set(model, buckets);
-        }
-      }
-
-      const rows = [...byModel.entries()]
-        .map(([model, buckets]) => {
-          const cells: Record<string, RateCell> = {};
-          let total = 0;
-          for (const c of cols) {
-            const cell = buckets.get(c.key);
-            const n = cell?.n ?? 0;
-            total += n;
-            cells[c.key] = {
-              rate: n > 0 ? (cell!.clean / n) : 0,
-              n,
-              reliable: n >= MIN_RELIABLE_N,
-            };
-          }
-          return { model, cells, total };
-        })
-        .sort((a, b) => b.total - a.total)
-        .map(({ model, cells }) => ({ model, cells }));
-
-      return { cols: [...cols], rows };
-    };
-
-    // No bySize: it bucketed by story points — diff-size, the estimator's
-    // own output — so the matrix ranked models by the metric under test.
-    return {
-      byType: build(TYPE_BUCKETS, (u) => typeBucket(u.task_type)),
-      byDispersion: build(DISPERSION_BUCKETS, (u) => dispersionBucket(u.dirs)),
-      byLanguage: build(LANG_BUCKETS, (u) =>
-        LANG_BUCKETS.some((b) => b.key === u.lang) ? u.lang : "other",
-      ),
-    };
-  }, dbPath);
-}
-
-/**
- * Spearman rank correlation with average ranks for ties. Null when fewer
- * than 5 pairs — a rank correlation on 3 points is a coin with extra steps.
- *
- * Used to test the dashboard's own calibration rule: a process signal
- * (edits-without-prior-read) may only claim a direction ("lower is better")
- * if it actually correlates with the outcome measure (clean rate). Checked
- * live 2026-08-07: rho = +0.54 across 7 models — the WRONG sign for the
- * claim and not significant at that n, so the page states the null result
- * instead of the direction.
- */
-export function spearman(pairs: { x: number; y: number }[]): number | null {
-  const n = pairs.length;
-  if (n < 5) return null;
-  const rank = (vals: number[]): number[] => {
-    const idx = vals.map((v, i) => ({ v, i })).sort((a, b) => a.v - b.v);
-    const ranks = new Array<number>(n);
-    let k = 0;
-    while (k < n) {
-      let j = k;
-      while (j + 1 < n && idx[j + 1].v === idx[k].v) j++;
-      const avg = (k + j) / 2 + 1;
-      for (let m = k; m <= j; m++) ranks[idx[m].i] = avg;
-      k = j + 1;
-    }
-    return ranks;
-  };
-  const rx = rank(pairs.map((p) => p.x));
-  const ry = rank(pairs.map((p) => p.y));
-  const mean = (n + 1) / 2;
-  let num = 0;
-  let dx = 0;
-  let dy = 0;
-  for (let i = 0; i < n; i++) {
-    num += (rx[i] - mean) * (ry[i] - mean);
-    dx += (rx[i] - mean) ** 2;
-    dy += (ry[i] - mean) ** 2;
-  }
-  if (dx === 0 || dy === 0) return null;
-  return Math.round((num / Math.sqrt(dx * dy)) * 100) / 100;
 }

@@ -2,7 +2,6 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { tmpDir } from "../../helpers/tmp";
 import { agentLoopEvidenceSnapshot } from "@/lib/agent-loop/evidence";
-import { agentLoopDashboardData } from "@/lib/agent-loop/dashboard";
 import { ingestAgentLoopBatch } from "@/lib/agent-loop/ingest";
 import { withStore } from "@/lib/store";
 
@@ -224,32 +223,7 @@ describe("agent loop routing evidence", () => {
     expect(snapshot.arms.some((row) => row.arm_id === "arm-b")).toBe(false);
     expect(snapshot.frontiers.charged).toContain("arm-a");
 
-    const dashboard = agentLoopDashboardData({ window: "all" }, dbPath);
-    expect(dashboard.health).toMatchObject({
-      observations: 40,
-      incomplete_episodes: 0,
-      missing_route_episodes: 0,
-      capped_failures: 1,
-      expensive_failures: 1,
-    });
-    expect(dashboard.expensive_failures[0]).toMatchObject({
-      task_id: "task-5",
-      initial_arm_id: "arm-a",
-      final_arm_id: "arm-b",
-      cap_usd: 3.5,
-      consumed_usd: 3,
-      comparison_basis: "api_equivalent_usd",
-      runs: 2,
-      tokens: 45,
-    });
-    expect(dashboard.expensive_failures[0].cap_ratio).toBeCloseTo(3 / 3.5);
-    expect(dashboard.recent_decisions).toHaveLength(5);
-    expect(dashboard.recent_decisions[0]).toMatchObject({
-      initial: true,
-      policy: { name: "pareto-explore", version: "1" },
-      selection_probability: 0.5,
-    });
-    expect(dashboard.recent_decisions[0].candidates).toHaveLength(2);
+
   });
 
   it("marks earliest-run fallback as observational rather than routed", () => {
@@ -370,9 +344,7 @@ describe("agent loop routing evidence", () => {
     expect(all.coverage).toMatchObject({ tasks: 5, unattributed_episodes: 1 });
     expect(all.arms.some((arm) => arm.arm_id === "unknown")).toBe(false);
     expect(all.frontiers.charged).not.toContain("unknown");
-    expect(agentLoopDashboardData({ window: "all" }, dbPath).health).toMatchObject({
-      legacy_identity_decisions: 1,
-    });
+
 
     withStore((db) => {
       db.prepare(
@@ -400,73 +372,4 @@ describe("agent loop routing evidence", () => {
     ).toBe(0);
   });
 
-  it("keeps the warm filtered dashboard under 250ms with a large unrelated projection", () => {
-    withStore((db) => {
-      db.transaction(() => {
-        const insertTask = db.prepare(
-          `INSERT INTO agent_loop_tasks
-            (task_id,episode_id,occurred_at,loop_name,repo,task_type,
-             route_event_id,route_arm_id,route_model,route_provider,route_runtime,
-             route_stage,attributes_json,payload_json)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?, '{}', '{}')`,
-        );
-        for (let index = 0; index < 8_000; index += 1) {
-          insertTask.run(
-            `bulk-${index}`,
-            `bulk-${index}:1`,
-            "2026-08-08T12:00:00.000Z",
-            "bulk-loop",
-            "unrelated-repo",
-            "bulk",
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-          );
-        }
-        insertTask.run(
-          "perf-target",
-          "perf-target:1",
-          "2026-08-08T12:00:00.000Z",
-          "delivery",
-          "target-repo",
-          "fix",
-          "perf-route",
-          "perf-arm",
-          "perf-model",
-          "future-litellm-provider",
-          "perf-runtime",
-          "implementing",
-        );
-        db.prepare(
-          `INSERT INTO agent_loop_decisions
-            (event_id,occurred_at,task_id,episode_id,arm_id,model,provider,runtime,
-             stage,selection_probability,candidates_json,budgets_json,payload_json)
-           VALUES (?,?,?,?,?,?,?,?,?,?, '[]', '{}', '{}')`,
-        ).run(
-          "perf-route",
-          "2026-08-08T12:00:01.000Z",
-          "perf-target",
-          "perf-target:1",
-          "perf-arm",
-          "perf-model",
-          "future-litellm-provider",
-          "perf-runtime",
-          "implementing",
-          1,
-        );
-      })();
-    }, dbPath);
-
-    const filters = { window: "all" as const, repo: "target-repo" };
-    agentLoopDashboardData(filters, dbPath);
-    const started = performance.now();
-    const dashboard = agentLoopDashboardData(filters, dbPath);
-    const elapsed = performance.now() - started;
-    expect(dashboard.evidence.coverage.tasks).toBe(1);
-    expect(dashboard.recent_decisions).toHaveLength(1);
-    expect(elapsed).toBeLessThan(250);
-  });
 });

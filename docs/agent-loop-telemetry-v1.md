@@ -1,6 +1,6 @@
 # Agent Loop Telemetry Contract v1
 
-This contract lets an orchestrator emit durable facts without importing
+This contract lets any coding tool, wrapper, or orchestrator emit durable facts without importing
 Blackbox code or sharing Blackbox's database. Blackbox can be absent, upgraded,
 or redeployed independently; a producer only needs the versioned JSON contract
 and HTTP boundary.
@@ -40,6 +40,14 @@ The seven v1 events are:
 Routing and run events identify an arm with required `arm_id` and `model`.
 Provider, effort, agent/runtime, scaffold, prompt/tool profile, policy, and
 billing identity are named fields so an arm means the same thing over time.
+
+Optional delivery-economics fields under `payload` are `github` (string
+`repository_id` and integer `pull_request`), `human_intervention` (nullable
+`level` 0–3 and optional nullable `minutes`), and `replaces_local_sessions`
+(an array of `source`/`session_id` pairs for complete native-session replacement).
+No sizing or self-grading is required from producers. Intervention telemetry is
+not trusted verification. See [delivery economics](delivery-economics.md) for
+independent assessment, attribution, separate verifier authentication, and APIs.
 
 Token buckets live under `payload.usage`. `input_tokens` and `output_tokens`
 are inclusive normalized totals. Cache read/write buckets are input subtypes,
@@ -84,11 +92,8 @@ ledger as the JSON batch fallback. `schemaUrl` is optional. Producers should
 pin their semantic-convention version using `crew.semconv.version` (Skeleton
 Crew currently emits `1.42.0`) rather than inventing a GenAI schema URL.
 
-The generic `/agent-loops` dashboard reads the same projections directly. It
-shows data health, policy-attributed arm economics and frontiers, execution
-ownership, route-decision audits, and failed episodes that consumed at least
-80% of an emitted cost cap. It has no producer-specific naming or database
-dependency.
+The telemetry projections remain available through the authenticated evidence API.
+Efficiency is the only dashboard route and uses the shared ingestion and cost records.
 
 Set `BLACKBOX_AGENT_LOOP_TOKEN`, or `agent_loop.bearer_token` in
 `~/.blackbox/config.yaml`, for Bearer authentication. Authentication is
@@ -151,3 +156,12 @@ the OpenTelemetry GenAI usage attributes; cost valuations and routing identity
 remain contract attributes until vendor-neutral semantic conventions cover
 them. OTLP/HTTP is an adapter around the same v1 parser and does not change the
 observation vocabulary.
+
+Optional `payload.workflow` identifies the whole execution configuration: `{ "id": "coding-pipeline", "version": "1", "configuration_hash": "<canonical SHA256>" }`. Emit at admission for inheritance, or on each run. See [delivery economics](delivery-economics.md#efficiency-homepage) for complete definitions and shared model-credit semantics. Existing v1 producers remain compatible; missing configuration remains explicitly incomplete.
+
+
+## Local import and model combinations
+
+`blackbox telemetry import --file batch.json --json` accepts the same batch envelope offline. Use `--file -` for standard input. It returns per-record acknowledgments and exits nonzero on rejection. Files are bounded to 8 MiB and batches to 500 observations. Use producer-prefixed, stable event/task/episode/run IDs; a replay must preserve both ID and content. The connected machine collector forwards these records when the repository is authorized and PR identity is present.
+
+No workflow registration is required to compare model combinations. All attributed runs on the same GitHub PR contribute to one full-PR cost, irrespective of producer or run order. Aider architect/editor runs, Claude Code or Codex subagents, sequential model switches, and manual tool handoffs use the same rule. Task/run self-reported success is not independent PR verification. See [tool integrations](TOOL-INTEGRATIONS.md).

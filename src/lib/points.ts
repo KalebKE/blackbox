@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import yaml from "js-yaml";
+import * as yaml from "./yaml";
 import { pointsMode, pointsSection, type PointsMode } from "./config";
 
 /**
@@ -16,8 +16,8 @@ import { pointsMode, pointsSection, type PointsMode } from "./config";
  *
  * What a point IS: diff SIZE, not difficulty and not output. A large
  * mechanical rename and a subtle concurrency fix of equal length score the
- * same. Cost-of-output metrics live in completion.ts and divide by deliveries
- * that survived the rework verifier instead.
+ * same. Dashboard efficiency in deliveries/efficiency.ts uses assessed
+ * complexity and expert effort for merged or verified-clean PRs.
  *
  * Three layers, highest precedence first; returns `{points, method}` or null:
  *
@@ -132,7 +132,8 @@ export function pointsConfig(): PointsConfig {
   if (!envSet) {
     const inline = pointsSection();
     if (hasLadderKeys(inline)) {
-      const { mode: _mode, ...ladder } = inline!;
+      const ladder = { ...inline };
+      delete ladder.mode;
       const cfg = normalizeConfig(ladder);
       if (cfg !== null) return cfg;
       warnOnce("config.yaml points: section is invalid or non-monotonic — using defaults");

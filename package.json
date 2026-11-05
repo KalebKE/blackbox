@@ -1,12 +1,12 @@
 {
   "name": "blackbox",
-  "version": "0.2.0",
+  "version": "0.4.0",
   "private": true,
-  "description": "The mission's flight recorder \u2014 token-efficiency analytics across mixed agent fleets",
+  "description": "The mission's flight recorder — token-efficiency analytics across mixed agent fleets",
   "scripts": {
-    "dev": "next dev --turbopack -p 4002",
+    "dev": "next dev --turbopack --hostname 127.0.0.1 -p 4002",
     "build": "next build",
-    "start": "next start -p 4002",
+    "start": "next start --hostname 127.0.0.1 -p 4002",
     "lint": "eslint",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -17,16 +17,20 @@
     "points:tune": "tsx src/cli/index.ts tune",
     "judge": "tsx src/cli/index.ts judge",
     "rates:check": "tsx src/cli/index.ts rates",
-    "blackbox": "tsx src/cli/index.ts"
+    "blackbox": "tsx src/cli/index.ts",
+    "build:cli": "node scripts/build-cli.mjs",
+    "pack:connector": "npm run build:cli && npm pack ./dist/connector --pack-destination dist",
+    "start:team": "next start --hostname 0.0.0.0 -p 4002"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "better-sqlite3": "^12.4.1",
-    "js-yaml": "^4.1.0",
-    "next": "16.2.11",
+    "js-yaml": "^5.5.0",
+    "next": "^16.4.5",
     "protobufjs": "^8.7.2",
     "react": "19.2.4",
     "react-dom": "19.2.4",
-    "zod": "^4.3.6"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",
@@ -35,8 +39,9 @@
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "esbuild": "^0.28.2",
     "eslint": "^9",
-    "eslint-config-next": "16.2.11",
+    "eslint-config-next": "^16.4.5",
     "tailwindcss": "^4",
     "tsx": "^4.19.2",
     "typescript": "^5",

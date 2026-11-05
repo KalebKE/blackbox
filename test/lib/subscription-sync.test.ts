@@ -1,7 +1,3 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import fs from "node:fs";
-import path from "node:path";
-import { tmpDir } from "../helpers/tmp";
 import {
   fetchPlans,
   loadPlans,
@@ -9,6 +5,8 @@ import {
   proratedFee,
   type PlanFile,
 } from "@/lib/subscription-sync";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { tmpDir } from "../helpers/tmp";
 
 let tmp: { dir: string; cleanup: () => void };
 
@@ -69,9 +67,12 @@ describe("fetchPlans", () => {
       "fetch",
       vi.fn(
         async () =>
-          new Response(JSON.stringify({ schemaVersion: 1, plans: [{ id: "x" }] }), {
-            status: 200,
-          }),
+          new Response(
+            JSON.stringify({ schemaVersion: 1, plans: [{ id: "x" }] }),
+            {
+              status: 200,
+            },
+          ),
       ),
     );
     const r = await fetchPlans();
@@ -82,7 +83,12 @@ describe("fetchPlans", () => {
   it("refuses an unknown schemaVersion rather than misparse it", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => new Response(JSON.stringify({ ...FILE, schemaVersion: 2 }), { status: 200 })),
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ ...FILE, schemaVersion: 2 }), {
+            status: 200,
+          }),
+      ),
     );
     const r = await fetchPlans();
     expect(r.fetched).toBe(false);

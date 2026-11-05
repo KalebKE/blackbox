@@ -11,7 +11,7 @@ import {
 } from "../store";
 import { resolve as resolveTags } from "../tags";
 import { classify } from "./attribution";
-import { completeLines, parseJson, readFrom, savedOffset, stampScan, type ScanSummary } from "./util";
+import { lineBatches, parseJson, savedOffset, stampScan, type ScanSummary } from "./util";
 import { runBehavior } from "./behavior";
 
 /**
@@ -82,20 +82,13 @@ function scanFile(db: Database.Database, file: string, full: boolean): number | 
   const offset = full ? 0 : savedOffset(db, SOURCE, file);
   if (offset >= size) return null;
 
-  const chunk = readFrom(file, offset, size - offset);
-  if (chunk === null) return null;
-  const { consumed, lines } = completeLines(chunk);
-
-  const rows: UsageEventRow[] = [];
-  for (const line of lines) {
-    const row = parseLine(line);
-    if (row) rows.push(row);
+  let count=0;
+  for(const batch of lineBatches(file,offset,size)){
+    const rows:UsageEventRow[]=[];
+    for(const line of batch.lines){const row=parseLine(line);if(row){row.tags=tagsFor(db,row);rows.push(row);}}
+    count+=insertUsageEvents(db,rows);
+    putOffset(db,SOURCE,file,batch.offset);
   }
-  for (const row of rows) {
-    row.tags = tagsFor(db, row);
-  }
-  const count = insertUsageEvents(db, rows);
-  putOffset(db, SOURCE, file, offset + consumed);
   return count;
 }
 
