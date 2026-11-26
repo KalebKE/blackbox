@@ -22,13 +22,14 @@ const repoSchema = z.object({ id: z.union([z.number(), z.string()]), full_name: 
 export class GitHubClient {
   private accountTokens = new Map<string, string>();
   constructor(private token: string | undefined, private fetcher: Fetcher = fetch, private accounts: Record<string, string> = {}) {}
-  async get<T>(path: string): Promise<T> {
-    if (!path.startsWith("/repos/")) throw new Error("unsupported GitHub resource");
-    const repo = path.match(/^\/repos\/([^/]+\/[^/?]+)/)?.[1];
+  /** The credential get() would use for `repo`, for git over HTTPS (not REST traffic). */
+  async credentialFor(repo: string): Promise<string | undefined> {
+    return this.credential(`/repos/${repo}`, repo);
+  }
+  private async credential(path: string, repo: string | undefined): Promise<string | undefined> {
     const account = repo && this.accounts[repo];
-    let teamToken: string | undefined;
-    if (teamMode()) teamToken = await repositoryToken(path);
-    else if (account) {
+    if (teamMode()) return repositoryToken(path);
+    if (account) {
       if (!this.accountTokens.has(account)) {
         try {
           const token = execFileSync("gh", ["auth", "token", "--hostname", "github.com", "--user", account], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10000 }).trim();
@@ -36,8 +37,14 @@ export class GitHubClient {
           this.accountTokens.set(account, token);
         } catch { throw new Error(`GitHub credential unavailable for configured account ${account}`); }
       }
-      teamToken = this.accountTokens.get(account);
-    } else teamToken = this.token;
+      return this.accountTokens.get(account);
+    }
+    return this.token;
+  }
+  async get<T>(path: string): Promise<T> {
+    if (!path.startsWith("/repos/")) throw new Error("unsupported GitHub resource");
+    const repo = path.match(/^\/repos\/([^/]+\/[^/?]+)/)?.[1];
+    const teamToken = await this.credential(path, repo);
     const response = await this.fetcher(`https://api.github.com${path}`, {
       headers: { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
         ...(teamToken ? { Authorization: `Bearer ${teamToken}` } : {}) },
@@ -88,22 +95,11 @@ export class GitHubClient {
       const data = await optional(`issue #${issue}`, this.get<{ title: string; body: string | null }>(`${root}/issues/${issue}`), null, true);
       if (data) issues.push({ number: issue, title: data.title, body: data.body ?? "" });
     }
+    // Survival (reverts and regression issues inside the window) is not read here: it is read
+    // once, after the window closes, by the daily git pass in ./survival.ts.
     const regressionRefs: string[] = [];
-    let auditComplete = false;
+    const auditComplete = false;
     const branch = cfg.branches[repo] ?? r.default_branch;
-    if (p.merged_at && p.base.ref === branch && p.merge_commit_sha) {
-      const survivalEnd = new Date(Date.parse(p.merged_at) + cfg.survival_days * 86400000).toISOString();
-      const [trunk, timeline] = await Promise.all([
-        optional("survival commits", this.pages<{ sha: string; html_url: string; commit: { message: string } }>(`${root}/commits?sha=${encodeURIComponent(branch)}&since=${encodeURIComponent(p.merged_at)}&until=${encodeURIComponent(survivalEnd)}`), null),
-        optional("survival timeline", this.pages<{ event: string; created_at?: string; source?: { issue?: { html_url: string; state: string; labels?: { name: string }[] } } }>(`${root}/issues/${number}/timeline`), null),
-      ]);
-      for (const commit of trunk ?? []) if (commit.commit.message.toLowerCase().includes(`this reverts commit ${p.merge_commit_sha.toLowerCase()}`)) regressionRefs.push(commit.html_url);
-      for (const event of timeline ?? []) {
-        const issue = event.source?.issue;
-        if (event.created_at && event.created_at >= p.merged_at && event.created_at <= survivalEnd && issue?.labels?.some(l => /^(regression|hotfix|revert)$/i.test(l.name))) regressionRefs.push(issue.html_url);
-      }
-      auditComplete = trunk !== null && timeline !== null;
-    }
     const integrityFindings: string[] = [];
     for (const file of files) {
       const patch = file.patch ?? "";
@@ -180,10 +176,8 @@ export async function syncRepository(repo: string, opts: { cfg?: DeliveryConfig;
   // CI and survival evidence can change without bumping the PR's updated_at.
   for (const pr of withStore(snapshots, opts.storePath)) {
     const inScope = !floor || [pr.updated_at, pr.closed_at, pr.merged_at].some(t => t && Date.parse(t) >= Date.parse(floor));
-    // Re-reading every closed PR throughout its survival window on each poll
-    // exhausts GitHub's quota. Updated/open PRs still refresh on every poll.
-    const survivalDue = Date.parse(started) - Date.parse(pr.synced_at) >= 3600000;
-    if (pr.repo.toLowerCase() === repo.toLowerCase() && (pr.state === "open" || (inScope && (pr.context_complete === false || pr.sync_errors?.length || (survivalDue && pr.merged_at && pr.base_branch === pr.delivery_branch && (!pr.audit_complete || Date.parse(pr.synced_at) < Date.parse(pr.merged_at) + cfg.survival_days * 86400000)))))) numbers.add(pr.number);
+    // Survival is not a reason to re-read: ./survival.ts reads it once, from git, after the window.
+    if (pr.repo.toLowerCase() === repo.toLowerCase() && (pr.state === "open" || (inScope && (pr.context_complete === false || pr.sync_errors?.length)))) numbers.add(pr.number);
   }
   const results: PullRequestSnapshot[] = [];
   for (const number of numbers) {

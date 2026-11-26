@@ -58,7 +58,7 @@ The worker is a separate long-running process. It scans enabled local sources ev
 
 For the existing local historical-import setup, schedule `node --import tsx scripts/reconcile-native-deliveries.ts` to repeat the exact Codex branch/turn, Claude PR-context, and witnessed Git-checkout attribution passes. It uses the inventory and commit-index artifacts in `~/.blackbox/backfills`, preserves conflicting links as unallocated, and records a successful-pass cursor. Run one instance at a time; this is separate from GitHub polling and the efficiency-summary worker.
 
-New or updated PRs are collected on each poll. Unchanged closed PRs awaiting survival evidence are rechecked hourly to keep ongoing polling within the GitHub request budget.
+New or updated PRs are collected on each poll. Survival is read once per merged PR, after its `survival_days` window closes, by a daily pass (`src/lib/deliveries/survival.ts`): it greps a commits-only bare mirror of the delivery branch in `~/.blackbox/git` for `This reverts commit <merge sha>` inside the window (`git fetch`, not REST API traffic) and reads the PR's issue timeline once for regression-, hotfix- or revert-labelled issues. Mirror commands ignore the user's global git config and authenticate with the configured account's token. PRs merged before `sync_since` are not re-audited.
 
 Initial GitHub synchronization covers 30 days. Historical metadata does **not** automatically incur assessment spend. To backfill deliberately:
 

@@ -29,6 +29,9 @@ function projectSnapshot(db: Database.Database, s: PullRequestSnapshot): void {
   if (prior) {
     const previous = JSON.parse(prior.snapshot_json) as PullRequestSnapshot;
     if (s.merge_sha && s.merge_sha === previous.merge_sha) s = { ...s, regression_refs: [...new Set([...previous.regression_refs, ...s.regression_refs])] };
+    // Survival is observed once, by the git pass; a later GitHub sync of the same merge keeps it.
+    if (s.merge_sha && s.merge_sha === previous.merge_sha && previous.survival_observed_through && !s.survival_observed_through)
+      s = { ...s, audit_complete: true, survival_observed_through: previous.survival_observed_through };
     if(!s.supporting_files&&s.base_sha===previous.base_sha&&s.head_sha===previous.head_sha&&s.merge_sha===previous.merge_sha)s={...s,supporting_files:previous.supporting_files};
   }
   db.prepare(`INSERT INTO deliveries VALUES (?,?,?,?,?,?,?)

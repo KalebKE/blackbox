@@ -63,4 +63,13 @@ describe("delivery ledger", () => {
     const third = claimJob(store)!; finishJob(third, "permanent", store);
     withStore(db => expect(db.prepare("SELECT state FROM delivery_jobs").get()).toEqual({ state: "failed" }), store);
   });
+  it("keeps observed survival when a merged PR is snapshotted again", () => {
+    saveSnapshot(pr(1, { audit_complete: true, regression_refs: ["https://github.com/acme/app/commit/r"], survival_observed_through: "2026-11-08T00:00:00.000Z" }), store);
+    // A later GitHub sync (a comment bumps updated_at) carries no survival of its own.
+    saveSnapshot(pr(1, { updated_at: "2026-11-09T00:00:00.000Z", synced_at: "2026-11-10T12:00:00.000Z", audit_complete: false, regression_refs: [] }), store);
+    expect(withStore(snapshots, store)[0]).toMatchObject({
+      updated_at: "2026-11-09T00:00:00.000Z", audit_complete: true,
+      survival_observed_through: "2026-11-08T00:00:00.000Z", regression_refs: ["https://github.com/acme/app/commit/r"],
+    });
+  });
 });

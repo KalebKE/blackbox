@@ -22,7 +22,7 @@ describe("background delivery worker", () => {
     vi.setSystemTime(new Date("2026-11-11T12:00:00Z"));
     vi.mocked(client.snapshot).mockResolvedValue(pr(2, { updated_at: "2026-11-11T10:00:00Z", closed_at: "2026-11-11T10:00:00Z", merged_at: "2026-11-11T10:00:00Z" }));
     withStore(db => {
-      db.prepare("UPDATE delivery_jobs SET state='done' WHERE kind='github-sync'").run();
+      db.prepare("UPDATE delivery_jobs SET state='done' WHERE kind IN ('github-sync','survival-check')").run();
       enqueue(db, "live", "github-pr", { repo: "acme/app", number: 2 }, "2026-11-11T11:00:00Z");
     }, store);
     await workerTick({ cfg, client, storePath: store, maxJobs: 1, scan });
@@ -46,5 +46,28 @@ describe("background delivery worker", () => {
     }, store);
     await workerTick({ cfg, storePath: store, maxJobs: 0, scan });
     withStore(db => expect(db.prepare("SELECT COUNT(*) AS n FROM delivery_jobs WHERE kind='github-sync'").get()).toEqual({ n: 2 }), store);
+  });
+  it("queues one survival check per repository per day", async () => {
+    const scan = () => {};
+    const count = () => withStore(db => (db.prepare("SELECT COUNT(*) AS n FROM delivery_jobs WHERE kind='survival-check'").get() as { n: number }).n, store);
+    await workerTick({ cfg, storePath: store, maxJobs: 0, scan });
+    vi.setSystemTime(new Date("2026-11-10T23:59:00Z"));
+    await workerTick({ cfg, storePath: store, maxJobs: 0, scan });
+    expect(count()).toBe(1);
+    withStore(db => db.prepare("UPDATE delivery_jobs SET state='done'").run(), store);
+    vi.setSystemTime(new Date("2026-11-11T00:01:00Z"));
+    await workerTick({ cfg, storePath: store, maxJobs: 0, scan });
+    expect(count()).toBe(2);
+  });
+  it("runs a survival check job through the git pass", async () => {
+    const survival = vi.fn().mockResolvedValue({ checked: 0 });
+    withStore(db => {
+      putOffset(db, "delivery-worker", "scan", new Date().toISOString());
+      enqueue(db, "survival-now", "survival-check", { repo: "acme/app" }, "2026-11-10T11:00:00Z");
+    }, store);
+    const client = new GitHubClient(undefined, async () => Response.json([]));
+    vi.spyOn(client, "snapshot").mockResolvedValue(pr());
+    await workerTick({ cfg, client, storePath: store, maxJobs: 5, scan: () => {}, survival });
+    expect(survival).toHaveBeenCalledWith("acme/app", expect.objectContaining({ storePath: store }));
   });
 });

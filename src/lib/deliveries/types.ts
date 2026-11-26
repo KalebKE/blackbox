@@ -23,6 +23,8 @@ export interface PullRequestSnapshot {
   integrity_findings: string[];
   audit_complete: boolean;
   regression_refs: string[];
+  /** End of the survival window the git pass read through (./survival.ts). */
+  survival_observed_through?: string;
   files: { filename: string; status: string; additions: number; deletions: number; patch?: string }[];
   linked_issues: { number: number; title: string; body: string }[];
   supporting_files?: {path:string;revision:string;content:string;purpose:'unchanged-reference'|'complete-changed-file'}[];

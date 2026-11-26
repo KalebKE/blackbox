@@ -1,3 +1,4 @@
+import { survivalObservedThrough } from "./survival";
 import { billingMode, type BillingMode } from "./execution-dimensions";
 import { wilsonInterval } from '../statistics';
 import { containsCredential } from './fixed-assessor';
@@ -168,7 +169,7 @@ export function verifyDelivery(pr: PullRequestSnapshot, evidence: Verification[]
   if (level === null) reasons.push("Corrective human intervention is unknown");
   const settledAt = Date.parse(pr.merged_at) + cfg.survival_days * 86400000;
   if (now < settledAt) return state("pending", [...reasons, "Survival window is pending"]);
-  const observed = Math.max(pr.audit_complete ? Date.parse(pr.synced_at) : 0, Date.parse(current.survival_observed_through ?? "") || 0);
+  const observed = Math.max(survivalObservedThrough(pr), Date.parse(current.survival_observed_through ?? "") || 0);
   if (observed < settledAt) reasons.push("Survival observation is incomplete");
   if (reasons.length) return state("unverified", reasons);
   return state(level === 2 ? "assisted-code" : level === 1 ? "assisted-prompt" : "verified-clean", []);

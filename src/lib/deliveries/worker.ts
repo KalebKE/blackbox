@@ -3,10 +3,11 @@ import { runAll } from "../ingest";
 import { assessGroup, assessmentHash, assessorConfiguration, queueAssessment } from "./assessor";
 import { deliveryConfig, type DeliveryConfig } from "./config";
 import { allowedRepo, GitHubClient, syncRepository } from "./github";
+import { checkSurvival } from "./survival";
 import { claimJob, enqueue, finishJob, groupMembers, saveSnapshot, type Job } from "./ledger";
 import type { PullRequestSnapshot } from "./types";
 
-export async function workerTick(opts: { cfg?: DeliveryConfig; storePath?: string; client?: GitHubClient; scan?: () => unknown; maxJobs?: number } = {}) {
+export async function workerTick(opts: { cfg?: DeliveryConfig; storePath?: string; client?: GitHubClient; scan?: () => unknown; maxJobs?: number; survival?: typeof checkSurvival } = {}) {
   const cfg = opts.cfg ?? deliveryConfig(), client = opts.client ?? new GitHubClient(cfg.github_token, fetch, cfg.github_accounts);
   const now = new Date().toISOString();
   const enabledAt = withStore(db => {
@@ -15,8 +16,11 @@ export async function workerTick(opts: { cfg?: DeliveryConfig; storePath?: strin
     if (cfg.assessor.enabled && !enabled) { enabled = now; putOffset(db, "delivery-worker", "assessor-enabled-at", now); }
     if (!cfg.assessor.enabled && enabled) putOffset(db, "delivery-worker", "assessor-enabled-at", "");
     const pending = db.prepare("SELECT 1 FROM delivery_jobs WHERE kind='github-sync' AND state IN ('queued','running') AND json_extract(payload_json,'$.repo')=? LIMIT 1");
+    const day = Math.floor(Date.now() / 86_400_000);
     for (const repo of cfg.repos) {
       if (!pending.get(repo)) enqueue(db, `poll:${repo}:${Math.floor(Date.now() / (cfg.poll_seconds * 1000))}`, "github-sync", { repo });
+      // Survival once a day, from git: see ./survival.ts.
+      enqueue(db, `survival:${repo}:${day}`, "survival-check", { repo });
     }
     return enabled;
   }, opts.storePath);
@@ -51,6 +55,9 @@ export async function workerTick(opts: { cfg?: DeliveryConfig; storePath?: strin
         const prs = await syncRepository(p.repo, { cfg, client, since: p.since, storePath: opts.storePath });
         autoAssess(prs);
         withStore(db => putOffset(db, "delivery-github-error", p.repo, ""), opts.storePath);
+      } else if (job.kind === "survival-check") {
+        if (!allowedRepo(p.repo, cfg)) throw new Error("repository is no longer enabled");
+        await (opts.survival ?? checkSurvival)(p.repo, { cfg, client, storePath: opts.storePath });
       } else if (job.kind === "github-pr") {
         if (!allowedRepo(p.repo, cfg)) throw new Error("repository is no longer enabled");
         const pr = await client.snapshot(p.repo, p.number, cfg);

@@ -55,7 +55,8 @@ describe("GitHub integration", () => {
   });
   it("records merge identity independent of commit count and captures integrity findings", async () => {
     const s = await new GitHubClient(undefined, github()).snapshot("acme/app", 1, cfg);
-    expect(s).toMatchObject({ id: "github:42:1", merge_sha: pr().merge_sha, audit_complete: true });
+    // Survival is not read here: the daily git pass observes it once the window closes.
+    expect(s).toMatchObject({ id: "github:42:1", merge_sha: pr().merge_sha, audit_complete: false, regression_refs: [] });
     expect(s.integrity_findings).toHaveLength(2); expect(s.linked_issues).toHaveLength(1);
     const closed = await new GitHubClient(undefined, github(false)).snapshot("acme/app", 1, cfg);
     expect(closed.merge_sha).toBeNull(); expect(closed.audit_complete).toBe(false);
@@ -74,12 +75,15 @@ describe("GitHub integration", () => {
     await syncRepository("acme/app", { cfg, client, since: "2026-11-10T00:00:00Z", storePath: store });
     expect(withStore(snapshots, store)[0]).toMatchObject({ context_complete: true, sync_errors: [] });
   });
-  it("retains merge metadata when survival evidence is inaccessible", async () => {
+  it("snapshots a merged PR without reading survival evidence from the API", async () => {
     const complete = github();
-    const partial: Fetcher = (url, init) => new URL(String(url)).pathname.endsWith("/timeline")
-      ? Promise.resolve(new Response("unavailable", { status: 503 })) : complete(url, init);
-    await expect(syncRepository("acme/app", { cfg, client: new GitHubClient(undefined, partial), storePath: store })).rejects.toThrow("503");
-    expect(withStore(snapshots, store)[0]).toMatchObject({ merged_at: pr().merged_at, context_complete: true, audit_complete: false });
+    const noSurvival: Fetcher = (url, init) => {
+      const p = new URL(String(url)).pathname;
+      if (p === "/repos/acme/app/commits" || p.endsWith("/timeline")) throw new Error(`survival read over the API: ${p}`);
+      return complete(url, init);
+    };
+    const s = await new GitHubClient(undefined, noSurvival).snapshot("acme/app", 1, cfg);
+    expect(s).toMatchObject({ merged_at: pr().merged_at, context_complete: true, sync_errors: [], audit_complete: false });
   });
   it("resumes after imported history while retaining open and recently changed PRs", async () => {
     const old = pr(1, { audit_complete: false, context_complete: false });
@@ -94,27 +98,27 @@ describe("GitHub integration", () => {
       pr(n, { updated_at: "2026-11-09T00:00:00Z", synced_at: "2026-11-10T12:00:00Z", audit_complete: true }));
     const scoped = { ...cfg, sync_since: "2026-11-05T00:00:00Z" };
     await syncRepository("acme/app", { cfg: scoped, client, storePath: store });
-    expect(read.mock.calls.map(c => c[1]).sort()).toEqual([2, 3, 4]);
+    // #3 is not re-read for its incomplete survival audit: the daily git pass covers that.
+    expect(read.mock.calls.map(c => c[1]).sort()).toEqual([2, 4]);
+    expect(withStore(snapshots, store).find(p => p.number === 3)).toEqual(recent);
     expect(withStore(snapshots, store).find(p => p.number === 1)).toEqual(old);
     read.mockClear();
     await syncRepository("acme/app", { cfg: scoped, client, storePath: store, since: "2026-10-01T00:00:00Z" });
     expect(read.mock.calls.map(c => c[1])).toContain(1);
   });
-  it("records explicit trunk reverts instead of treating ordinary file overlap as a regression", async () => {
-    const s = await new GitHubClient(undefined, github(true, true)).snapshot("acme/app", 1, cfg);
-    expect(s.regression_refs).toEqual(["https://github.com/acme/app/commit/revert"]);
-  });
-  it("rechecks unchanged closed-PR survival evidence hourly while collecting updated PRs immediately", async () => {
-    const pending = pr(1, { merged_at: "2026-11-09T00:00:00Z", closed_at: "2026-11-09T00:00:00Z", synced_at: "2026-11-10T12:00:00Z", audit_complete: true });
+  it("does not re-read a merged PR for survival on later polls, while collecting updated PRs", async () => {
+    const pending = pr(1, { merged_at: "2026-11-09T00:00:00Z", closed_at: "2026-11-09T00:00:00Z", synced_at: "2026-11-10T12:00:00Z", audit_complete: false });
     saveSnapshot(pending, store);
     const client = new GitHubClient(undefined, async () => Response.json([{ number: 2, updated_at: "2026-11-10T12:00:00Z" }]));
     const read = vi.spyOn(client, "snapshot").mockImplementation(async (_, n) => n === 1 ? pending : pr(2));
     await syncRepository("acme/app", { cfg, client, storePath: store });
     expect(read.mock.calls.map(c => c[1])).toEqual([2]);
     read.mockClear();
-    vi.setSystemTime(new Date("2026-11-10T13:00:00Z"));
-    await syncRepository("acme/app", { cfg, client, storePath: store });
-    expect(read.mock.calls.map(c => c[1])).toContain(1);
+    for (const at of ["2026-11-10T13:00:00Z", "2026-11-11T13:00:00Z", "2026-11-17T13:00:00Z"]) {
+      vi.setSystemTime(new Date(at));
+      await syncRepository("acme/app", { cfg, client, storePath: store });
+    }
+    expect(read.mock.calls.map(c => c[1])).not.toContain(1);
   });
   it("does not follow arbitrary URLs or read paths outside the selected repository", async () => {
     const client = new GitHubClient("token", github());

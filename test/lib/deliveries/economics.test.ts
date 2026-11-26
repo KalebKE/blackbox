@@ -32,6 +32,12 @@ describe("verification", () => {
     expect(verifyDelivery(pr(1, { base_branch: "release" }), [evidence()], cfg).tier).toBe("unverified");
     expect(verifyDelivery(pr(), [evidence()], cfg, Date.parse("2026-11-03T00:00:00Z")).tier).toBe("pending");
   });
+  it("accepts survival observed by the git pass in place of a post-window API audit", () => {
+    const observed = pr(1, { audit_complete: true, synced_at: "2026-11-02T00:00:00.000Z", survival_observed_through: "2026-11-08T00:00:00.000Z" });
+    expect(verifyDelivery(observed, [evidence(observed)], cfg).tier).toBe("verified-clean");
+    const partial = pr(1, { audit_complete: true, synced_at: "2026-11-02T00:00:00.000Z", survival_observed_through: "2026-11-05T00:00:00.000Z" });
+    expect(verifyDelivery(partial, [evidence(partial)], cfg).reasons).toContain("Survival observation is incomplete");
+  });
   it("keeps corrective prompts and human edits separate; newer commits do not erase assistance", () => {
     expect(verifyDelivery(pr(), [evidence(pr(), { intervention_level: 1 })], cfg).tier).toBe("assisted-prompt");
     expect(verifyDelivery(pr(), [evidence(pr(), { event_id: "old", revision: "d".repeat(40), intervention_level: 2, occurred_at: "2026-11-09T00:00:00Z" }), evidence()], cfg).tier).toBe("assisted-code");
