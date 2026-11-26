@@ -18,4 +18,18 @@ describe('efficiency model visibility',()=>{
   expect(html).not.toContain('Model efficiency'); expect(html).not.toContain('Workflow efficiency'); expect(html).not.toContain('Success by task size');
   expect(startBackgroundScan).toHaveBeenCalled();
  });
+ it('labels the trend bucket that contains today as in progress, and only that one',async()=>{
+  state.snapshot={generated_at:'2026-11-04T00:00:00Z',configuration:'test',configurations:['test'],facts:[fact('gpt-test',true)],unallocated:{charged_usd:cost,marginal_usd:cost,api_equivalent_usd:cost}} satisfies Snapshot;
+  vi.useFakeTimers({toFake:['Date']});
+  try{
+   vi.setSystemTime(new Date('2026-11-01T18:00:00Z'));
+   const html=renderToStaticMarkup(await Page({searchParams:Promise.resolve({timezone:'UTC'})}));
+   expect(html).toContain('>This week</text>');
+   const day=renderToStaticMarkup(await Page({searchParams:Promise.resolve({timezone:'UTC',interval:'day'})}));
+   expect(day).toContain('>Today</text>');
+   vi.setSystemTime(new Date('2026-11-20T18:00:00Z'));
+   const later=renderToStaticMarkup(await Page({searchParams:Promise.resolve({timezone:'UTC'})}));
+   expect(later).not.toContain('This week');
+  }finally{vi.useRealTimers();}
+ });
 });

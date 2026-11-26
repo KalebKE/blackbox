@@ -8,6 +8,7 @@ import {
   analyzeDashboard,
   configuredProfile,
   efficiencyQuery,
+  period,
   readEfficiency,
 } from "@/lib/deliveries/efficiency";
 import { modelCombination } from "@/lib/deliveries/execution-dimensions";
@@ -129,6 +130,12 @@ export default async function Page({
       coverage: `${w.date}: ${compared?.n ?? 0}/${w.total} PRs compared; ${w.linked} have model/cost links`,
     };
   });
+  // The newest bucket is still filling; name it so a Monday-start label doesn't read as stale.
+  const today = period(new Date().toISOString(), filters);
+  const current =
+    trend.at(-1)?.week === today
+      ? { week: today, label: filters.interval === "day" ? "Today" : "This week" }
+      : undefined;
   const fleetLabel =
     filters.basis === "api_equivalent_usd"
       ? "Fleet API-equivalent"
@@ -421,6 +428,7 @@ export default async function Page({
         buckets={data.buckets.filter((b) => b !== "Unsized")}
         initialView={filters.timeline}
         success={filters.success}
+        current={current}
       />
       <TaskCostComparison
         key={JSON.stringify([

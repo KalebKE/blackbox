@@ -2,8 +2,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { CostTrendChart } from "@/components/charts";
 
-function render(weeks: Parameters<typeof CostTrendChart>[0]["weeks"]): string {
-  return renderToStaticMarkup(<CostTrendChart weeks={weeks} />);
+type Props = Parameters<typeof CostTrendChart>[0];
+function render(weeks: Props["weeks"], current?: Props["current"]): string {
+  return renderToStaticMarkup(<CostTrendChart weeks={weeks} current={current} />);
 }
 const measured = [
   { week: "2026-07-13", costPerClean: 48.89 },
@@ -25,5 +26,21 @@ describe("CostTrendChart", () => {
   it("retains measured values and uses an explicit empty state", () => {
     expect(render(measured)).toContain("$66");
     expect(render([])).toContain("no comparable deliveries in this window");
+  });
+  it("labels the in-progress period by name instead of its start date", () => {
+    const svg = render(measured, { week: "2026-07-27", label: "This week" });
+    expect(svg).toContain(">This week</text>");
+    expect(svg).not.toContain(">7/27</text>");
+    expect(render(measured)).toContain(">7/27</text>");
+  });
+  it("drops a date tick that would collide with the in-progress label", () => {
+    const days = Array.from({ length: 40 }, (_, i) => ({
+      week: new Date(Date.UTC(2026, 9, 10 + i)).toISOString().slice(0, 10),
+      costPerClean: 5,
+    }));
+    // 2026-11-16 is a Monday tick; 2026-11-18 is two days (~55px) later.
+    const svg = render(days, { week: "2026-11-18", label: "Today" });
+    expect(svg).toContain(">Today</text>");
+    expect(svg).not.toContain(">11/16</text>");
   });
 });

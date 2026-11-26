@@ -32,10 +32,15 @@ export function weekTicks(minT: number, maxT: number, pxPerMs: number, minPx = 6
   return out;
 }
 
+/** The period that contains today, labelled by name ("This week") so it doesn't read as stale. */
+export type CurrentPeriod = { week: string; label: string };
+/** Minimum horizontal gap (px) between the in-progress label and a date tick. */
+export const CURRENT_LABEL_CLEARANCE = 72;
+
 export function CostTrendChart({
-  weeks, label, valueLabel,
+  weeks, label, valueLabel, current,
 }: {
-  label?: string; valueLabel?: (n:number)=>string;
+  label?: string; valueLabel?: (n:number)=>string; current?: CurrentPeriod;
   weeks: { week: string; costPerClean: number | null; href?:string; coverage?:string; coverageCount?:number; totalCount?:number }[];
 }): JSX.Element {
   const w = 1240;
@@ -97,18 +102,26 @@ export function CostTrendChart({
           </text>
         </g>
       ))}
-      {weekTicks(minT, maxT, (w - padL - padR) / span).map((d) => (
-        <text
-          key={d}
-          x={sx(Date.parse(d + "T00:00:00Z"))}
-          y={h - padB + 17}
-          textAnchor="middle"
-          fontSize={12}
-          fill="#5c5c64"
-        >
-          {fmtDay(d)}
-        </text>
-      ))}
+      {(() => {
+        const live = current && weeks.some((k) => k.week === current.week) ? current : undefined;
+        const at = (d: string) => sx(Date.parse(d + "T00:00:00Z"));
+        const ticks = weekTicks(minT, maxT, (w - padL - padR) / span)
+          .filter((d) => !live || Math.abs(at(d) - at(live.week)) >= CURRENT_LABEL_CLEARANCE)
+          .map((d) => ({ key: d, x: at(d), text: fmtDay(d) }));
+        if (live) ticks.push({ key: `current:${live.week}`, x: at(live.week), text: live.label });
+        return ticks.map((t) => (
+          <text
+            key={t.key}
+            x={t.x}
+            y={h - padB + 17}
+            textAnchor="middle"
+            fontSize={12}
+            fill="#5c5c64"
+          >
+            {t.text}
+          </text>
+        ));
+      })()}
       {weeks.filter(k=>k.costPerClean===null&&k.coverage).map(k=><a key={`gap:${k.week}`} href={k.href} data-missing-period={k.week}><title>{k.coverage}</title><text x={sx(Date.parse(k.week+'T00:00:00Z'))} y={h-padB-7} textAnchor="middle" fontSize={14} fill="#71717a">?</text></a>)}
       {runs.map((r, i) =>
         r.length > 1 ? (

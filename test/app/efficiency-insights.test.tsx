@@ -25,4 +25,28 @@ describe('delivery insight charts',()=>{
   const html=renderToStaticMarkup(<CostSpread distribution={{priced:4,unpriced:1,median:5,p90:12,unsuccessful_costs:[15],unknown_costs:[8]}} color="blue" maximum={20}/>);
   expect(html).toContain('90th percentile $12.00');expect(html).toContain('data-unsuccessful-cost="15"');expect(html).toContain('data-unknown-cost="8"');expect(html).toContain('1 unpriced');
  });
+ it('names the in-progress period on every timeline instead of its start date',()=>{
+  const weeks:TimelinePoint[]=[series[0],{...series[0],week:'2026-11-09',href:'/?period=2026-11-09'}];
+  for(const view of ['efficiency','spend','work'] as const){
+   const html=renderToStaticMarkup(<EfficiencyTimeline series={weeks} spend={spend} buckets={['1–<2']} initialView={view} success="merged" current={{week:'2026-11-09',label:'This week'}}/>);
+   expect(html).toContain('>This week</text>');expect(html).not.toContain('>11/9</text>');expect(html).toContain('>11/2</text>');
+  }
+  expect(render('spend')).not.toContain('This week');
+ });
+ it('overlays delivered work units on a right axis of the spend-by-outcome chart',()=>{
+  const weeks:TimelinePoint[]=[
+   {...series[0],work:[{bucket:'1–<2',work_units:4,deliveries:2}]},
+   {...series[0],week:'2026-11-09',href:'/?period=2026-11-09',n:0,outcomes:null,work:[]},
+   {...series[0],week:'2026-11-16',href:'/?period=2026-11-16',unscored:1,work:[{bucket:'1–<2',work_units:10,deliveries:3}]},
+  ];
+  const html=renderToStaticMarkup(<EfficiencyTimeline series={weeks} spend={spend} buckets={['1–<2']} initialView="efficiency" success="merged"/>);
+  const chart=html.slice(html.indexOf('aria-label="Spend by merge outcome"'));
+  expect(chart).toContain('Work units delivered');
+  // Right-axis ceiling and gridline labels for work units, not dollars.
+  expect(chart).toMatch(/<text[^>]*data-axis="work"[^>]*>10<\/text>/);
+  // Two measured periods; the empty week has no point and breaks nothing it can't measure.
+  expect(chart.match(/data-work-point/g)).toHaveLength(2);
+  expect(chart).toContain('4 work units delivered');
+  expect(chart).toContain('≥ 10 work units delivered');
+ });
 });

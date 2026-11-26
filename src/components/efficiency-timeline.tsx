@@ -1,7 +1,12 @@
 "use client";
 
 import { useId, useState } from "react";
-import { CostTrendChart, niceCeil } from "./charts";
+import {
+  CostTrendChart,
+  CURRENT_LABEL_CLEARANCE,
+  niceCeil,
+  type CurrentPeriod,
+} from "./charts";
 import { fmtDay } from "@/lib/format";
 import type { MergeSpend } from "@/lib/deliveries/insights";
 
@@ -36,7 +41,8 @@ const sizeColors = [
   "#c084fc",
 ];
 const mergedColor = "#3b82f6",
-  unmergedColor = "#f59e0b";
+  unmergedColor = "#f59e0b",
+  workColor = "#34d399";
 function periodLink(href: string, view: TimelineView) {
   const url = new URL(href, "http://blackbox.local");
   url.searchParams.set("timeline", view);
@@ -56,11 +62,16 @@ function StackedTimeline({
   colors,
   label,
   currency,
+  current,
+  overlay,
 }: {
   periods: BarPeriod[];
   colors: string[];
   label: string;
   currency: boolean;
+  current?: CurrentPeriod;
+  /** A second series plotted as a line against its own right-hand axis. */
+  overlay?: { values: (number | null)[]; color: string; label: string };
 }) {
   const hatch = useId().replace(/:/g, "");
   const [focused, setFocused] = useState<string | null>(null);
@@ -85,11 +96,30 @@ function StackedTimeline({
       ? plotWidth / 2
       : (i * plotWidth) / (periods.length - 1));
   const y = (n: number) => top + plotHeight * (1 - n / ceiling);
+  const overlayCeiling = overlay
+    ? niceCeil(Math.max(0, ...overlay.values.map((v) => v ?? 0)))
+    : 1;
+  const y2 = (n: number) => top + plotHeight * (1 - n / overlayCeiling);
+  // Unmeasured periods break the line rather than dipping to zero.
+  const overlayRuns: { i: number; v: number }[][] = [];
+  overlay?.values.forEach((v, i) => {
+    if (v === null) overlayRuns.push([]);
+    else {
+      if (!overlayRuns.length) overlayRuns.push([]);
+      overlayRuns.at(-1)!.push({ i, v });
+    }
+  });
   const barWidth = Math.min(
     30,
     (plotWidth / Math.max(periods.length, 1)) * 0.72,
   );
   const tickEvery = Math.max(1, Math.ceil(periods.length / 11));
+  const live = periods.findIndex((p) => p.week === current?.week);
+  const tick = (i: number) =>
+    i === live ||
+    ((live < 0 || Math.abs(x(i) - x(live)) >= CURRENT_LABEL_CLEARANCE) &&
+      (i % tickEvery === 0 ||
+        (i === periods.length - 1 && i % tickEvery >= tickEvery / 2)));
   const format = currency
     ? (value: number) =>
         new Intl.NumberFormat("en-US", {
@@ -139,6 +169,18 @@ function StackedTimeline({
               >
                 {format(ceiling * f)}
               </text>
+              {overlay && (
+                <text
+                  x={w - right + 9}
+                  y={y(ceiling * f) + 4}
+                  fill={overlay.color}
+                  textAnchor="start"
+                  fontSize="12"
+                  data-axis="work"
+                >
+                  {number(overlayCeiling * f)}
+                </text>
+              )}
             </g>
           ))}
           {periods.map((p, i) => {
@@ -200,9 +242,7 @@ function StackedTimeline({
                     <circle cx={x(i)} cy={y(0)} r="2" fill="#92929e" />
                   )}
                 </a>
-                {(i % tickEvery === 0 ||
-                  (i === periods.length - 1 &&
-                    i % tickEvery >= tickEvery / 2)) && (
+                {tick(i) && (
                   <text
                     x={x(i)}
                     y={h - 18}
@@ -210,12 +250,39 @@ function StackedTimeline({
                     fill="#92929e"
                     fontSize="12"
                   >
-                    {fmtDay(p.week)}
+                    {i === live ? current!.label : fmtDay(p.week)}
                   </text>
                 )}
               </g>
             );
           })}
+          {overlay && (
+            <g aria-label={overlay.label} pointerEvents="none">
+              {overlayRuns
+                .filter((run) => run.length > 1)
+                .map((run) => (
+                  <polyline
+                    key={run[0].i}
+                    points={run
+                      .map(({ i, v }) => `${x(i).toFixed(1)},${y2(v).toFixed(1)}`)
+                      .join(" ")}
+                    fill="none"
+                    stroke={overlay.color}
+                    strokeWidth="2"
+                  />
+                ))}
+              {overlayRuns.flat().map(({ i, v }) => (
+                <circle
+                  key={i}
+                  cx={x(i)}
+                  cy={y2(v)}
+                  r="3"
+                  fill={overlay.color}
+                  data-work-point={v}
+                />
+              ))}
+            </g>
+          )}
         </svg>
       </div>
       <p className="chart-period-detail" aria-live="polite">
@@ -231,12 +298,14 @@ export function EfficiencyTimeline({
   buckets,
   initialView = "efficiency",
   success,
+  current,
 }: {
   series: TimelinePoint[];
   spend: MergeSpend;
   buckets: string[];
   initialView?: TimelineView;
   success: "merged" | "clean";
+  current?: CurrentPeriod;
 }) {
   const [view, setView] = useState(initialView);
   const title = {
@@ -260,8 +329,15 @@ export function EfficiencyTimeline({
       .map((w) => `${w.bucket}: ${number(w.work_units)} units`)
       .join(" · ")}`,
   }));
-  const outcomeBars: BarPeriod[] = series.map((row) => {
+  const delivered = series.map((row) =>
+    row.n ? row.work.reduce((sum, w) => sum + w.work_units, 0) : null,
+  );
+  const outcomeBars: BarPeriod[] = series.map((row, i) => {
     const o = row.outcomes,
+      work =
+        delivered[i] === null
+          ? ""
+          : ` · ${row.unscored ? "≥ " : ""}${number(delivered[i]!)} work units delivered`,
       missing =
         (o?.merged.missing_records ?? 0) + (o?.unmerged.missing_records ?? 0) >
         0;
@@ -273,7 +349,7 @@ export function EfficiencyTimeline({
       unavailable: !row.n,
       detail: !row.n
         ? `${row.week}: no comparable PRs`
-        : `${row.week}: ${money(o!.merged.known_usd)} merged · ${money(o!.unmerged.known_usd)} closed unmerged${missing ? " · known spend only; prices missing" : ""}`,
+        : `${row.week}: ${money(o!.merged.known_usd)} merged · ${money(o!.unmerged.known_usd)} closed unmerged${work}${missing ? " · known spend only; prices missing" : ""}`,
     };
   });
   return (
@@ -329,6 +405,7 @@ export function EfficiencyTimeline({
               periods={bars}
               colors={sizeColors}
               label="Delivered work units by task size over time"
+              current={current}
               currency={false}
             />
           </>
@@ -348,6 +425,7 @@ export function EfficiencyTimeline({
               <div className="timeline-chart-scroll">
                 <CostTrendChart
                   label=""
+                  current={current}
                   valueLabel={money}
                   weeks={series.map((row) => ({
                     week: row.week,
@@ -394,6 +472,10 @@ export function EfficiencyTimeline({
             <i style={{ background: unmergedColor }} />
             Closed unmerged
           </span>
+          <span>
+            <i className="timeline-line-key" style={{ background: workColor }} />
+            Work units delivered (right axis)
+          </span>
           {missingPrices > 0 && (
             <span className="timeline-note">
               Hatched bars show known spend · {missingPrices} unpriced records
@@ -403,7 +485,13 @@ export function EfficiencyTimeline({
         <StackedTimeline
           periods={outcomeBars}
           colors={[mergedColor, unmergedColor]}
+          overlay={{
+            values: delivered,
+            color: workColor,
+            label: "Work units delivered",
+          }}
           label="PR spend split into merged and closed-unmerged costs over time"
+          current={current}
           currency
         />
       </section>

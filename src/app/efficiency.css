@@ -903,6 +903,11 @@
 .timeline-legend .timeline-note {
   margin-left: auto;
 }
+.timeline-legend i.timeline-line-key {
+  height: 2px;
+  width: 14px;
+  border-radius: 1px;
+}
 .timeline-chart-scroll {
   overflow-x: auto;
 }
