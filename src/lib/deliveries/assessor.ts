@@ -62,7 +62,7 @@ export async function assessGroup(groupId: string, opts: { cfg?: DeliveryConfig;
     withStore(db => db.prepare("INSERT INTO delivery_assessments VALUES (?,?,?,?,?,?,?,?,?,?)").run(row.id,row.group_id,row.input_hash,row.configuration,row.created_at,row.status,row.result_json,row.cost_usd,row.usage_json,row.error), opts.storePath);
     return row;
   }
-  const fetcher = opts.fetcher ?? fetch, github = opts.client ?? new GitHubClient(cfg.github_token, fetcher);
+  const fetcher = opts.fetcher ?? fetch, github = opts.client ?? new GitHubClient(cfg.github_token, fetcher, cfg.github_accounts);
   const usage = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, complete: true, requests: 0, valuation: "estimated_api", cache_pricing: "standard input rate; excludes cache discounts/premiums", assessor_provider: a.provider, assessor_model: a.model, rubric: RUBRIC_VERSION, retrospective: true };
   let assessment: Assessment | null = null, error: string | null = null;
   const deadline = Date.now() + a.timeout_seconds * 1000;

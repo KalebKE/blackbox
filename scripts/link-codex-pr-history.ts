@@ -6,6 +6,7 @@ import {execFileSync} from 'node:child_process';
 import Database from 'better-sqlite3';
 import {paths} from '../src/lib/config';
 import {withStore} from '../src/lib/store';
+import {deliveryConfig} from '../src/lib/deliveries/config';
 import {addLinks,hash} from '../src/lib/deliveries/ledger';
 import type {PullRequestSnapshot} from '../src/lib/deliveries/types';
 
@@ -35,7 +36,7 @@ async function main(){
  const dir=path.join(os.homedir(),'.blackbox/backfills/codex-branch-history');fs.mkdirSync(dir,{recursive:true,mode:0o700});
  const byRepo=new Map<string,PullRequestSnapshot[]>();for(const pr of prs.values()){const list=byRepo.get(pr.repo)??[];list.push(pr);byRepo.set(pr.repo,list);}
  const branches:BranchPR[]=[];
- let personal:string|undefined,org:string|undefined;
+ const accounts=deliveryConfig(false).github_accounts??{},tokens=new Map<string,string>();
  for(const [repo,rows] of byRepo){
   const [owner,name]=repo.split('/');let saved=0;
   for(let start=0;start<rows.length;start+=80){
@@ -43,10 +44,10 @@ async function main(){
    let data:Record<string,{number:number;headRefName:string;headRefOid:string;headRepository:{nameWithOwner:string}|null}|null>;
    if(fs.existsSync(file))data=JSON.parse(fs.readFileSync(file,'utf8'));
    else {
-    if(owner==='KalebKE')personal??=execFileSync('gh',['auth','token','--user','KalebKE'],{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();
-    else org??=execFileSync('gh',['auth','token'],{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();
+    const account=accounts[repo]??(owner==='KalebKE'?'KalebKE':'');
+    if(!tokens.has(account))tokens.set(account,execFileSync('gh',['auth','token',...(account?['--user',account]:[])],{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim());
     const query=`query{repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}){${batch.map((p,i)=>`p${i}:pullRequest(number:${p.number}){number headRefName headRefOid headRepository{nameWithOwner}}`).join(' ')}} rateLimit{remaining resetAt}}`;
-    const r=await fetch('https://api.github.com/graphql',{method:'POST',headers:{Authorization:`Bearer ${owner==='KalebKE'?personal:org}`,'content-type':'application/json'},body:JSON.stringify({query}),signal:AbortSignal.timeout(60000)});
+    const r=await fetch('https://api.github.com/graphql',{method:'POST',headers:{Authorization:`Bearer ${tokens.get(account)}`,'content-type':'application/json'},body:JSON.stringify({query}),signal:AbortSignal.timeout(60000)});
     if(!r.ok)throw new Error(`GitHub HTTP ${r.status}`);
     const result=await r.json() as {data?:{repository:typeof data;rateLimit:{remaining:number;resetAt:string}};errors?:unknown[]};
     if(!result.data?.repository||result.errors)throw new Error(`Incomplete GitHub branch response for ${repo}`);

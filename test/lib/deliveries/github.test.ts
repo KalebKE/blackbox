@@ -3,13 +3,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { tmpDir } from "../../helpers/tmp";
 import { getOffset, withStore } from "@/lib/store";
 import { GitHubClient, ingestWebhook, signatureValid, syncRepository, type Fetcher } from "@/lib/deliveries/github";
-import { snapshots } from "@/lib/deliveries/ledger";
+import { saveSnapshot, snapshots } from "@/lib/deliveries/ledger";
 import { cfg, pr } from "./fixtures";
 import crypto from "node:crypto";
+import { execFileSync } from "node:child_process";
+
+vi.mock("node:child_process", () => ({ execFileSync: vi.fn() }));
 
 let temp: ReturnType<typeof tmpDir>, store: string;
 beforeEach(() => { temp = tmpDir("delivery-github"); store = path.join(temp.dir, "store.db"); vi.useFakeTimers(); vi.setSystemTime(new Date("2026-11-10T12:00:00Z")); });
-afterEach(() => { vi.useRealTimers(); temp.cleanup(); });
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); temp.cleanup(); });
 function github(merged = true, reverts = false, fail = false): Fetcher {
   return async url => {
     const path = new URL(String(url)).pathname;
@@ -26,6 +29,22 @@ function github(merged = true, reverts = false, fail = false): Fetcher {
   };
 }
 describe("GitHub integration", () => {
+  it("uses explicitly selected GitHub accounts without changing the active account or falling back", async () => {
+    vi.mocked(execFileSync).mockReturnValue("selected-token\n");
+    const request = vi.fn<Fetcher>(async () => Response.json({}));
+    const client = new GitHubClient("default-token", request, { "acme/app": "personal" });
+    await client.get("/repos/acme/app");
+    await client.get("/repos/acme/app/pulls/1");
+    expect(execFileSync).toHaveBeenCalledOnce();
+    expect(execFileSync).toHaveBeenCalledWith("gh", ["auth", "token", "--hostname", "github.com", "--user", "personal"], expect.anything());
+    expect(request.mock.calls[0][1]?.headers).toMatchObject({ Authorization: "Bearer selected-token" });
+    await client.get("/repos/acme/other");
+    expect(request.mock.calls[2][1]?.headers).toMatchObject({ Authorization: "Bearer default-token" });
+    vi.mocked(execFileSync).mockImplementation(() => { throw new Error("unavailable"); });
+    const missing = new GitHubClient("default-token", request, { "acme/app": "missing" });
+    await expect(missing.get("/repos/acme/app")).rejects.toThrow("credential unavailable");
+    expect(request).toHaveBeenCalledTimes(3);
+  });
   it("validates raw HMAC signatures and queues only enabled repositories", () => {
     const body = '{"value":"π"}', secret = "secret";
     const signature = `sha256=${crypto.createHmac("sha256", secret).update(body).digest("hex")}`;
@@ -62,9 +81,40 @@ describe("GitHub integration", () => {
     await expect(syncRepository("acme/app", { cfg, client: new GitHubClient(undefined, partial), storePath: store })).rejects.toThrow("503");
     expect(withStore(snapshots, store)[0]).toMatchObject({ merged_at: pr().merged_at, context_complete: true, audit_complete: false });
   });
+  it("resumes after imported history while retaining open and recently changed PRs", async () => {
+    const old = pr(1, { audit_complete: false, context_complete: false });
+    const open = pr(2, { state: "open", closed_at: null, merged_at: null });
+    const recent = pr(3, { updated_at: "2026-11-09T00:00:00Z", audit_complete: false });
+    for (const p of [old, open, recent]) saveSnapshot(p, store);
+    const client = new GitHubClient(undefined, async () => Response.json([
+      { number: 4, updated_at: "2026-11-09T00:00:00Z" },
+      { number: 1, updated_at: "2026-11-01T00:00:00Z" },
+    ]));
+    const read = vi.spyOn(client, "snapshot").mockImplementation(async (_, n) =>
+      pr(n, { updated_at: "2026-11-09T00:00:00Z", synced_at: "2026-11-10T12:00:00Z", audit_complete: true }));
+    const scoped = { ...cfg, sync_since: "2026-11-05T00:00:00Z" };
+    await syncRepository("acme/app", { cfg: scoped, client, storePath: store });
+    expect(read.mock.calls.map(c => c[1]).sort()).toEqual([2, 3, 4]);
+    expect(withStore(snapshots, store).find(p => p.number === 1)).toEqual(old);
+    read.mockClear();
+    await syncRepository("acme/app", { cfg: scoped, client, storePath: store, since: "2026-10-01T00:00:00Z" });
+    expect(read.mock.calls.map(c => c[1])).toContain(1);
+  });
   it("records explicit trunk reverts instead of treating ordinary file overlap as a regression", async () => {
     const s = await new GitHubClient(undefined, github(true, true)).snapshot("acme/app", 1, cfg);
     expect(s.regression_refs).toEqual(["https://github.com/acme/app/commit/revert"]);
+  });
+  it("rechecks unchanged closed-PR survival evidence hourly while collecting updated PRs immediately", async () => {
+    const pending = pr(1, { merged_at: "2026-11-09T00:00:00Z", closed_at: "2026-11-09T00:00:00Z", synced_at: "2026-11-10T12:00:00Z", audit_complete: true });
+    saveSnapshot(pending, store);
+    const client = new GitHubClient(undefined, async () => Response.json([{ number: 2, updated_at: "2026-11-10T12:00:00Z" }]));
+    const read = vi.spyOn(client, "snapshot").mockImplementation(async (_, n) => n === 1 ? pending : pr(2));
+    await syncRepository("acme/app", { cfg, client, storePath: store });
+    expect(read.mock.calls.map(c => c[1])).toEqual([2]);
+    read.mockClear();
+    vi.setSystemTime(new Date("2026-11-10T13:00:00Z"));
+    await syncRepository("acme/app", { cfg, client, storePath: store });
+    expect(read.mock.calls.map(c => c[1])).toContain(1);
   });
   it("does not follow arbitrary URLs or read paths outside the selected repository", async () => {
     const client = new GitHubClient("token", github());

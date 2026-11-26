@@ -52,6 +52,7 @@ export const deliveryConfigSchema = z
       )
       .default([]),
     github_token: z.string().optional(),
+    github_accounts: z.record(z.string(), z.string().min(1)).optional(),
     webhook_secret: z.string().optional(),
     verifier_token: z.string().optional(),
     admin_token: z.string().optional(),
@@ -60,6 +61,7 @@ export const deliveryConfigSchema = z
     survival_days: z.number().int().min(1).max(90).default(7),
     hourly_rate_usd: z.number().nonnegative().nullable().default(null),
     poll_seconds: z.number().int().min(30).default(300),
+    sync_since: z.string().datetime({ offset: true }).optional(),
     assessor: z
       .object({
         enabled: z.boolean().default(false),

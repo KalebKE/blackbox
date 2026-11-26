@@ -12,6 +12,7 @@ deliveries:
   # branches: {owner/repository: main}   # defaults to GitHub's default branch
   survival_days: 7
   poll_seconds: 300
+  # sync_since: '2026-11-02T00:00:00Z'  # optional collection boundary after a historical import
   hourly_rate_usd: 100                 # optional; absent means unknown labor cost
   assessor:
     enabled: true                     # automatically assess newly closed work
@@ -28,6 +29,8 @@ deliveries:
 ```
 
 Use environment variables for credentials: `BLACKBOX_GITHUB_TOKEN`, `BLACKBOX_ASSESSOR_KEY`, `BLACKBOX_GITHUB_WEBHOOK_SECRET`, and `BLACKBOX_DELIVERY_VERIFIER_TOKEN`. Their config equivalents are `deliveries.github_token`, `deliveries.assessor.key`, `deliveries.webhook_secret`, and `deliveries.verifier_token`. `BLACKBOX_ASSESSOR_PROVIDER`, `BLACKBOX_ASSESSOR_URL`, and `BLACKBOX_ASSESSOR_MODEL` override the model settings. No model allowlist is imposed; the default assessor requires client function tools, while `project-guide-v1` uses a structured response without tools.
+
+For local installations using multiple GitHub CLI accounts, `deliveries.github_accounts` maps exact repository names to `gh` usernames. The collector reads those credentials from `gh auth token --user` without changing the active account. A mapped repository requires its selected account; unmapped repositories use `BLACKBOX_GITHUB_TOKEN`. Team mode continues to use GitHub App credentials.
 
 | Provider | Default endpoint | Provider key fallback |
 | --- | --- | --- |
@@ -53,7 +56,13 @@ npm run blackbox -- deliveries worker --json
 
 The worker is a separate long-running process. It scans enabled local sources every two minutes, schedules GitHub reconciliation every five minutes by default, and drains durable assessment/webhook jobs. Run it under your existing service manager for automatic startup. `worker --once --no-scan` processes up to 20 queued jobs without scanning local sources. It does not depend on a dashboard page being open. The Efficiency dashboard refreshes every minute.
 
+For the existing local historical-import setup, schedule `node --import tsx scripts/reconcile-native-deliveries.ts` to repeat the exact Codex branch/turn, Claude PR-context, and witnessed Git-checkout attribution passes. It uses the inventory and commit-index artifacts in `~/.blackbox/backfills`, preserves conflicting links as unallocated, and records a successful-pass cursor. Run one instance at a time; this is separate from GitHub polling and the efficiency-summary worker.
+
+New or updated PRs are collected on each poll. Unchanged closed PRs awaiting survival evidence are rechecked hourly to keep ongoing polling within the GitHub request budget.
+
 Initial GitHub synchronization covers 30 days. Historical metadata does **not** automatically incur assessment spend. To backfill deliberately:
+
+After importing frozen history, `deliveries.sync_since` can set the initial collection date and limit automatic retries of old closed PRs. Existing history and unknown audit results are preserved. Open PRs and PRs updated after the boundary are still reconciled; an explicit earlier `--since` widens collection for that run. Leave it unset to reconcile all stored incomplete PRs.
 
 ```sh
 npm run blackbox -- deliveries sync --repo owner/repository --since 2026-01-01 --json

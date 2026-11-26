@@ -1,6 +1,7 @@
 import { teamMode } from "../team/config";
 import { repositoryToken } from "../team/github-app";
 import crypto from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { z } from "zod";
 import { getOffset, putOffset, withStore } from "../store";
 import { deliveryConfig, type DeliveryConfig } from "./config";
@@ -19,10 +20,24 @@ const repoSchema = z.object({ id: z.union([z.number(), z.string()]), full_name: 
 
 /** Only GitHub REST paths on api.github.com; never follows URLs from PR text. */
 export class GitHubClient {
-  constructor(private token: string | undefined, private fetcher: Fetcher = fetch) {}
+  private accountTokens = new Map<string, string>();
+  constructor(private token: string | undefined, private fetcher: Fetcher = fetch, private accounts: Record<string, string> = {}) {}
   async get<T>(path: string): Promise<T> {
     if (!path.startsWith("/repos/")) throw new Error("unsupported GitHub resource");
-    const teamToken = teamMode() ? await repositoryToken(path) : this.token;
+    const repo = path.match(/^\/repos\/([^/]+\/[^/?]+)/)?.[1];
+    const account = repo && this.accounts[repo];
+    let teamToken: string | undefined;
+    if (teamMode()) teamToken = await repositoryToken(path);
+    else if (account) {
+      if (!this.accountTokens.has(account)) {
+        try {
+          const token = execFileSync("gh", ["auth", "token", "--hostname", "github.com", "--user", account], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10000 }).trim();
+          if (!token) throw new Error("empty token");
+          this.accountTokens.set(account, token);
+        } catch { throw new Error(`GitHub credential unavailable for configured account ${account}`); }
+      }
+      teamToken = this.accountTokens.get(account);
+    } else teamToken = this.token;
     const response = await this.fetcher(`https://api.github.com${path}`, {
       headers: { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
         ...(teamToken ? { Authorization: `Bearer ${teamToken}` } : {}) },
@@ -143,10 +158,17 @@ export function ingestWebhook(id: string, event: string, payload: unknown, cfg: 
 export async function syncRepository(repo: string, opts: { cfg?: DeliveryConfig; client?: GitHubClient; since?: string; storePath?: string } = {}): Promise<PullRequestSnapshot[]> {
   const cfg = opts.cfg ?? deliveryConfig();
   if (!allowedRepo(repo, cfg)) throw new Error("repository is not enabled");
-  const client = opts.client ?? new GitHubClient(cfg.github_token);
+  const client = opts.client ?? new GitHubClient(cfg.github_token, fetch, cfg.github_accounts);
   const started = new Date().toISOString();
   const prior = withStore(db => getOffset(db, "delivery-github", repo), opts.storePath);
-  const since = opts.since ?? (prior ? new Date(Date.parse(prior) - 3600000).toISOString() : new Date(Date.now() - 30 * 86400000).toISOString());
+  // An operator can resume collection after a frozen historical import without
+  // re-auditing every old PR. Explicit historical syncs can widen that boundary.
+  const floor = cfg.sync_since && opts.since
+    ? (Date.parse(opts.since) < Date.parse(cfg.sync_since) ? opts.since : cfg.sync_since)
+    : cfg.sync_since;
+  const since = opts.since ?? (prior
+    ? new Date(Math.max(Date.parse(prior) - 3600000, floor ? Date.parse(floor) : 0)).toISOString()
+    : floor ?? new Date(Date.now() - 30 * 86400000).toISOString());
   const numbers = new Set<number>();
   let exhausted = false;
   for (let page = 1; page <= 100; page++) {
@@ -157,7 +179,11 @@ export async function syncRepository(repo: string, opts: { cfg?: DeliveryConfig;
   if (!exhausted) throw new Error("GitHub sync pagination limit reached; cursor was not advanced");
   // CI and survival evidence can change without bumping the PR's updated_at.
   for (const pr of withStore(snapshots, opts.storePath)) {
-    if (pr.repo.toLowerCase() === repo.toLowerCase() && (pr.state === "open" || pr.context_complete === false || pr.sync_errors?.length || (pr.merged_at && pr.base_branch === pr.delivery_branch && (!pr.audit_complete || Date.parse(pr.synced_at) < Date.parse(pr.merged_at) + cfg.survival_days * 86400000)))) numbers.add(pr.number);
+    const inScope = !floor || [pr.updated_at, pr.closed_at, pr.merged_at].some(t => t && Date.parse(t) >= Date.parse(floor));
+    // Re-reading every closed PR throughout its survival window on each poll
+    // exhausts GitHub's quota. Updated/open PRs still refresh on every poll.
+    const survivalDue = Date.parse(started) - Date.parse(pr.synced_at) >= 3600000;
+    if (pr.repo.toLowerCase() === repo.toLowerCase() && (pr.state === "open" || (inScope && (pr.context_complete === false || pr.sync_errors?.length || (survivalDue && pr.merged_at && pr.base_branch === pr.delivery_branch && (!pr.audit_complete || Date.parse(pr.synced_at) < Date.parse(pr.merged_at) + cfg.survival_days * 86400000)))))) numbers.add(pr.number);
   }
   const results: PullRequestSnapshot[] = [];
   for (const number of numbers) {

@@ -35,4 +35,16 @@ describe("background delivery worker", () => {
     expect(result.jobs[0].error).toContain("429");
     withStore(db => expect(db.prepare("SELECT state,attempts FROM delivery_jobs").get()).toEqual({ state: "queued", attempts: 1 }), store);
   });
+  it("does not accumulate duplicate repository polls while a sync is pending", async () => {
+    const scan = () => {};
+    await workerTick({ cfg, storePath: store, maxJobs: 0, scan });
+    vi.setSystemTime(new Date("2026-11-10T12:10:00Z"));
+    await workerTick({ cfg, storePath: store, maxJobs: 0, scan });
+    withStore(db => {
+      expect(db.prepare("SELECT COUNT(*) AS n FROM delivery_jobs WHERE kind='github-sync'").get()).toEqual({ n: 1 });
+      db.prepare("UPDATE delivery_jobs SET state='done'").run();
+    }, store);
+    await workerTick({ cfg, storePath: store, maxJobs: 0, scan });
+    withStore(db => expect(db.prepare("SELECT COUNT(*) AS n FROM delivery_jobs WHERE kind='github-sync'").get()).toEqual({ n: 2 }), store);
+  });
 });
