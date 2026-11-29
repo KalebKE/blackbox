@@ -26,6 +26,7 @@ const ENV_KEYS = [
   "BLACKBOX_REPOS",
   "BLACKBOX_STORE_DB",
   "BLACKBOX_CLAUDE_ROOT",
+  "BLACKBOX_ANTIGRAVITY_ROOT",
   "BLACKBOX_EVENTS_DB",
   "BLACKBOX_LEGACY_EVENTS_DB",
 ];
@@ -217,6 +218,17 @@ describe("tagRules / points / judge / sourceEnabled", () => {
     expect(j.model).toBe("local-judge");
   });
 
+  it("antigravity root: env > sources.antigravity.root > ~/.gemini/antigravity-cli", () => {
+    delete process.env.BLACKBOX_ANTIGRAVITY_ROOT;
+    writeConfig("");
+    expect(paths.antigravityRoot()).toBe(path.join(os.homedir(), ".gemini", "antigravity-cli"));
+    writeConfig("sources:\n  antigravity:\n    root: ~/agy-state\n    enabled: false\n");
+    expect(paths.antigravityRoot()).toBe(path.join(os.homedir(), "agy-state"));
+    expect(sourceEnabled("antigravity")).toBe(false);
+    process.env.BLACKBOX_ANTIGRAVITY_ROOT = "/env/agy";
+    expect(paths.antigravityRoot()).toBe("/env/agy");
+  });
+
   it("sources default enabled; config can disable one", () => {
     writeConfig("sources:\n  litellm:\n    enabled: false\n");
     expect(sourceEnabled("litellm")).toBe(false);
@@ -232,5 +244,7 @@ describe("resolvedConfig provenance", () => {
     expect(byKey["store.db"]).toMatchObject({ source: "env", value: "/env/store.db" });
     expect(byKey["sources.claude.root"]).toMatchObject({ source: "config", value: "/data/claude" });
     expect(byKey["sources.codex.root"].source).toBe("default");
+    expect(byKey["sources.antigravity.root"]).toBeDefined();
+    expect(byKey["sources.antigravity.enabled"]).toMatchObject({ value: "true", source: "default" });
   });
 });

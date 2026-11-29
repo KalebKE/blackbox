@@ -10,6 +10,7 @@ const ENV = [
   "BLACKBOX_CONFIG",
   "BLACKBOX_CLAUDE_ROOT",
   "BLACKBOX_CODEX_ROOT",
+  "BLACKBOX_ANTIGRAVITY_ROOT",
   "BLACKBOX_LITELLM_LOG",
   "BLACKBOX_LMSTUDIO_LOGS",
   "BLACKBOX_STORE_DB",
@@ -35,6 +36,7 @@ beforeEach(() => {
   fs.writeFileSync(path.join(claude, "session.jsonl"), "{}\n");
   process.env.BLACKBOX_CLAUDE_ROOT = path.join(tmp.dir, "claude-projects");
   process.env.BLACKBOX_CODEX_ROOT = path.join(tmp.dir, "nope-codex");
+  process.env.BLACKBOX_ANTIGRAVITY_ROOT = path.join(tmp.dir, "nope-antigravity");
   process.env.BLACKBOX_LITELLM_LOG = path.join(tmp.dir, "nope.jsonl");
   process.env.BLACKBOX_LMSTUDIO_LOGS = path.join(tmp.dir, "nope-lmstudio");
   process.env.BLACKBOX_STORE_DB = path.join(tmp.dir, "store.db");
@@ -63,6 +65,7 @@ describe("blackbox init", () => {
     expect(cfg.sources?.claude?.enabled).toBe(true);
     expect(cfg.sources?.claude?.root).toBe(path.join(tmp.dir, "claude-projects"));
     expect(cfg.sources?.codex?.enabled).toBe(false);
+    expect(cfg.sources?.antigravity).toEqual({ root: path.join(tmp.dir, "nope-antigravity"), enabled: false });
     expect(cfg.sources?.lmstudio?.enabled).toBe(false);
     // No authors passed → filter left off.
     expect(cfg.repos?.authors ?? []).toEqual([]);

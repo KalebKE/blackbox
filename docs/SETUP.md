@@ -39,6 +39,7 @@ commented `~/.blackbox/config.yaml`:
 |---|---|---|
 | claude | `~/.claude/projects/**/*.jsonl` | tokens, thinking signals, cwd attribution |
 | codex | `~/.codex/sessions/**/rollout-*.jsonl` | tokens incl. reasoning, requested effort |
+| antigravity | `~/.gemini/antigravity-cli/conversations/*.db` | per-call tokens incl. thinking and cache reads, model + effort, workspace attribution (interactive, print mode, Skeleton Crew workflow nodes, subagents) |
 | lmstudio | `~/.lmstudio/server-logs/**/*.log` | per-completion usage incl. reasoning (shadow-priced) |
 | litellm | `~/.omega/blackbox-usage.jsonl` | proxy spend log (needs a litellm CustomLogger writing it) |
 | git | auto-discovered from usage cwds + `repos.include` | deliveries: first-parent commits → pointed work units |
@@ -68,6 +69,7 @@ The full commented reference is [`data/config.example.yaml`](../data/config.exam
 | `store.session_tags` | `BLACKBOX_SESSION_TAGS` | `~/.blackbox/session-tags.jsonl` | session-tag file drop |
 | `sources.claude.root` | `BLACKBOX_CLAUDE_ROOT` | `~/.claude/projects` | |
 | `sources.codex.root` | `BLACKBOX_CODEX_ROOT` | `~/.codex/sessions` | |
+| `sources.antigravity.root` | `BLACKBOX_ANTIGRAVITY_ROOT` | `~/.gemini/antigravity-cli` | agy's state directory (read-only) |
 | `sources.litellm.log` | `BLACKBOX_LITELLM_LOG` | `~/.omega/blackbox-usage.jsonl` | |
 | `sources.lmstudio.logs` | `BLACKBOX_LMSTUDIO_LOGS` | `~/.lmstudio/server-logs` | |
 | `sources.<name>.enabled` | — | `true` | `false` skips the scanner |
@@ -83,7 +85,7 @@ The full commented reference is [`data/config.example.yaml`](../data/config.exam
 | `points` (ladder keys) | `BLACKBOX_POINTS` (file) | shipped ladder | normally lives in points.yaml via `blackbox tune --write`; inline ladder keys SHADOW it (`mode` alone doesn't) |
 | `pricing.path` | `BLACKBOX_PRICING` | `data/pricing.yaml` | per-model $/M rates + local shadow rates |
 | `store.agent_events` | `BLACKBOX_AGENT_EVENTS` | `~/.blackbox/agent-events.jsonl` | hook-dropped agent lifecycle events (`blackbox hooks install`) |
-| `subscriptions` | — | `{}` | agent → plan id (e.g. `claude-code: claude-max-20x`); turns list-$ into effective-$ on the dashboard. Catalog cached at `~/.blackbox/subscription-plans.json` (`BLACKBOX_SUBS_CACHE`), refreshed by `blackbox rates --check` |
+| `subscriptions` | — | `{}` | agent → plan id (e.g. `claude-code: claude-max-20x`, `antigravity: google-ai-ultra` — Google plans: `google-ai-plus`, `google-ai-pro`, `google-ai-ultra-developer`, `google-ai-ultra`); turns list-$ into effective-$ on the dashboard. Catalog cached at `~/.blackbox/subscription-plans.json` (`BLACKBOX_SUBS_CACHE`), refreshed by `blackbox rates --check` |
 | `credit.planning` / `credit.review` | — | `0.25` / `0.25` | delivery-credit weight for non-implementing pipeline roles (0..1); implementing is pinned at 1.0 |
 | `judge.url / model` | `BLACKBOX_JUDGE_URL/KEY` | localhost:4000, `gemini-flash` | optional LLM-as-judge |
 | `integrations.skeleton_crew.desktop_root` | `BLACKBOX_EVENTS_DB` (db path) | `~/Library/Application Support/Skeleton Crew` (macOS), `~/.local/state/skeleton-crew` | optional Skeleton Crew desktop integration (workflow runs, sessions, merges), read-only; absent = everything interactive |

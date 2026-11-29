@@ -5,6 +5,7 @@ import { sourceEnabled } from "../config";
 import { seedModelRates } from "../rates";
 import { getOffset, withStore } from "../store";
 import * as agentEvents from "./agent-events";
+import * as antigravity from "./antigravity";
 import * as claude from "./claude";
 import * as codex from "./codex";
 import * as gitDeliveries from "./git";
@@ -31,6 +32,9 @@ export function runAll(
       : []),
     ...(sourceEnabled("codex")
       ? [() => codex.scan({ full: opts.full, storePath: opts.storePath })]
+      : []),
+    ...(sourceEnabled("antigravity")
+      ? [() => antigravity.scan({ full: opts.full, storePath: opts.storePath })]
       : []),
     ...(sourceEnabled("litellm")
       ? [() => litellm.scan({ full: opts.full, storePath: opts.storePath })]
@@ -108,6 +112,7 @@ function lastScanAt(storePath?: string): number | null {
         "agent-events",
         "claude",
         "codex",
+        "antigravity",
         "litellm",
         "lmstudio",
         "git",
