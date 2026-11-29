@@ -193,6 +193,7 @@ describe("editsRows", () => {
 
 describe("outcomeRows", () => {
   it("delegates to qualityByModel, reporting rework as a rate over gates run", () => {
+    // Legacy pipeline history (the desktop store is absent here).
     const eventsPath = createFixtureDb(tmp.dir);
     // Model and review come from node_executions (crew's durable projection);
     // CI is still an event. The old cost_synced path crew deprecated covered
@@ -208,7 +209,7 @@ describe("outcomeRows", () => {
     });
     insertEvent(eventsPath, { event_type: "ci_passed" });
 
-    const rows = outcomeRows(30, eventsPath);
+    const rows = outcomeRows(30, { legacyEventsDbPath: eventsPath });
     // rework is a RATE over gates run (1 fail of 3), so it shares an axis
     // with the two pass rates it is drawn beside.
     expect(rows).toEqual([
@@ -222,8 +223,9 @@ describe("outcomeRows", () => {
     ]);
   });
 
-  it("degrades to empty when events.db is absent", () => {
-    expect(outcomeRows(30, path.join(tmp.dir, "missing.db"))).toEqual([]);
+  it("degrades to empty when both stores are absent", () => {
+    const missing = path.join(tmp.dir, "missing.db");
+    expect(outcomeRows(30, { eventsDbPath: missing, legacyEventsDbPath: missing })).toEqual([]);
   });
 });
 
