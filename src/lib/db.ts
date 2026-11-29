@@ -27,6 +27,7 @@ export const config = {
   litellmLogPath: (): string => paths.litellmLog(),
   claudeRoot: (): string => paths.claudeRoot(),
   codexRoot: (): string => paths.codexRoot(),
+  antigravityRoot: (): string => paths.antigravityRoot(),
 };
 
 /** Open (creating parent dirs) a writable SQLite db in WAL mode. */

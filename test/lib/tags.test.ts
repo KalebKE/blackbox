@@ -189,6 +189,14 @@ describe("defaults (two-sided buckets: mode + repo)", () => {
     expect(defaultTags({ source: "lmstudio" })).toEqual(["lmstudio"]);
     expect(defaultTags({ source: "codex", cwd: null })).toEqual(["interactive"]);
   });
+
+  it("Antigravity conversations carry a workspace: interactive + repo, like the other harnesses", () => {
+    const repo = path.join(tmp.dir, "Pitwall");
+    fs.mkdirSync(repo);
+    execFileSync("git", ["-C", repo, "init", "-q"]);
+    expect(defaultTags({ source: "antigravity", cwd: repo })).toEqual(["interactive", "pitwall"]);
+    expect(defaultTags({ source: "antigravity", cwd: null })).toEqual(["interactive"]);
+  });
 });
 
 describe("rules", () => {

@@ -48,6 +48,7 @@ const configSchema = z
         codex: sourceSchema.optional(),
         litellm: sourceSchema.optional(),
         lmstudio: sourceSchema.optional(),
+        antigravity: sourceSchema.optional(),
       })
       .passthrough()
       .optional(),
@@ -70,7 +71,7 @@ const configSchema = z
       .passthrough()
       .optional(),
     // agent name -> plan id from the community catalog, e.g.
-    //   subscriptions: { claude-code: claude-max-20x, codex: chatgpt-pro }
+    //   subscriptions: { claude-code: claude-max-20x, codex: chatgpt-pro, antigravity: google-ai-ultra }
     subscriptions: z.record(z.string(), z.string()).optional(),
     // Delivery-credit weights by pipeline role (0..1). Implementing is
     // pinned at 1.0 — it is the unit the others are measured against.
@@ -286,6 +287,13 @@ export const paths = {
       process.env.BLACKBOX_CODEX_ROOT,
       loadConfig().sources?.codex?.root,
       path.join(home, ".codex", "sessions"),
+    ),
+  /** Google Antigravity CLI (`agy`) state: conversations/<id>.db + summaries. */
+  antigravityRoot: (): string =>
+    resolvePath(
+      process.env.BLACKBOX_ANTIGRAVITY_ROOT,
+      loadConfig().sources?.antigravity?.root,
+      path.join(home, ".gemini", "antigravity-cli"),
     ),
   litellmLog: (): string =>
     resolvePath(
@@ -508,7 +516,10 @@ export function judgeConfig(): { url: string; key: string | null; model: string 
   };
 }
 
-export type SourceName = "claude" | "codex" | "litellm" | "lmstudio";
+export type SourceName = "claude" | "codex" | "antigravity" | "litellm" | "lmstudio";
+
+/** Every scanner a config can enable or disable, in scan order. */
+export const SOURCE_NAMES: SourceName[] = ["claude", "codex", "antigravity", "litellm", "lmstudio"];
 
 /** Whether a scanner should run. Default true; config.yaml can disable. */
 export function sourceEnabled(name: SourceName): boolean {
@@ -630,6 +641,12 @@ export function resolvedConfig(): ResolvedKey[] {
     ),
     pathKey("sources.claude.root", "BLACKBOX_CLAUDE_ROOT", cfg.sources?.claude?.root, paths.claudeRoot()),
     pathKey("sources.codex.root", "BLACKBOX_CODEX_ROOT", cfg.sources?.codex?.root, paths.codexRoot()),
+    pathKey(
+      "sources.antigravity.root",
+      "BLACKBOX_ANTIGRAVITY_ROOT",
+      cfg.sources?.antigravity?.root,
+      paths.antigravityRoot(),
+    ),
     pathKey("sources.litellm.log", "BLACKBOX_LITELLM_LOG", cfg.sources?.litellm?.log, paths.litellmLog()),
     pathKey("sources.lmstudio.logs", "BLACKBOX_LMSTUDIO_LOGS", cfg.sources?.lmstudio?.logs, paths.lmstudioLogs()),
     {
@@ -651,7 +668,7 @@ export function resolvedConfig(): ResolvedKey[] {
     ),
     pathKey("pricing.path", "BLACKBOX_PRICING", cfg.pricing?.path, paths.pricingFile()),
   ];
-  for (const name of ["claude", "codex", "litellm", "lmstudio"] as SourceName[]) {
+  for (const name of SOURCE_NAMES) {
     out.push({
       key: `sources.${name}.enabled`,
       value: String(sourceEnabled(name)),

@@ -169,7 +169,7 @@ export function defaultTags(facts: TagFacts): string[] {
   const source = facts.source;
   if (
     typeof source === "string" &&
-    !["claude", "codex", "skeleton-crew"].includes(source)
+    !["claude", "codex", "antigravity", "skeleton-crew"].includes(source)
   ) {
     return [source];
   }

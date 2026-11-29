@@ -61,6 +61,7 @@ Combinations group the same models, efforts and providers across tools, regardle
 | --- | --- |
 | Claude Code | Native transcript collector, including nested subagent transcripts |
 | Codex | Native rollout collector, including subagent rollouts and recorded model switches |
+| Google Antigravity (`agy`) | Native collector over agy's conversation stores: interactive, print-mode, Skeleton Crew workflow sessions and agy's subagents |
 | Aider and custom tools | A wrapper or exporter sends measured usage through the generic JSON contract |
 | LiteLLM and LM Studio | Local usage-log adapters |
 | GitHub | PR state, merge history and verification evidence |

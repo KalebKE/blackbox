@@ -6,6 +6,7 @@ Blackbox compares the models used on a PR. A tool name, routing stage, or framew
 | --- | --- | --- |
 | Claude Code | Native transcript collector, including nested subagent transcripts | Link the parent and subagent sessions to the same PR through recorded context, CLI, or MCP. |
 | Codex | Native rollout collector, including subagent rollouts | Link the participating sessions to the same PR. Recorded model switches retain their own usage. |
+| Google Antigravity (`agy`) | Native collector over `~/.gemini/antigravity-cli/conversations/*.db`, one row per model call (context compactions included) | A subagent's calls carry its parent conversation's session id, so linking the parent session links both. |
 | Aider | A wrapper/exporter emits the generic JSON contract through CLI import or HTTP | Architect and editor runs carry the same PR reference, directly or inherited from task admission. No automatic Aider transcript adapter is installed. |
 | Any other tool | Same JSON contract; canonical events can also travel over OTLP | Emit the GitHub repository ID and PR number. Tool/model/provider names are arbitrary strings. |
 

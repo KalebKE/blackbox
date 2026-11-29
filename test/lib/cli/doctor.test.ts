@@ -38,6 +38,7 @@ const reportSchema = z.object({
   sources: z.object({
     claude: probeSchema,
     codex: probeSchema,
+    antigravity: probeSchema,
     litellm: probeSchema,
     lmstudio: probeSchema,
   }),
@@ -67,6 +68,7 @@ const ENV = [
   "BLACKBOX_CONFIG",
   "BLACKBOX_CLAUDE_ROOT",
   "BLACKBOX_CODEX_ROOT",
+  "BLACKBOX_ANTIGRAVITY_ROOT",
   "BLACKBOX_LITELLM_LOG",
   "BLACKBOX_LMSTUDIO_LOGS",
   "BLACKBOX_STORE_DB",
@@ -86,6 +88,7 @@ beforeEach(() => {
   process.env.BLACKBOX_CONFIG = path.join(tmp.dir, "config.yaml");
   process.env.BLACKBOX_CLAUDE_ROOT = path.join(tmp.dir, "nope-claude");
   process.env.BLACKBOX_CODEX_ROOT = path.join(tmp.dir, "nope-codex");
+  process.env.BLACKBOX_ANTIGRAVITY_ROOT = path.join(tmp.dir, "nope-antigravity");
   process.env.BLACKBOX_LITELLM_LOG = path.join(tmp.dir, "nope.jsonl");
   process.env.BLACKBOX_LMSTUDIO_LOGS = path.join(tmp.dir, "nope-lmstudio");
   process.env.BLACKBOX_STORE_DB = path.join(tmp.dir, "store.db");
@@ -129,7 +132,7 @@ describe("blackbox doctor", () => {
   it("disabled sources are not problems; healthy env exits 0", async () => {
     fs.writeFileSync(
       path.join(tmp.dir, "config.yaml"),
-      "sources:\n  claude: {enabled: false}\n  codex: {enabled: false}\n  litellm: {enabled: false}\n  lmstudio: {enabled: false}\n",
+      "sources:\n  claude: {enabled: false}\n  codex: {enabled: false}\n  antigravity: {enabled: false}\n  litellm: {enabled: false}\n  lmstudio: {enabled: false}\n",
     );
     clearConfigCache();
     // Store exists (empty is fine — no source files on disk to contradict it).
@@ -140,5 +143,18 @@ describe("blackbox doctor", () => {
     const parsed = reportSchema.parse(JSON.parse(logs.join("\n")));
     expect(parsed.ok).toBe(true);
     expect(parsed.sources.claude.enabled).toBe(false);
+  });
+
+  it("counts Antigravity conversation stores and the events scanned from them", async () => {
+    const root = path.join(tmp.dir, "agy");
+    fs.mkdirSync(path.join(root, "conversations"), { recursive: true });
+    fs.writeFileSync(path.join(root, "conversations", "dbd7cffe-dc6c-45da-9818-38c89c97a989.db"), "");
+    fs.writeFileSync(path.join(root, "conversations", "dbd7cffe-dc6c-45da-9818-38c89c97a989.db-wal"), "");
+    fs.writeFileSync(path.join(root, "conversation_summaries.db"), "");
+    process.env.BLACKBOX_ANTIGRAVITY_ROOT = root;
+    const report = buildReport();
+    expect(report.sources.antigravity).toMatchObject({ enabled: true, exists: true, files: 1, path: root });
+    expect(report.problems.some((p) => p.includes("'antigravity' is enabled but its path is missing"))).toBe(false);
+    expect(report.problems.some((p) => p.includes("'antigravity' has 1 file(s) on disk but 0 events"))).toBe(true);
   });
 });

@@ -5,6 +5,7 @@ import {
   paths,
   reposSection,
   shadowedLegacyFiles,
+  SOURCE_NAMES,
   validateConfigFile,
 } from "../../lib/config";
 import { loadPricing } from "../../lib/rates";
@@ -20,7 +21,7 @@ import { hasFlag, printJson } from "../args";
  * Exit 0 = healthy, 1 = problems found.
  */
 
-const SOURCES = ["claude", "codex", "litellm", "lmstudio"] as const;
+const SOURCES = SOURCE_NAMES;
 
 export interface DoctorReport {
   ok: boolean;

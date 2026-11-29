@@ -1,5 +1,5 @@
 import * as yaml from "../lib/yaml";
-import type { ConfigTagRule } from "../lib/config";
+import type { ConfigTagRule, SourceName } from "../lib/config";
 
 /**
  * Render a fully-commented ~/.blackbox/config.yaml. Single source of truth
@@ -10,7 +10,7 @@ import type { ConfigTagRule } from "../lib/config";
 
 export interface RenderInput {
   sources?: Partial<
-    Record<"claude" | "codex" | "litellm" | "lmstudio", { path: string; enabled: boolean }>
+    Record<SourceName, { path: string; enabled: boolean }>
   >;
   repos?: {
     include?: string[];
@@ -65,6 +65,7 @@ export function renderConfigYaml(input: RenderInput = {}): string {
   const srcDefaults: Record<string, { key: string; dflt: string }> = {
     claude: { key: "root", dflt: "~/.claude/projects" },
     codex: { key: "root", dflt: "~/.codex/sessions" },
+    antigravity: { key: "root", dflt: "~/.gemini/antigravity-cli" },
     litellm: { key: "log", dflt: "~/.omega/blackbox-usage.jsonl" },
     lmstudio: { key: "logs", dflt: "~/.lmstudio/server-logs" },
   };

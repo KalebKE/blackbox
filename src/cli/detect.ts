@@ -72,10 +72,20 @@ function probeFile(name: SourceName, file: string): SourceProbe {
   return { enabled: sourceEnabled(name), path: file, exists, files: exists ? 1 : 0, newest };
 }
 
+/** agy keeps one SQLite file per conversation under `<root>/conversations/`. */
+function probeAntigravity(root: string): SourceProbe {
+  const exists = fs.existsSync(root);
+  const counts = exists
+    ? walkCount(path.join(root, "conversations"), (n) => n.endsWith(".db"), 0)
+    : { files: 0, newest: null };
+  return { enabled: sourceEnabled("antigravity"), path: root, exists, ...counts };
+}
+
 export function probeSources(): Record<SourceName, SourceProbe> {
   return {
     claude: probeDir("claude", paths.claudeRoot(), (n) => n.endsWith(".jsonl"), 3),
     codex: probeDir("codex", paths.codexRoot(), (n) => n.startsWith("rollout-") && n.endsWith(".jsonl"), 4),
+    antigravity: probeAntigravity(paths.antigravityRoot()),
     litellm: probeFile("litellm", paths.litellmLog()),
     lmstudio: probeDir("lmstudio", paths.lmstudioLogs(), (n) => n.endsWith(".log"), 2),
   };

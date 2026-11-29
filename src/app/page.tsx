@@ -33,7 +33,7 @@ const short = (s: string) =>
   s
     .replace(/^Incomplete ·\s*/, "")
     .split(/\s*\/\s*/)
-    .filter((part) => !["claude-code", "codex", "skeleton-crew"].includes(part))
+    .filter((part) => !["claude-code", "codex", "antigravity", "skeleton-crew"].includes(part))
     .join(" ")
     .replace(/\s+/g, " ")
     .trim();
