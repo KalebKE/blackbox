@@ -8,3 +8,4 @@ process.env.BLACKBOX_REPOS = "/nonexistent/blackbox-test/repos.yaml";
 process.env.BLACKBOX_RULES = "/nonexistent/blackbox-test/rules.yaml";
 process.env.BLACKBOX_POINTS = "/nonexistent/blackbox-test/points.yaml";
 process.env.BLACKBOX_SESSION_TAGS = "/nonexistent/blackbox-test/session-tags.jsonl";
+process.env.BLACKBOX_ANTIGRAVITY_ROOT = "/nonexistent/blackbox-test/antigravity-cli";
