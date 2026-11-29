@@ -134,7 +134,13 @@ function rowFrom(obj: Record<string, unknown>, msg: Record<string, unknown>): Us
 
   const u = usage as Record<string, unknown>;
   const cwd = typeof obj.cwd === "string" ? obj.cwd : null;
-  const attr = classify(cwd, SOURCE);
+  const sessionId =
+    typeof obj.sessionId === "string"
+      ? obj.sessionId
+      : typeof obj.session_id === "string"
+        ? obj.session_id
+        : null;
+  const attr = classify(cwd, SOURCE, sessionId);
   const { chars, turns } = thinkingStats(msg.content);
 
   return {
@@ -143,12 +149,7 @@ function rowFrom(obj: Record<string, unknown>, msg: Record<string, unknown>): Us
     lane: attr.lane,
     agent: "claude-code",
     model: model as string,
-    session_id:
-      typeof obj.sessionId === "string"
-        ? obj.sessionId
-        : typeof obj.session_id === "string"
-          ? obj.session_id
-          : null,
+    session_id: sessionId,
     project: attr.project,
     input_tokens: num(u.input_tokens),
     output_tokens: num(u.output_tokens),

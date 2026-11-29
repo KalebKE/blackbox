@@ -1,5 +1,6 @@
 import path from "node:path";
 import { crew, realOrSelf } from "../config";
+import { desktopPlacement } from "../crew-workflows";
 
 /** Resolve the configured root itself: historical child directories may be gone. */
 export function crewPathSuffix(cwd: string, root = crew().root): string | null {
@@ -12,7 +13,12 @@ export function crewPathSuffix(cwd: string, root = crew().root): string | null {
 /**
  * Classify a transcript cwd into a fleet lane + source + work reference.
  *
- *  - crew worktree paths (~/.skeleton-crew/worktrees/{repo}/{wi}-{node}) →
+ *  - desktop Skeleton Crew paths (<profile>/worktrees/{dir}/{workspace},
+ *    <profile>/agents/…) are placed from the desktop store's terminal
+ *    records (crew-workflows.ts): workflow agents → lane "pipeline", source
+ *    "skeleton-crew", work_ref = workflow run id, project = repo_id; a
+ *    task's Captain → "oversight"; operator ad-hoc agents → "interactive".
+ *  - legacy crew worktree paths (~/.skeleton-crew/worktrees/{repo}/{wi}-{node}) →
  *    lane "pipeline", source "skeleton-crew", work_ref = wi, project = repo —
  *    attributable to the pipeline regardless of transcript origin.
  *  - oversight session dirs → lane "oversight", adapter's native source.
@@ -26,9 +32,22 @@ export interface AttributionResult {
   project: string | null;
 }
 
-export function classify(cwd: string | null | undefined, defaultSource: string): AttributionResult {
+export function classify(
+  cwd: string | null | undefined,
+  defaultSource: string,
+  sessionId?: string | null,
+): AttributionResult {
   if (typeof cwd !== "string") {
     return { lane: "interactive", source: defaultSource, work_ref: null, project: null };
+  }
+
+  const placed = desktopPlacement(cwd, sessionId);
+  if (placed !== null) {
+    const project = placed.repo_id ?? placed.dir;
+    if (placed.lane === "pipeline") {
+      return { lane: "pipeline", source: "skeleton-crew", work_ref: placed.run_id, project };
+    }
+    return { lane: placed.lane, source: defaultSource, work_ref: null, project };
   }
 
   const worktreeFragment = crew().worktreeFragment;

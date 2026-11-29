@@ -9,7 +9,8 @@ import { loadCrewMerges, modeTagFor } from "./ingest/crew-merges";
  * touched. Per event: a session_tags match wins; else a present cwd
  * re-resolves via rules/defaults; else (NULL cwd, pre-v2 rows) the existing
  * migration-derived tags are KEPT. Work-unit tags re-derive per source: git
- * units get [canonical repo tag, mode tag] (mode via crew-merge proximity);
+ * units get [canonical repo tag, mode tag] (mode via crew-merge commit, or
+ * legacy merge proximity);
  * other sources get their source name. Explicit push-API work tags are not
  * re-derivable facts, so a retag resets them (re-post to restore).
  */
@@ -62,9 +63,9 @@ export function retag(storePath?: string): RetagResult {
     db.exec("DELETE FROM work_unit_tags");
     const wus = db
       .prepare(
-        "SELECT id, source, project, delivered_at AS at FROM work_units WHERE source IS NOT NULL",
+        "SELECT id, source, project, ref, delivered_at AS at FROM work_units WHERE source IS NOT NULL",
       )
-      .all() as { id: number; source: string; project: string | null; at: string | null }[];
+      .all() as { id: number; source: string; project: string | null; ref: string | null; at: string | null }[];
     const ins = db.prepare(
       "INSERT OR IGNORE INTO work_unit_tags (work_unit_id, tag) VALUES (?,?)",
     );
@@ -73,7 +74,8 @@ export function retag(storePath?: string): RetagResult {
       if (w.source === "git" && w.project) {
         const repoTag = canonicalRepoTag(w.project);
         ins.run(w.id, repoTag);
-        ins.run(w.id, modeTagFor(crewMerges, repoTag, w.at ?? ""));
+        // git refs are `${repo}@${sha12}`.
+        ins.run(w.id, modeTagFor(crewMerges, repoTag, w.at ?? "", w.ref?.split("@").pop() ?? null));
       } else {
         ins.run(w.id, w.source);
       }

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import Database from "better-sqlite3";
 import fs from "node:fs";
 import path from "node:path";
 import { tmpDir } from "../../helpers/tmp";
@@ -9,6 +10,10 @@ import { countUsageEvents, getSessionTags, withStore } from "@/lib/store";
 import { clearCache } from "@/lib/tags";
 import { clearRepoTagCache } from "@/lib/repo-tags";
 import { retag } from "@/lib/retag";
+import { clearConfigCache } from "@/lib/config";
+import { clearWorkflowCache } from "@/lib/crew-workflows";
+import { loadCrewMerges, modeTagFor } from "@/lib/ingest/crew-merges";
+import { createFixtureDb, insertRunSnapshot, insertTerminal, runState } from "../../helpers/fixture-db";
 
 let tmp: { dir: string; cleanup: () => void };
 let store: string;
@@ -55,6 +60,53 @@ describe("attribution", () => {
       project: "tracqi-web",
     });
     expect(classify(null, "codex")).toMatchObject({ lane: "interactive", project: null });
+  });
+
+  it("classifies desktop workflow sessions by run and repo, and Captains as oversight", () => {
+    const desk = path.join(tmp.dir, "Skeleton Crew");
+    fs.mkdirSync(desk);
+    const cfg = path.join(tmp.dir, "config.yaml");
+    fs.writeFileSync(cfg, `integrations:\n  skeleton_crew:\n    desktop_root: ${desk}\n`);
+    const saved = { config: process.env.BLACKBOX_CONFIG, events: process.env.BLACKBOX_EVENTS_DB };
+    process.env.BLACKBOX_CONFIG = cfg;
+    process.env.BLACKBOX_EVENTS_DB = createFixtureDb(desk);
+    clearConfigCache();
+    clearWorkflowCache();
+    try {
+      const wf = path.join(desk, "worktrees", "TrackLite", "workflow-1");
+      const task = path.join(desk, "worktrees", "TrackLite", "task-1");
+      insertTerminal(process.env.BLACKBOX_EVENTS_DB, { id: "a", kind: "workflow_agent", run_id: "run-7", repo_id: "tracklite", workspace_path: wf });
+      insertTerminal(process.env.BLACKBOX_EVENTS_DB, { id: "b", kind: "agent", role: "captain", repo_id: "tracklite", model_session_id: "cap", workspace_path: task });
+
+      expect(classify(wf, "claude", "s1")).toEqual({ lane: "pipeline", source: "skeleton-crew", work_ref: "run-7", project: "tracklite" });
+      expect(classify(task, "claude", "cap")).toEqual({ lane: "oversight", source: "claude", work_ref: null, project: "tracklite" });
+    } finally {
+      process.env.BLACKBOX_CONFIG = saved.config;
+      process.env.BLACKBOX_EVENTS_DB = saved.events;
+      clearConfigCache();
+      clearWorkflowCache();
+    }
+  });
+});
+
+describe("crew merge mode tags", () => {
+  it("matches workflow merge commits exactly and legacy merges by proximity", () => {
+    const desktop = createFixtureDb(tmp.dir, "desktop.db");
+    insertRunSnapshot(desktop, "run-1", runState("run-1", { repo_id: "app", merged: true, merged_at: "2026-11-28T12:00:00Z" }));
+    const legacy = createFixtureDb(tmp.dir, "legacy.db");
+    const db = new Database(legacy);
+    db.prepare("INSERT INTO work_item_events (work_item_id, repo_id, event_type, node_id, payload_json, created_at) VALUES ('w','app','terminal_reached','merged','{}','2026-10-01T12:00:00Z')").run();
+    db.close();
+
+    const merges = loadCrewMerges(desktop, legacy);
+    expect(merges).toHaveLength(2);
+    // The recorded merge commit, abbreviated as git refs store it.
+    expect(modeTagFor(merges, "other-repo", "2026-01-01T00:00:00Z", "b".repeat(12))).toBe("skeleton-crew");
+    // A workflow merge never claims a nearby commit it did not make.
+    expect(modeTagFor(merges, "app", "2026-11-28T12:05:00Z", "c".repeat(12))).toBe("interactive");
+    // Legacy history keeps its ±30 min window.
+    expect(modeTagFor(merges, "app", "2026-10-01T12:20:00Z", "c".repeat(12))).toBe("skeleton-crew");
+    expect(loadCrewMerges(path.join(tmp.dir, "none.db"), path.join(tmp.dir, "none.db"))).toEqual([]);
   });
 });
 

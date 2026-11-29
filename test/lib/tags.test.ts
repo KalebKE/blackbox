@@ -6,20 +6,28 @@ import { tmpDir } from "../helpers/tmp";
 import { clearCache, defaultTags, resolve } from "@/lib/tags";
 import { clearRepoTagCache } from "@/lib/repo-tags";
 import { clearCrewWiCache } from "@/lib/ingest/crew-merges";
-import { createFixtureDb, insertEvent } from "../helpers/fixture-db";
+import { createFixtureDb, insertEvent, insertTerminal } from "../helpers/fixture-db";
+import { clearConfigCache } from "@/lib/config";
+import { clearWorkflowCache } from "@/lib/crew-workflows";
 
 let tmp: { dir: string; cleanup: () => void };
 
 // Pinned-nonexistent defaults from vitest.setup — restore, never delete
 // (deleting would fall through to the developer's real ~/.blackbox files).
 const NO_EVENTS_DB = process.env.BLACKBOX_EVENTS_DB;
+const NO_LEGACY_EVENTS_DB = process.env.BLACKBOX_LEGACY_EVENTS_DB;
 const NO_RULES = process.env.BLACKBOX_RULES;
 const NO_REPOS = process.env.BLACKBOX_REPOS;
+const NO_CONFIG = process.env.BLACKBOX_CONFIG;
 
 function resetEnv(): void {
   process.env.BLACKBOX_RULES = NO_RULES;
   process.env.BLACKBOX_REPOS = NO_REPOS;
   process.env.BLACKBOX_EVENTS_DB = NO_EVENTS_DB;
+  process.env.BLACKBOX_LEGACY_EVENTS_DB = NO_LEGACY_EVENTS_DB;
+  process.env.BLACKBOX_CONFIG = NO_CONFIG;
+  clearConfigCache();
+  clearWorkflowCache();
 }
 
 beforeEach(() => {
@@ -76,7 +84,7 @@ describe("defaults (two-sided buckets: mode + repo)", () => {
     expect(defaultTags({ source: "claude", cwd: tmp.dir })).toEqual(["interactive"]);
   });
 
-  it("crew worktree WIs resolve their repo via events.db (dirs interleave repos)", () => {
+  it("legacy crew worktree WIs resolve their repo via the legacy events.db (dirs interleave repos)", () => {
     writeRepos("tag_aliases:\n  obd2: obd2-android\n");
     const events = createFixtureDb(tmp.dir);
     insertEvent(events, {
@@ -89,10 +97,10 @@ describe("defaults (two-sided buckets: mode + repo)", () => {
       repo_id: "obd2-android",
       event_type: "session_started",
     });
-    process.env.BLACKBOX_EVENTS_DB = events;
+    process.env.BLACKBOX_LEGACY_EVENTS_DB = events;
     clearCrewWiCache();
 
-    // Same OBD2/ dir, different repos — events.db disambiguates.
+    // Same OBD2/ dir, different repos — the legacy store disambiguates.
     expect(
       defaultTags({ cwd: "/u/.skeleton-crew/worktrees/OBD2/tqi5v1-auto-local_review" }),
     ).toEqual(["skeleton-crew", "tracqi-ios"]);
@@ -103,6 +111,32 @@ describe("defaults (two-sided buckets: mode + repo)", () => {
     expect(
       defaultTags({ cwd: "/u/.skeleton-crew/worktrees/OBD2/mystery-thing" }),
     ).toEqual(["skeleton-crew", "obd2-android"]);
+  });
+
+  it("desktop workflow workspaces resolve mode + repo from the desktop store's terminals", () => {
+    writeRepos("tag_aliases:\n  billfold: billfold-backend\n");
+    const desk = path.join(tmp.dir, "Skeleton Crew");
+    fs.mkdirSync(desk);
+    const cfg = path.join(tmp.dir, "config.yaml");
+    fs.writeFileSync(cfg, `integrations:\n  skeleton_crew:\n    desktop_root: ${desk}\n`);
+    process.env.BLACKBOX_CONFIG = cfg;
+    clearConfigCache();
+    const events = createFixtureDb(desk);
+    process.env.BLACKBOX_EVENTS_DB = events;
+    // billFold/ holds both the backend and the iOS checkouts: only the
+    // terminal record knows which repo a workspace belongs to.
+    const ios = path.join(desk, "worktrees", "billFold", "workflow-ios");
+    const task = path.join(desk, "worktrees", "billFold", "task-1");
+    insertTerminal(events, { id: "a", kind: "workflow_agent", run_id: "run-1", repo_id: "billfold-ios", workspace_path: ios });
+    insertTerminal(events, { id: "b", kind: "agent", role: "captain", repo_id: "billfold-ios", workspace_path: task });
+    clearWorkflowCache();
+
+    expect(defaultTags({ source: "claude", cwd: path.join(ios, "billFold") })).toEqual(["skeleton-crew", "billfold-ios"]);
+    expect(defaultTags({ source: "claude", cwd: task })).toEqual(["oversight"]);
+    // Unrecorded workspace: dir alias as the last resort.
+    expect(
+      defaultTags({ source: "codex", cwd: path.join(desk, "worktrees", "billFold", "workflow-new") }),
+    ).toEqual(["skeleton-crew", "billfold-backend"]);
   });
 
   it("linked worktrees inherit the PRIMARY repo's tag", () => {
