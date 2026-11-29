@@ -18,6 +18,8 @@ async function main() {
     ["scripts/link-codex-turn-history.ts", "--from", from, "--apply"],
     ["scripts/link-claude-pr-context.ts"],
     ["scripts/link-git-branch-history.ts", "--apply"],
+    // Desktop Skeleton Crew runs name their own PR and sessions.
+    ["scripts/link-workflow-pr-history.ts", "--apply"],
   ]) {
     const code = await new Promise<number | null>((resolve, reject) => {
       const child = spawn(process.execPath, ["--import", "tsx", ...args], { stdio: "inherit" });
