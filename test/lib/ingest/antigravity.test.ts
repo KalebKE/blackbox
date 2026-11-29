@@ -268,4 +268,27 @@ describe("antigravity pricing", () => {
     expect(ratesFor("gemini-4-argon")).toMatchObject({ input_per_m: 2, output_per_m: 10, cache_read_per_m: 0.1 });
     expect(ratesFor("gemini-4-hydrogen")).toMatchObject({ input_per_m: 1.5, output_per_m: 7.5, cache_read_per_m: 0.075 });
   });
+
+  // `agy models` names the model each orchestrator runs on: "Orchestrator
+  // (Neon)", "Orchestrator (Carbon)", "Orchestrator (Argon)". They have no
+  // upstream price, so they are priced as that model rather than as unknown.
+  it("prices each orchestrator as the Gemini model agy says it runs on", () => {
+    clearPricingCache();
+    const neon = ratesFor("gemini-4-neon");
+    const carbon = ratesFor("gemini-4-carbon");
+    const argon = ratesFor("gemini-4-argon");
+    for (const [id, base] of [
+      ["gemini-pro-orchestrator-neon", neon],
+      ["gemini-pro-orchestrator", carbon],
+      ["gemini-pro-orchestrator-argon", argon],
+    ] as const) {
+      const r = ratesFor(id);
+      expect(r.input_per_m).toBeGreaterThan(0);
+      expect({ i: r.input_per_m, o: r.output_per_m, c: r.cache_read_per_m }).toEqual({
+        i: base.input_per_m,
+        o: base.output_per_m,
+        c: base.cache_read_per_m,
+      });
+    }
+  });
 });
