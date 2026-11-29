@@ -51,7 +51,15 @@ export interface DoctorReport {
     }
   >;
   git: { discovered_repos: string[]; include: string[]; exclude: string[] };
-  skeleton_crew: { root: string; events_db_exists: boolean; note: string };
+  skeleton_crew: {
+    desktop_root: string;
+    events_db: string;
+    events_db_exists: boolean;
+    root: string;
+    legacy_events_db: string | null;
+    legacy_events_db_exists: boolean;
+    note: string;
+  };
   pricing: { path: string; last_verified: string | null; stale: boolean };
 }
 
@@ -126,6 +134,7 @@ export function buildReport(): DoctorReport {
   // integrations + pricing
   const crewInfo = crew();
   const eventsDbExists = fs.existsSync(paths.eventsDb());
+  const legacyEventsDb = paths.legacyEventsDb();
   const pricing = loadPricing();
   const verified = pricing.last_verified ?? null;
   const stale =
@@ -152,9 +161,15 @@ export function buildReport(): DoctorReport {
     sources,
     git: { discovered_repos: discovered, include: repos.include, exclude: repos.exclude },
     skeleton_crew: {
-      root: crewInfo.root,
+      /** Desktop server profile — the default source of workflow data. */
+      desktop_root: crewInfo.desktopRoot,
+      events_db: paths.eventsDb(),
       events_db_exists: eventsDbExists,
-      note: "optional integration — absent is fine unless you run the skeleton-crew pipeline",
+      /** Retired legacy pipeline: root classifies historical cwds only. */
+      root: crewInfo.root,
+      legacy_events_db: legacyEventsDb,
+      legacy_events_db_exists: legacyEventsDb !== null && fs.existsSync(legacyEventsDb),
+      note: "optional integration — absent is fine unless you run Skeleton Crew",
     },
     pricing: { path: paths.pricingFile(), last_verified: verified, stale },
   };
@@ -185,8 +200,13 @@ export async function run(argv: string[]): Promise<number> {
   console.log(
     `git:     ${report.git.discovered_repos.length} repo(s) discovered, ${report.git.include.length} pinned via include`,
   );
+  const sc = report.skeleton_crew;
+  const legacy =
+    sc.legacy_events_db === null
+      ? "not configured"
+      : `${sc.legacy_events_db} ${sc.legacy_events_db_exists ? "present" : "ABSENT"}`;
   console.log(
-    `crew:    ${report.skeleton_crew.root} — events.db ${report.skeleton_crew.events_db_exists ? "present" : "absent (optional)"}`,
+    `crew:    ${sc.events_db} ${sc.events_db_exists ? "present" : "absent (optional)"}; legacy ${legacy}`,
   );
   console.log(
     `pricing: ${report.pricing.path} — verified ${report.pricing.last_verified ?? "never"}${report.pricing.stale ? " (STALE)" : ""}`,

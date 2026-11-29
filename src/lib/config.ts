@@ -114,7 +114,17 @@ const configSchema = z
       .optional(),
     integrations: z
       .object({
-        skeleton_crew: z.object({ root: z.string().optional() }).passthrough().optional(),
+        skeleton_crew: z
+          .object({
+            /** Desktop server profile (events.db, worktrees/, agents/). */
+            desktop_root: z.string().optional(),
+            /** Retired legacy pipeline root: its worktree/agent cwd fragments. */
+            root: z.string().optional(),
+            /** Retired legacy pipeline events.db — optional history, no default. */
+            legacy_events_db: z.string().optional(),
+          })
+          .passthrough()
+          .optional(),
       })
       .passthrough()
       .optional(),
@@ -254,14 +264,17 @@ export const paths = {
       loadConfig().store?.agent_events,
       path.join(home, ".blackbox", "agent-events.jsonl"),
     ),
+  /** The Skeleton Crew DESKTOP server's store (workflow runs + terminals). */
   eventsDb: (): string =>
-    resolvePath(
-      process.env.BLACKBOX_EVENTS_DB,
-      loadConfig().integrations?.skeleton_crew?.root !== undefined
-        ? path.join(expandHome(loadConfig().integrations!.skeleton_crew!.root!), "events.db")
-        : undefined,
-      path.join(home, ".skeleton-crew", "events.db"),
-    ),
+    process.env.BLACKBOX_EVENTS_DB ?? path.join(desktopRoot(), "events.db"),
+  /**
+   * The retired legacy pipeline store (`~/.skeleton-crew/events.db`, frozen
+   * 2026-11-28). Optional history only — null unless configured.
+   */
+  legacyEventsDb: (): string | null => {
+    const configured = loadConfig().integrations?.skeleton_crew?.legacy_events_db;
+    return process.env.BLACKBOX_LEGACY_EVENTS_DB ?? (configured !== undefined ? expandHome(configured) : null);
+  },
   claudeRoot: (): string =>
     resolvePath(
       process.env.BLACKBOX_CLAUDE_ROOT,
@@ -532,25 +545,52 @@ export function creditWeights(): CreditWeights {
 }
 
 export interface CrewIntegration {
+  /** Legacy pipeline root (retired 2026-11-28; its paths still classify history). */
   root: string;
   worktreeFragment: string; // "/<basename>/worktrees/" — substring match on cwd
   oversightFragments: string[];
+  /** Desktop server profile root and the directories its agents run in. */
+  desktopRoot: string;
+  desktopWorktrees: string;
+  desktopAgents: string;
 }
 
 /**
- * Skeleton-crew integration paths. Matching uses "/<basename>/…" fragments
- * (not full prefixes) to stay robust under symlinked homedirs, preserving the
- * original literal behavior for the default root.
+ * The desktop server's profile directory: config.yaml
+ * `integrations.skeleton_crew.desktop_root`, else Skeleton Crew's own default
+ * (`desktopProfileRoot`): `~/Library/Application Support/Skeleton Crew` on
+ * macOS, `~/.local/state/skeleton-crew` elsewhere. Crew's
+ * CREW_DESKTOP_DATA_DIR is deliberately NOT inherited: a shell pointed at a
+ * dev profile must not silently repoint the analytics.
+ */
+export function desktopRoot(): string {
+  const configured = loadConfig().integrations?.skeleton_crew?.desktop_root;
+  if (configured !== undefined) return expandHome(configured);
+  return process.platform === "darwin"
+    ? path.join(home, "Library", "Application Support", "Skeleton Crew")
+    : path.join(home, ".local", "state", "skeleton-crew");
+}
+
+/**
+ * Skeleton-crew integration paths. Legacy matching uses "/<basename>/…"
+ * fragments (not full prefixes) to stay robust under symlinked homedirs,
+ * preserving the original literal behavior for the default root. Desktop
+ * paths are full prefixes (see crew-workflows.ts) — the profile directory
+ * name is not distinctive enough to match as a fragment.
  */
 export function crew(): CrewIntegration {
   const root = expandHome(
     loadConfig().integrations?.skeleton_crew?.root ?? path.join(home, ".skeleton-crew"),
   );
   const base = path.basename(root);
+  const desktop = desktopRoot();
   return {
     root,
     worktreeFragment: `/${base}/worktrees/`,
     oversightFragments: [`/${base}/agents`, `/${base}/admiral`, `/${base}/monitor`],
+    desktopRoot: desktop,
+    desktopWorktrees: path.join(desktop, "worktrees"),
+    desktopAgents: path.join(desktop, "agents"),
   };
 }
 
@@ -592,7 +632,23 @@ export function resolvedConfig(): ResolvedKey[] {
     pathKey("sources.codex.root", "BLACKBOX_CODEX_ROOT", cfg.sources?.codex?.root, paths.codexRoot()),
     pathKey("sources.litellm.log", "BLACKBOX_LITELLM_LOG", cfg.sources?.litellm?.log, paths.litellmLog()),
     pathKey("sources.lmstudio.logs", "BLACKBOX_LMSTUDIO_LOGS", cfg.sources?.lmstudio?.logs, paths.lmstudioLogs()),
-    pathKey("integrations.skeleton_crew.root", "BLACKBOX_EVENTS_DB", cfg.integrations?.skeleton_crew?.root, crew().root),
+    {
+      key: "integrations.skeleton_crew.desktop_root",
+      value: desktopRoot(),
+      source: cfg.integrations?.skeleton_crew?.desktop_root !== undefined ? "config" : "default",
+    },
+    pathKey("skeleton_crew events.db", "BLACKBOX_EVENTS_DB", cfg.integrations?.skeleton_crew?.desktop_root, paths.eventsDb()),
+    {
+      key: "integrations.skeleton_crew.root",
+      value: crew().root,
+      source: cfg.integrations?.skeleton_crew?.root !== undefined ? "config" : "default",
+    },
+    pathKey(
+      "integrations.skeleton_crew.legacy_events_db",
+      "BLACKBOX_LEGACY_EVENTS_DB",
+      cfg.integrations?.skeleton_crew?.legacy_events_db,
+      paths.legacyEventsDb() ?? "(not configured)",
+    ),
     pathKey("pricing.path", "BLACKBOX_PRICING", cfg.pricing?.path, paths.pricingFile()),
   ];
   for (const name of ["claude", "codex", "litellm", "lmstudio"] as SourceName[]) {

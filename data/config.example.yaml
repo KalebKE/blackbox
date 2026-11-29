@@ -68,11 +68,19 @@ repos:
 #   max_bucket: 8
 
 # --- Integrations ------------------------------------------------------
-# skeleton-crew pipeline (optional): events.db + worktrees/ live under
-# this root. Absent root = everything is interactive work; that's fine.
+# Skeleton Crew (optional). Workflow data comes from the DESKTOP server's
+# profile (events.db, worktrees/, agents/), opened read-only. Default:
+# ~/Library/Application Support/Skeleton Crew (macOS),
+# ~/.local/state/skeleton-crew (elsewhere); BLACKBOX_EVENTS_DB overrides the
+# db path. `root` is the retired legacy pipeline's directory (its worktree
+# paths still classify history); `legacy_events_db` (or
+# BLACKBOX_LEGACY_EVENTS_DB) adds that pipeline's frozen store as history.
+# Absent = everything is interactive work; that's fine.
 # integrations:
 #   skeleton_crew:
+#     desktop_root: ~/Library/Application Support/Skeleton Crew
 #     root: ~/.skeleton-crew
+#     legacy_events_db: ~/.skeleton-crew/events.db
 
 # --- Agent Loop Telemetry API -----------------------------------------
 # Bearer auth is required by default. Only enable the loopback bypass when

@@ -3,6 +3,7 @@ import path from "node:path";
 import * as yaml from "../../lib/yaml";
 import {
   configPath,
+  crew,
   paths,
   resolvedConfig,
   type ConfigTagRule,
@@ -93,7 +94,9 @@ function migrate(argv: string[]): number {
     },
     modelAliases: strMap(legacyRepos?.model_aliases),
     tagRules: legacyRules,
-    crewRoot: crewPresent ? path.dirname(paths.eventsDb()) : null,
+    // `root` is the LEGACY pipeline root (cwd fragments for its history);
+    // the desktop store's directory must never be written there.
+    crewRoot: fs.existsSync(path.join(crew().root, "events.db")) ? crew().root : null,
   });
 
   if (dryRun) {

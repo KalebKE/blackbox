@@ -161,8 +161,10 @@ export function renderConfigYaml(input: RenderInput = {}): string {
   push("#   max_bucket: 8");
   push();
   push("# --- Integrations ------------------------------------------------------");
-  push("# skeleton-crew pipeline (optional): events.db + worktrees/ live under");
-  push("# this root. Absent root = everything is interactive work; that's fine.");
+  push("# Skeleton Crew (optional): workflow data is read from the desktop server's");
+  push("# profile (desktop_root; default ~/Library/Application Support/Skeleton Crew).");
+  push("# root = the retired legacy pipeline's directory (classifies its history);");
+  push("# legacy_events_db adds that pipeline's frozen store as history.");
   if (input.crewRoot) {
     push("integrations:");
     push("  skeleton_crew:");

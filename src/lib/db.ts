@@ -9,8 +9,10 @@ import { paths } from "./config";
  * Two databases, two rules:
  *  - the canonical store (`~/.blackbox/blackbox.db`) is the ONLY database
  *    blackbox ever writes;
- *  - the pipeline events.db (skeleton-crew integration) is opened strictly
- *    read-only (WAL mode makes cross-process reads safe while it's written).
+ *  - the Skeleton Crew stores are opened strictly read-only (WAL mode makes
+ *    cross-process reads safe while they're written): the desktop server's
+ *    events.db (default), and — only when configured — the retired legacy
+ *    pipeline's events.db for history.
  *
  * Path resolution lives in config.ts (env > config.yaml > default); this
  * facade keeps the historical `config.*Path()` API for the many callers.
@@ -19,6 +21,7 @@ import { paths } from "./config";
 export const config = {
   storeDbPath: (): string => paths.storeDb(),
   eventsDbPath: (): string => paths.eventsDb(),
+  legacyEventsDbPath: (): string | null => paths.legacyEventsDb(),
   rulesPath: (): string => paths.rulesFile(),
   sessionTagsPath: (): string => paths.sessionTags(),
   litellmLogPath: (): string => paths.litellmLog(),
@@ -54,4 +57,20 @@ export function withEventsDb<T>(fn: (db: Database.Database) => T, dbPath?: strin
   } finally {
     db.close();
   }
+}
+
+/**
+ * Run `fn` against the retired legacy pipeline's events.db (read-only). Throws
+ * when no legacy store is configured (BLACKBOX_LEGACY_EVENTS_DB or
+ * `integrations.skeleton_crew.legacy_events_db`) — callers that treat it as
+ * optional history catch and degrade.
+ */
+export function withLegacyEventsDb<T>(fn: (db: Database.Database) => T, dbPath?: string): T {
+  const resolved = dbPath ?? config.legacyEventsDbPath();
+  if (resolved === null) {
+    throw new Error(
+      "legacy skeleton-crew events.db not configured — set BLACKBOX_LEGACY_EVENTS_DB or integrations.skeleton_crew.legacy_events_db",
+    );
+  }
+  return withEventsDb(fn, resolved);
 }

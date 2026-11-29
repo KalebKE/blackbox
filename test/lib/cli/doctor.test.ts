@@ -47,8 +47,12 @@ const reportSchema = z.object({
     exclude: z.array(z.string()),
   }),
   skeleton_crew: z.object({
-    root: z.string(),
+    desktop_root: z.string(),
+    events_db: z.string(),
     events_db_exists: z.boolean(),
+    root: z.string(),
+    legacy_events_db: z.string().nullable(),
+    legacy_events_db_exists: z.boolean(),
     note: z.string(),
   }),
   pricing: z.object({
