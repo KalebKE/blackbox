@@ -1,6 +1,6 @@
 /** Read local branch commits and archived CI revisions; preserve all ambiguous membership. */
 import fs from 'node:fs';import path from 'node:path';import os from 'node:os';import {execFileSync} from 'node:child_process';
-import {withStore} from '../src/lib/store';import {withEventsDb} from '../src/lib/db';import {hash} from '../src/lib/deliveries/ledger';
+import {withStore} from '../src/lib/store';import {withLegacyEventsDb} from '../src/lib/db';import {hash} from '../src/lib/deliveries/ledger';
 import {aliasRepoId} from '../src/lib/repo-tags';import type {PullRequestSnapshot} from '../src/lib/deliveries/types';
 import {githubRepo} from './link-codex-pr-history';import {archivedPRTarget} from './link-crew-pr-history';
 async function main(){
@@ -21,7 +21,7 @@ async function main(){
   }
   for(const r of result)add(r.sha,r.id);console.log(JSON.stringify({repo,commit_memberships:result.length,unavailable}));
  }
- const archived=withEventsDb(db=>db.prepare("SELECT work_item_id,repo_id,event_type,payload_json,sha FROM work_item_events_archive WHERE sha IS NOT NULL OR event_type IN ('ci_passed','ci_failed','ci_fix_dispatched','ci_fix_exhausted') UNION ALL SELECT work_item_id,repo_id,event_type,payload_json,sha FROM work_item_events WHERE sha IS NOT NULL OR event_type IN ('ci_passed','ci_failed','ci_fix_dispatched','ci_fix_exhausted')").all() as {work_item_id:string;repo_id:string;event_type:string;payload_json:string;sha:string|null}[]);
+ const archived=withLegacyEventsDb(db=>db.prepare("SELECT work_item_id,repo_id,event_type,payload_json,sha FROM work_item_events_archive WHERE sha IS NOT NULL OR event_type IN ('ci_passed','ci_failed','ci_fix_dispatched','ci_fix_exhausted') UNION ALL SELECT work_item_id,repo_id,event_type,payload_json,sha FROM work_item_events WHERE sha IS NOT NULL OR event_type IN ('ci_passed','ci_failed','ci_fix_dispatched','ci_fix_exhausted')").all() as {work_item_id:string;repo_id:string;event_type:string;payload_json:string;sha:string|null}[]);
  let archiveMemberships=0;
  for(const r of archived){const target=archivedPRTarget(r,index);if(!target)continue;const p=JSON.parse(r.payload_json),sha=p.head_sha??r.sha;if(r.sha&&p.head_sha&&r.sha!==p.head_sha)continue;if(typeof sha==='string'&&/^[a-f0-9]{40}$/.test(sha)){add(sha,target.delivery_id);archiveMemberships++;}}
  const entries=[...targets].map(([sha,ids])=>({sha,delivery_ids:[...ids].sort()}));
