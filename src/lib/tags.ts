@@ -4,6 +4,7 @@ import { config } from "./db";
 import { crew, tagRules } from "./config";
 import { aliasRepoId, repoTagForCwd } from "./repo-tags";
 import { crewWiRepoId } from "./ingest/crew-merges";
+import { desktopPlacement } from "./crew-workflows";
 
 /**
  * Resolve the tag set for a usage event / work unit from raw facts.
@@ -16,9 +17,11 @@ import { crewWiRepoId } from "./ingest/crew-merges";
  *     ordered list of `{match: {...}, tags: [...]}`; first rule whose
  *     conditions ALL hold wins. Match keys: cwd_glob + model (shell globs),
  *     source + project (exact).
- *  3. shipped defaults — pipeline worktree cwd → ["skeleton-crew"], oversight dirs
- *     → ["oversight"], transcript harnesses else → ["interactive"], no-cwd
- *     sources (litellm/push) → [source name].
+ *  3. shipped defaults — pipeline worktree cwd (desktop workflow agents and
+ *     legacy crew worktrees) → ["skeleton-crew", repo], oversight (desktop
+ *     Captains, agents/ one-shots, legacy oversight dirs) → ["oversight"],
+ *     transcript harnesses else → ["interactive", repo], no-cwd sources
+ *     (litellm/push) → [source name].
  *
  * Raw facts stay immutable in usage_events, so the vocabulary is re-derivable
  * at any time via `npm run retag`.
@@ -126,11 +129,26 @@ export function resolve(facts: TagFacts, sessionTags?: string[] | null): string[
 export function defaultTags(facts: TagFacts): string[] {
   const cwd = facts.cwd;
 
-  // Crew worktree: .../worktrees/{dir}/{wi}-{node} → pipeline mode + the
-  // repo's canonical tag. The DIR doesn't identify the repo (billFold/ and
-  // OBD2/ interleave backend+ios WIs), so resolve in order: (1) events.db
-  // WI→repo_id (source of truth), (2) live git primary root (existing
-  // worktrees), (3) dir-name alias (last resort).
+  // Desktop Skeleton Crew profile: the desktop store's terminal records say
+  // which run, repo and lane a workspace (or the session itself) belongs to;
+  // the worktrees/<dir> name is only a last resort (billFold/ holds both
+  // backend and iOS checkouts).
+  const placed = typeof cwd === "string" ? desktopPlacement(cwd, facts.session_id) : null;
+  if (placed !== null && typeof cwd === "string") {
+    if (placed.lane === "oversight") return ["oversight"];
+    const tag =
+      (placed.repo_id ? aliasRepoId(placed.repo_id) : null) ??
+      repoTagForCwd(cwd) ??
+      (placed.dir ? aliasRepoId(placed.dir) : null);
+    const mode = placed.lane === "pipeline" ? "skeleton-crew" : "interactive";
+    return tag ? [mode, tag] : [mode];
+  }
+
+  // Legacy crew worktree: .../worktrees/{dir}/{wi}-{node} → pipeline mode +
+  // the repo's canonical tag. The DIR doesn't identify the repo (billFold/
+  // and OBD2/ interleave backend+ios WIs), so resolve in order: (1) the
+  // legacy events.db WI→repo_id, when configured, (2) live git primary root
+  // (existing worktrees), (3) dir-name alias (last resort).
   const worktreeFragment = crew().worktreeFragment;
   if (typeof cwd === "string" && cwd.includes(worktreeFragment)) {
     const rest = cwd.split(worktreeFragment).pop() ?? "";

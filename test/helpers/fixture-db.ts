@@ -3,8 +3,9 @@ import path from "node:path";
 
 /**
  * Per-test crew events.db fixture. Creates a throwaway SQLite file with the
- * exact projection tables the crew-queries slice reads and seeds it with
- * direct SQL. The real events.db is never touched.
+ * exact tables blackbox reads — the desktop server's `work_item_events`
+ * (workflow_* events) and the legacy projections — and seeds it with direct
+ * SQL. The real stores are never touched.
  */
 
 const DDL = [
@@ -134,4 +135,112 @@ export function insertEvent(dbPath: string, e: FixtureEvent): void {
     e.created_at ?? new Date().toISOString(),
   );
   db.close();
+}
+
+/** Seed a desktop `workflow_terminal_saved` record (one save of one terminal). */
+export function insertTerminal(dbPath: string, payload: Record<string, unknown>): void {
+  insertEvent(dbPath, {
+    work_item_id: "_workflow_catalog",
+    repo_id: "_workflows",
+    event_type: "workflow_terminal_saved",
+    payload,
+  });
+}
+
+/** Seed a desktop run's `workflow_state_snapshot` (`state` is the run). */
+export function insertRunSnapshot(
+  dbPath: string,
+  runId: string,
+  state: Record<string, unknown>,
+  created_at?: string,
+): void {
+  insertEvent(dbPath, {
+    work_item_id: `workflow_run:${runId}`,
+    repo_id: "_workflows",
+    event_type: "workflow_state_snapshot",
+    payload: { cause: "test", state: { id: runId, ...state } },
+    created_at,
+  });
+}
+
+const HEAD = "a".repeat(40);
+const MERGE = "b".repeat(40);
+
+export interface FixtureRunOptions {
+  repo_id?: string;
+  repository?: string;
+  pr?: number;
+  merged?: boolean;
+  merged_at?: string;
+  ci?: "passed" | "failed" | "pending";
+  implementation_model?: string;
+  implementation_at?: string;
+  reviews?: string[];
+  executions?: Record<string, unknown>[];
+}
+
+/**
+ * A run state in the shape the desktop server snapshots: effective graph
+ * (typed nodes), node states with outputs, executions, review history.
+ */
+export function runState(runId: string, o: FixtureRunOptions = {}): Record<string, unknown> {
+  const repository = o.repository ?? "acme/app";
+  const pr = o.pr ?? 7;
+  const at = o.implementation_at ?? new Date().toISOString();
+  return {
+    status: o.merged ? "completed" : "running",
+    input: { repo_id: o.repo_id ?? "app" },
+    workflow_id: "plan_implement_review",
+    revision: "r1",
+    created_at: at,
+    updated_at: at,
+    effective_graph: {
+      nodes: [
+        { id: "implementation", type: "agent" },
+        { id: "review", type: "team", completion: { mode: "verified_review" } },
+        { id: "open_pr", type: "action", action: { type: "open_pr" } },
+        { id: "ci_repair", type: "pr_repair" },
+        { id: "delivery", type: "action", action: { type: "enqueue_merge" } },
+      ],
+    },
+    nodes: {
+      implementation: { status: "passed", completed_at: at, outputs: { commit: HEAD } },
+      review: { status: "passed", outputs: {} },
+      open_pr: {
+        status: "passed",
+        completed_at: at,
+        outputs: { pr_number: pr, pr_url: `https://github.com/${repository}/pull/${pr}`, head_sha: HEAD },
+      },
+      ci_repair: { status: o.ci ?? "passed", outputs: { pr_number: pr, head_sha: HEAD } },
+      delivery: o.merged
+        ? {
+            status: "passed",
+            completed_at: o.merged_at ?? at,
+            outputs: {
+              merged: true,
+              merge_commit_sha: MERGE,
+              merged_head_sha: HEAD,
+              head_sha: HEAD,
+              merged_at: o.merged_at ?? at,
+              merged_outside_run: { pull_request_number: pr },
+            },
+          }
+        : { status: "pending", outputs: {} },
+    },
+    executions: Object.fromEntries(
+      (
+        o.executions ?? [
+          {
+            node_id: "implementation",
+            created_at: at,
+            selection: { agent: "claude-code", model: "opus" },
+            result: { usage: { model: o.implementation_model ?? "claude-opus-5-5" }, native_session_id: "s-impl" },
+          },
+        ]
+      ).map((x, i) => [`${runId}/${String(x.node_id)}/single/${i}/0`, x]),
+    ),
+    review_history: {
+      review: (o.reviews ?? ["passed"]).map((decision, i) => ({ iteration: i + 1, receipt: { decision } })),
+    },
+  };
 }

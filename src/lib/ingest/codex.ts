@@ -120,7 +120,7 @@ function scanFile(db: Database.Database, file: string, full: boolean): number | 
 
   const sessionId = parsed.id ?? file;
   const saved = savedCumulative(db, sessionId);
-  const attr = classify(parsed.cwd, SOURCE);
+  const attr = classify(parsed.cwd, SOURCE, parsed.id);
   const sessionTags = getSessionTags(db, attr.source, sessionId);
 
   let last: Cumulative = full

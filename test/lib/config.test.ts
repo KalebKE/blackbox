@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { tmpDir } from "../helpers/tmp";
 import {
@@ -26,6 +27,7 @@ const ENV_KEYS = [
   "BLACKBOX_STORE_DB",
   "BLACKBOX_CLAUDE_ROOT",
   "BLACKBOX_EVENTS_DB",
+  "BLACKBOX_LEGACY_EVENTS_DB",
 ];
 let saved: Record<string, string | undefined>;
 
@@ -86,12 +88,40 @@ describe("path precedence: env > config > default", () => {
     expect(paths.storeDb()).toBe("/env/wins.db");
   });
 
-  it("skeleton_crew root drives events.db path and cwd fragments", () => {
-    writeConfig("integrations:\n  skeleton_crew:\n    root: /srv/.my-pipeline\n");
+  it("the desktop profile drives events.db; the legacy root only its cwd fragments", () => {
+    writeConfig(
+      "integrations:\n  skeleton_crew:\n    desktop_root: /srv/Crew Desktop\n    root: /srv/.my-pipeline\n",
+    );
     delete process.env.BLACKBOX_EVENTS_DB;
-    expect(paths.eventsDb()).toBe("/srv/.my-pipeline/events.db");
+    delete process.env.BLACKBOX_LEGACY_EVENTS_DB;
+    expect(paths.eventsDb()).toBe("/srv/Crew Desktop/events.db");
+    expect(crew().desktopWorktrees).toBe("/srv/Crew Desktop/worktrees");
+    expect(crew().desktopAgents).toBe("/srv/Crew Desktop/agents");
     expect(crew().worktreeFragment).toBe("/.my-pipeline/worktrees/");
     expect(crew().oversightFragments).toContain("/.my-pipeline/admiral");
+    // The retired pipeline's store is opt-in history, never implied by root.
+    expect(paths.legacyEventsDb()).toBeNull();
+  });
+
+  it("defaults events.db to the desktop server's profile, not the legacy store", () => {
+    process.env.BLACKBOX_CONFIG = path.join(tmp.dir, "nope.yaml");
+    clearConfigCache();
+    delete process.env.BLACKBOX_EVENTS_DB;
+    const expected =
+      process.platform === "darwin"
+        ? path.join(os.homedir(), "Library", "Application Support", "Skeleton Crew", "events.db")
+        : path.join(os.homedir(), ".local", "state", "skeleton-crew", "events.db");
+    expect(paths.eventsDb()).toBe(expected);
+    process.env.BLACKBOX_EVENTS_DB = "/env/desktop.db";
+    expect(paths.eventsDb()).toBe("/env/desktop.db");
+  });
+
+  it("legacy events.db comes from env, else config", () => {
+    writeConfig("integrations:\n  skeleton_crew:\n    legacy_events_db: ~/old/events.db\n");
+    delete process.env.BLACKBOX_LEGACY_EVENTS_DB;
+    expect(paths.legacyEventsDb()).toBe(path.join(os.homedir(), "old", "events.db"));
+    process.env.BLACKBOX_LEGACY_EVENTS_DB = "/env/legacy.db";
+    expect(paths.legacyEventsDb()).toBe("/env/legacy.db");
   });
 
   it("default crew fragments preserve the original literals", () => {

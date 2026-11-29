@@ -1,6 +1,6 @@
 /** Audit the known Skeleton Crew native-meter export; no generic harness is implicitly deduplicated. */
 import fs from 'node:fs';import path from 'node:path';import os from 'node:os';
-import {withEventsDb} from '../src/lib/db';import {withStore} from '../src/lib/store';import {hash,preferNativeCosts} from '../src/lib/deliveries/ledger';
+import {withLegacyEventsDb} from '../src/lib/db';import {withStore} from '../src/lib/store';import {hash,preferNativeCosts} from '../src/lib/deliveries/ledger';
 import {crewPathSuffix} from '../src/lib/ingest/attribution';import {taskFromPath} from './link-crew-pr-history';
 interface Counters {input:number;output:number;cache:number;write:number;reasoning?:number}
 interface Meter extends Counters {dedup_id:string;vendor:string;work_item_id:string|null;cwd:string|null}
@@ -13,7 +13,7 @@ export function normalizedMeter(native:Counters|undefined,meter:Meter):Meter {
  return meter;
 }
 function main(){
- const data=withEventsDb(db=>({rows:db.prepare("SELECT dedup_id,vendor,work_item_id,cwd,input_tokens AS input,output_tokens AS output,cache_read_tokens AS cache,cache_creation_tokens AS write FROM usage_messages").all() as Meter[],tasks:new Set((db.prepare('SELECT work_item_id FROM work_item_status UNION SELECT work_item_id FROM work_item_summary').all() as {work_item_id:string}[]).map(r=>r.work_item_id))}));
+ const data=withLegacyEventsDb(db=>({rows:db.prepare("SELECT dedup_id,vendor,work_item_id,cwd,input_tokens AS input,output_tokens AS output,cache_read_tokens AS cache,cache_creation_tokens AS write FROM usage_messages").all() as Meter[],tasks:new Set((db.prepare('SELECT work_item_id FROM work_item_status UNION SELECT work_item_id FROM work_item_summary').all() as {work_item_id:string}[]).map(r=>r.work_item_id))}));
  const pathTasks=new Map<string,string|null>();const meter=data.rows.flatMap(r=>{if(r.work_item_id)return [r];if(!r.cwd)return [];if(!pathTasks.has(r.cwd))pathTasks.set(r.cwd,taskFromPath(crewPathSuffix(r.cwd),data.tasks));const wi=pathTasks.get(r.cwd);return wi?[{...r,work_item_id:wi}]:[];});
  const native=withStore(db=>{
   const messages=new Map((db.prepare("SELECT dedup_key,input_tokens AS input,output_tokens+COALESCE(reasoning_tokens,0) AS output,cache_read_tokens AS cache,cache_write_tokens AS write FROM usage_events WHERE dedup_key LIKE 'claude:%' OR source='litellm'").all() as (Counters&{dedup_key:string})[]).map(r=>[r.dedup_key,r]));

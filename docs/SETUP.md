@@ -86,7 +86,9 @@ The full commented reference is [`data/config.example.yaml`](../data/config.exam
 | `subscriptions` | — | `{}` | agent → plan id (e.g. `claude-code: claude-max-20x`); turns list-$ into effective-$ on the dashboard. Catalog cached at `~/.blackbox/subscription-plans.json` (`BLACKBOX_SUBS_CACHE`), refreshed by `blackbox rates --check` |
 | `credit.planning` / `credit.review` | — | `0.25` / `0.25` | delivery-credit weight for non-implementing pipeline roles (0..1); implementing is pinned at 1.0 |
 | `judge.url / model` | `BLACKBOX_JUDGE_URL/KEY` | localhost:4000, `gemini-flash` | optional LLM-as-judge |
-| `integrations.skeleton_crew.root` | `BLACKBOX_EVENTS_DB` (db path) | `~/.skeleton-crew` | optional pipeline integration; absent = everything interactive |
+| `integrations.skeleton_crew.desktop_root` | `BLACKBOX_EVENTS_DB` (db path) | `~/Library/Application Support/Skeleton Crew` (macOS), `~/.local/state/skeleton-crew` | optional Skeleton Crew desktop integration (workflow runs, sessions, merges), read-only; absent = everything interactive |
+| `integrations.skeleton_crew.legacy_events_db` | `BLACKBOX_LEGACY_EVENTS_DB` | none | optional history from the retired legacy pipeline's store |
+| `integrations.skeleton_crew.root` | — | `~/.skeleton-crew` | the retired legacy pipeline's directory; classifies its historical worktree paths |
 | `agent_loop.bearer_token` | `BLACKBOX_AGENT_LOOP_TOKEN` | unset | Bearer token for Agent Loop ingestion/evidence API |
 | `agent_loop.allow_loopback_unauthenticated` | `BLACKBOX_AGENT_LOOP_ALLOW_LOOPBACK` | `false` | explicit localhost-only development bypass; never enable behind a proxy/public listener |
 | `agent_loop.otlp_max_body_bytes` | `BLACKBOX_OTLP_MAX_BODY_BYTES` | `67108864` | compressed and decompressed OTLP/HTTP request ceiling |

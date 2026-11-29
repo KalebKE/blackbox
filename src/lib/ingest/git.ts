@@ -56,7 +56,7 @@ export interface GitOpts {
   sinceFloor?: string;
   /** git fetch origin before scanning (backfill only — network). */
   fetch?: boolean;
-  /** events.db override for the crew-merge mode annotation (tests). */
+  /** Desktop events.db override for the crew-merge mode annotation (tests). */
   eventsDbPath?: string;
   full?: boolean;
 }
@@ -338,8 +338,9 @@ function scanRepo(
       diff_stats_json: JSON.stringify({ ...(c.diff ?? {}), files: c.files }),
       task_type: c.taskType,
       // Two-sided buckets: the repo's canonical tag + the mode that
-      // delivered it (crew merge within ±30 min of a crew merged event).
-      tags: [repoTag, modeTagFor(crewMerges, repoTag, deliveredAt)],
+      // delivered it (a recorded crew merge commit, or for legacy history a
+      // merge within ±30 min of a crew merged event).
+      tags: [repoTag, modeTagFor(crewMerges, repoTag, deliveredAt, c.sha)],
     });
     if (isNew) count += 1;
   }

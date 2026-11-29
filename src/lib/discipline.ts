@@ -1,4 +1,4 @@
-import { qualityByModel } from "./crew-queries";
+import { qualityByModel, type QualitySources } from "./crew-queries";
 import { withStore } from "./store";
 
 /**
@@ -6,9 +6,9 @@ import { withStore } from "./store";
  * when asked, or guess from memory?
  *
  * Reads the canonical store (usage_events v3 columns + session_behavior)
- * plus qualityByModel (events.db, read-only) for the outcome anchors. Every
- * signal here is hard telemetry — a fact about the session contract, never a
- * vocabulary proxy.
+ * plus qualityByModel (Skeleton Crew workflow runs, read-only) for the
+ * outcome anchors. Every signal here is hard telemetry — a fact about the
+ * session contract, never a vocabulary proxy.
  *
  * Harness scoping uses the `agent` column ("codex" / "claude-code"), NOT the
  * attributed `source` — pipeline codex work is stored under
@@ -254,9 +254,9 @@ export interface OutcomeRow {
 
 export function outcomeRows(
   windowDays = 14,
-  eventsDbPath?: string,
+  sources: QualitySources = {},
 ): OutcomeRow[] {
-  return qualityByModel(windowDays, eventsDbPath).map((q) => {
+  return qualityByModel(windowDays, sources).map((q) => {
     const gates = q.review_pass + q.review_fail + q.ci_pass + q.ci_fail;
     return {
       model: q.model,
