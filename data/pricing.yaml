@@ -125,8 +125,7 @@ models:
   # from its first scan; `rates --check|--apply` supersedes them with dated
   # rows. agy runs on the Google sign-in (subscription), so these are the
   # API-equivalent value of that usage, not a charge. LiteLLM lists no
-  # cache-write charge for these models, so cache_write == input. The
-  # orchestrator ids (`gemini-pro-orchestrator*`) have no upstream entry.
+  # cache-write charge for these models, so cache_write == input.
   gemini-3.8-flash:
     input_per_m: 0.75
     cached_input_per_m: 0.075
@@ -152,6 +151,24 @@ models:
     cached_input_per_m: 0.075
     cache_write_per_m: 1.50
     output_per_m: 7.50
+  # Antigravity's orchestrators have no upstream price. `agy models` names the
+  # model each one runs on ("Orchestrator (Neon)", "(Carbon)", "(Argon)"), so
+  # they are priced as that model. Keep these in step with the rows above.
+  gemini-pro-orchestrator-neon:
+    input_per_m: 3.00
+    cached_input_per_m: 0.15
+    cache_write_per_m: 3.00
+    output_per_m: 15.00
+  gemini-pro-orchestrator-argon:
+    input_per_m: 2.00
+    cached_input_per_m: 0.10
+    cache_write_per_m: 2.00
+    output_per_m: 10.00
+  gemini-pro-orchestrator:
+    input_per_m: 2.00
+    cached_input_per_m: 0.10
+    cache_write_per_m: 2.00
+    output_per_m: 10.00
 
   # ---------------------------------------------------------------
   # LOCAL MODELS — market SHADOW rates (what this usage WOULD cost at
