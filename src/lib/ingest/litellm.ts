@@ -1,10 +1,8 @@
-import fs from "node:fs";
 import crypto from "node:crypto";
-import type Database from "better-sqlite3";
 import { config } from "../db";
-import { insertUsageEvents, putOffset, withStore, type UsageEventRow } from "../store";
+import { insertUsageEvents, withStore, type UsageEventRow } from "../store";
 import { resolve as resolveTags } from "../tags";
-import { completeLines, nowIso, parseJson, readFrom, savedOffset, stampScan, type ScanSummary } from "./util";
+import { nowIso, parseJson, scanAppendOnly, stampScan, type ScanSummary } from "./util";
 
 /**
  * Ingest the OMEGA litellm proxy's spend log into usage_events.
@@ -30,34 +28,17 @@ export interface LitellmOpts {
 export function scan(opts: LitellmOpts = {}): ScanSummary {
   const path = opts.path ?? config.litellmLogPath();
   return withStore((db) => {
-    const count = scanFile(db, path, opts.full ?? false);
+    const r = scanAppendOnly(db, SOURCE, path, opts.full ?? false, (lines) => {
+      const rows: UsageEventRow[] = [];
+      for (const line of lines) {
+        const row = toRow(line, path);
+        if (row) rows.push(row);
+      }
+      return insertUsageEvents(db, rows);
+    });
     stampScan(db, SOURCE);
-    return { source: SOURCE, count };
+    return { source: SOURCE, count: r.count, read_errors: r.failed ? 1 : 0 };
   }, opts.storePath);
-}
-
-function scanFile(db: Database.Database, path: string, full: boolean): number {
-  let size: number;
-  try {
-    size = fs.statSync(path).size;
-  } catch {
-    return 0;
-  }
-  const offset = full ? 0 : savedOffset(db, SOURCE, path);
-  if (offset >= size) return 0;
-
-  const chunk = readFrom(path, offset, size - offset);
-  if (chunk === null) return 0;
-  const { consumed, lines } = completeLines(chunk);
-
-  const rows: UsageEventRow[] = [];
-  for (const line of lines) {
-    const row = toRow(line, path);
-    if (row) rows.push(row);
-  }
-  const count = insertUsageEvents(db, rows);
-  putOffset(db, SOURCE, path, offset + consumed);
-  return count;
 }
 
 function toRow(line: string, path: string): UsageEventRow | null {

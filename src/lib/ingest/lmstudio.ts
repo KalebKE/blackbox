@@ -5,7 +5,17 @@ import type Database from "better-sqlite3";
 import { insertUsageEvents, putOffset, withStore, type UsageEventRow } from "../store";
 import { resolve as resolveTags } from "../tags";
 import { normalizeModel } from "../model-aliases";
-import { readFrom, savedOffset, stampScan, type ScanSummary } from "./util";
+import {
+  clearReadError,
+  fileLines,
+  fileSize,
+  noteReadError,
+  pruneReadErrors,
+  savedOffset,
+  stampScan,
+  type FileScan,
+  type ScanSummary,
+} from "./util";
 
 /**
  * Ingest LM Studio's own server logs (`~/.lmstudio/server-logs/YYYY-MM/*.log`)
@@ -17,8 +27,9 @@ import { readFrom, savedOffset, stampScan, type ScanSummary } from "./util";
  * line; continuation lines carry no `[20..]` prefix, so the JSON is
  * accumulated until the next prefixed log statement. Interleaved DEBUG
  * statements from parallel slots always carry prefixes, so records stay
- * intact. A record still being written at buffer end is left unconsumed for
- * the next scan (offset stops at its marker).
+ * intact. The log streams line by line, so its size does not matter. A
+ * record still being written at end of file is left unconsumed for the next
+ * scan (offset stops at its marker).
  *
  * Local models price at $0 via the rates fallback (not hosted-like) unless
  * overridden. Tags default to ["lmstudio"] (no cwd), rules can re-bucket.
@@ -47,11 +58,15 @@ export function scan(opts: LmStudioOpts = {}): ScanSummary {
 
   return withStore((db) => {
     let count = 0;
+    let readErrors = 0;
     for (const file of files) {
-      count += scanFile(db, file, opts.full ?? false);
+      const r = scanFile(db, file, opts.full ?? false);
+      count += r.count;
+      if (r.failed) readErrors += 1;
     }
+    pruneReadErrors(db, SOURCE, files);
     stampScan(db, SOURCE);
-    return { source: SOURCE, count, files: files.length };
+    return { source: SOURCE, count, files: files.length, read_errors: readErrors };
   }, opts.storePath);
 }
 
@@ -77,60 +92,63 @@ export function listLogs(root: string): string[] {
   return out.sort();
 }
 
-function scanFile(db: Database.Database, file: string, full: boolean): number {
+/** Rows held before a commit; a log can carry many thousands of records. */
+const COMMIT_ROWS = 1000;
+
+function scanFile(db: Database.Database, file: string, full: boolean): FileScan {
   let size: number;
   try {
-    size = fs.statSync(file).size;
-  } catch {
-    return 0;
+    size = fileSize(file);
+  } catch (e) {
+    return { count: 0, advanced: false, failed: noteReadError(db, SOURCE, "usage", file, e) };
   }
   const offset = full ? 0 : savedOffset(db, SOURCE, file);
-  if (offset >= size) return 0;
+  if (offset >= size) {
+    clearReadError(db, SOURCE, "usage", file);
+    return { count: 0, advanced: false, failed: false };
+  }
 
-  const chunk = readFrom(file, offset, size - offset);
-  if (chunk === null) return 0;
-
-  const text = chunk.toString("utf8");
-  const lastNl = text.lastIndexOf("\n");
-  if (lastNl === -1) return 0;
-  const body = text.slice(0, lastNl + 1);
-  const lines = body.split("\n");
-
+  let count = 0;
   const rows: UsageEventRow[] = [];
-  // Byte length consumed; a trailing unterminated record rolls it back.
-  let consumed = Buffer.byteLength(body, "utf8");
+  // Byte offset past the last line handled outside any record — where the
+  // next scan resumes. Never inside a record, so one is never half-read.
+  let committed = offset;
+  let record: { ts: string; model: string; start: number; json: string[] } | null = null;
+  const commit = (): void => {
+    for (const row of rows) row.tags = resolveTags({ source: SOURCE, model: row.model }, null);
+    count += insertUsageEvents(db, rows.splice(0));
+    putOffset(db, SOURCE, file, committed);
+  };
 
-  let i = 0;
-  while (i < lines.length) {
-    const m = lines[i].match(MARKER);
-    if (!m) {
-      i += 1;
-      continue;
+  try {
+    for (const line of fileLines(file, offset, size)) {
+      if (record) {
+        if (!STATEMENT_PREFIX.test(line.text)) {
+          record.json.push(line.text);
+          continue;
+        }
+        const row = toRow(record.ts, record.model, record.json.join("\n"), file);
+        if (row) rows.push(row);
+        record = null;
+      }
+      const m = line.text.match(MARKER);
+      if (m) {
+        record = { ts: m[1], model: m[2], start: line.start, json: ["{"] };
+        continue;
+      }
+      committed = line.end;
+      if (rows.length >= COMMIT_ROWS) commit();
     }
-    const markerIdx = i;
-    const jsonLines = ["{"];
-    let j = i + 1;
-    while (j < lines.length && !STATEMENT_PREFIX.test(lines[j])) {
-      jsonLines.push(lines[j]);
-      j += 1;
-    }
-    if (j >= lines.length) {
-      // Record may still be streaming into the log — don't consume it.
-      const upTo = lines.slice(0, markerIdx).join("\n");
-      consumed = Buffer.byteLength(upTo.length > 0 ? upTo + "\n" : "", "utf8");
-      break;
-    }
-    const row = toRow(m[1], m[2], jsonLines.join("\n"), file);
-    if (row) rows.push(row);
-    i = j;
+  } catch (e) {
+    commit();
+    return { count, advanced: true, failed: noteReadError(db, SOURCE, "usage", file, e) };
   }
-
-  for (const row of rows) {
-    row.tags = resolveTags({ source: SOURCE, model: row.model }, null);
-  }
-  const count = insertUsageEvents(db, rows);
-  putOffset(db, SOURCE, file, offset + consumed);
-  return count;
+  // A record still open at end of file may still be streaming into the log —
+  // leave it, from its marker on, for the next scan.
+  if (record) committed = record.start;
+  commit();
+  clearReadError(db, SOURCE, "usage", file);
+  return { count, advanced: true, failed: false };
 }
 
 interface Prediction {

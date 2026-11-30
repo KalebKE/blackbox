@@ -12,7 +12,15 @@ import {
 } from "../store";
 import { resolve as resolveTags } from "../tags";
 import { classify } from "./attribution";
-import { parseJson, stampScan, type ScanSummary } from "./util";
+import {
+  clearReadError,
+  fileSize,
+  jsonRecords,
+  noteReadError,
+  pruneReadErrors,
+  stampScan,
+  type ScanSummary,
+} from "./util";
 import { runBehavior } from "./behavior";
 
 /**
@@ -79,16 +87,25 @@ export function scan(opts: CodexOpts = {}): ScanSummary {
   return withStore((db) => {
     let count = 0;
     let scannedFiles = 0;
+    let readErrors = 0;
     for (const file of files) {
-      runBehavior(db, "codex", file);
+      if (runBehavior(db, "codex", file) === "error") readErrors += 1;
       const n = scanFile(db, file, opts.full ?? false);
-      if (n !== null) {
+      if (n === "error") readErrors += 1;
+      else if (n !== null) {
         scannedFiles += 1;
         count += n;
       }
     }
+    pruneReadErrors(db, SOURCE, files);
     stampScan(db, SOURCE);
-    return { source: SOURCE, count, files: files.length, scanned_files: scannedFiles };
+    return {
+      source: SOURCE,
+      count,
+      files: files.length,
+      scanned_files: scannedFiles,
+      read_errors: readErrors,
+    };
   }, opts.storePath);
 }
 
@@ -112,8 +129,14 @@ export function listRollouts(root: string): string[] {
   return out;
 }
 
-function scanFile(db: Database.Database, file: string, full: boolean): number | null {
-  const parsed = parseRollout(file);
+function scanFile(db: Database.Database, file: string, full: boolean): number | null | "error" {
+  let parsed: Parsed | null;
+  try {
+    parsed = parseRollout(file);
+  } catch (e) {
+    return noteReadError(db, SOURCE, "usage", file, e) ? "error" : null;
+  }
+  clearReadError(db, SOURCE, "usage", file);
   if (parsed === null) return null;
   // Proxied sessions are the litellm adapter's rows, not ours (see header).
   if (parsed.provider === "litellm") return null;
@@ -195,14 +218,12 @@ function scanFile(db: Database.Database, file: string, full: boolean): number | 
   return count > 0 ? count : null;
 }
 
+/**
+ * Fold a rollout into its session facts and token snapshots, streaming it
+ * line by line so a rollout of any size parses (they reach gigabytes). Null
+ * when it is not a usable rollout; a FileReadError when it cannot be read.
+ */
 export function parseRollout(file: string): Parsed | null {
-  let content: string;
-  try {
-    content = fs.readFileSync(file, "utf8");
-  } catch {
-    return null;
-  }
-
   let id: string | null = null;
   let cwd: string | null = null;
   let provider: string | null = null;
@@ -212,10 +233,7 @@ export function parseRollout(file: string): Parsed | null {
   let sessionTs: string | null = null;
   const snapshots: Snapshot[] = [];
 
-  for (const line of content.split("\n")) {
-    if (line.trim() === "") continue;
-    const rec = parseJson(line);
-    if (!rec) continue;
+  for (const rec of jsonRecords(file, fileSize(file))) {
     const payload = rec.payload as Record<string, unknown> | undefined;
 
     if (rec.type === "session_meta" && payload) {

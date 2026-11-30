@@ -42,6 +42,15 @@ const reportSchema = z.object({
     litellm: probeSchema,
     lmstudio: probeSchema,
   }),
+  read_errors: z.array(
+    z.object({
+      source: z.string(),
+      pass: z.enum(["usage", "behavior"]),
+      file: z.string(),
+      error: z.string(),
+      at: z.string(),
+    }),
+  ),
   git: z.object({
     discovered_repos: z.array(z.string()),
     include: z.array(z.string()),

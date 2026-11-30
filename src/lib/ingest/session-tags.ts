@@ -1,8 +1,6 @@
-import fs from "node:fs";
-import type Database from "better-sqlite3";
 import { config } from "../db";
-import { putOffset, upsertSessionTags, withStore } from "../store";
-import { completeLines, parseJson, readFrom, savedOffset, stampScan, type ScanSummary } from "./util";
+import { upsertSessionTags, withStore } from "../store";
+import { parseJson, scanAppendOnly, stampScan, type ScanSummary } from "./util";
 
 /**
  * Ingest operator/hook tag registrations from session-tags.jsonl into the
@@ -23,45 +21,29 @@ export interface SessionTagsOpts {
 export function scan(opts: SessionTagsOpts = {}): ScanSummary {
   const path = opts.path ?? config.sessionTagsPath();
   return withStore((db) => {
-    const count = scanFile(db, path, opts.full ?? false);
+    const r = scanAppendOnly(db, SOURCE, path, opts.full ?? false, (lines) => {
+      let count = 0;
+      for (const line of lines) {
+        const obj = parseJson(line);
+        if (
+          obj &&
+          typeof obj.source === "string" &&
+          typeof obj.session_id === "string" &&
+          Array.isArray(obj.tags)
+        ) {
+          upsertSessionTags(
+            db,
+            obj.source,
+            obj.session_id,
+            obj.tags.map((t) => String(t)),
+            typeof obj.ts === "string" ? obj.ts : undefined,
+          );
+          count += 1;
+        }
+      }
+      return count;
+    });
     stampScan(db, SOURCE);
-    return { source: SOURCE, count };
+    return { source: SOURCE, count: r.count, read_errors: r.failed ? 1 : 0 };
   }, opts.storePath);
-}
-
-function scanFile(db: Database.Database, path: string, full: boolean): number {
-  let size: number;
-  try {
-    size = fs.statSync(path).size;
-  } catch {
-    return 0;
-  }
-  const offset = full ? 0 : savedOffset(db, SOURCE, path);
-  if (offset >= size) return 0;
-
-  const chunk = readFrom(path, offset, size - offset);
-  if (chunk === null) return 0;
-  const { consumed, lines } = completeLines(chunk);
-
-  let count = 0;
-  for (const line of lines) {
-    const obj = parseJson(line);
-    if (
-      obj &&
-      typeof obj.source === "string" &&
-      typeof obj.session_id === "string" &&
-      Array.isArray(obj.tags)
-    ) {
-      upsertSessionTags(
-        db,
-        obj.source,
-        obj.session_id,
-        obj.tags.map((t) => String(t)),
-        typeof obj.ts === "string" ? obj.ts : undefined,
-      );
-      count += 1;
-    }
-  }
-  putOffset(db, SOURCE, path, offset + consumed);
-  return count;
 }

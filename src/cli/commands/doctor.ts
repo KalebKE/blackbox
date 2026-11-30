@@ -11,6 +11,7 @@ import {
 import { loadPricing } from "../../lib/rates";
 import { getOffset, withStore } from "../../lib/store";
 import { discoverRepos } from "../../lib/ingest/git";
+import { listReadErrors, type ReadError } from "../../lib/ingest/util";
 import { probeSources } from "../detect";
 import { hasFlag, printJson } from "../args";
 
@@ -51,6 +52,8 @@ export interface DoctorReport {
       events_in_store: number;
     }
   >;
+  /** Files the last scan could not read — their usage is missing from the store. */
+  read_errors: ReadError[];
   git: { discovered_repos: string[]; include: string[]; exclude: string[] };
   skeleton_crew: {
     desktop_root: string;
@@ -91,6 +94,7 @@ export function buildReport(): DoctorReport {
   let lastScan: string | null = null;
   const eventsBySource: Record<string, number> = {};
   let discovered: string[] = [];
+  let readErrors: ReadError[] = [];
   const repos = reposSection();
   if (storeExists) {
     withStore((db) => {
@@ -107,6 +111,7 @@ export function buildReport(): DoctorReport {
         .sort();
       lastScan = stamps[stamps.length - 1] ?? null;
       discovered = discoverRepos(db, repos);
+      readErrors = listReadErrors(db);
     });
   }
 
@@ -126,6 +131,12 @@ export function buildReport(): DoctorReport {
         `source '${name}' has ${p.files} file(s) on disk but 0 events in the store — run: blackbox scan --full`,
       );
     }
+  }
+
+  for (const e of readErrors) {
+    problems.push(
+      `source '${e.source}' could not read ${e.file} (${e.pass} pass, ${e.at}): ${e.error} — its ${e.pass === "usage" ? "usage" : "session behavior"} is missing from the store`,
+    );
   }
 
   if (!storeExists) {
@@ -160,6 +171,7 @@ export function buildReport(): DoctorReport {
       last_scan_at: lastScan,
     },
     sources,
+    read_errors: readErrors,
     git: { discovered_repos: discovered, include: repos.include, exclude: repos.exclude },
     skeleton_crew: {
       /** Desktop server profile — the default source of workflow data. */
@@ -197,6 +209,9 @@ export async function run(argv: string[]): Promise<number> {
         ? `${s.files} file(s), newest ${s.newest ?? "?"}, ${s.events_in_store} events in store`
         : "PATH MISSING";
     console.log(`  ${name.padEnd(9)} ${state}  (${s.path})`);
+  }
+  if (report.read_errors.length > 0) {
+    console.log(`unread:  ${report.read_errors.length} file(s) could not be read — see problems`);
   }
   console.log(
     `git:     ${report.git.discovered_repos.length} repo(s) discovered, ${report.git.include.length} pinned via include`,

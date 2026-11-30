@@ -1526,6 +1526,23 @@ export function putOffset(
   ).run(source, cursorKey, String(value));
 }
 
+export function deleteOffset(db: Database.Database, source: string, cursorKey: string): void {
+  db.prepare("DELETE FROM ingest_offsets WHERE source = ? AND cursor_key = ?").run(source, cursorKey);
+}
+
+/** Every cursor whose key starts with `prefix`, across all sources. */
+export function offsetsWithPrefix(
+  db: Database.Database,
+  prefix: string,
+): { source: string; key: string; value: string }[] {
+  return db
+    .prepare(
+      `SELECT source, cursor_key AS key, cursor_value AS value FROM ingest_offsets
+        WHERE substr(cursor_key, 1, ?) = ? ORDER BY source, cursor_key`,
+    )
+    .all(prefix.length, prefix) as { source: string; key: string; value: string }[];
+}
+
 export function offsetsFor(
   db: Database.Database,
   source: string,

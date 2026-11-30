@@ -185,8 +185,9 @@ Then `blackbox retag` — tags re-derive from immutable facts at any time.
 ## Verifying a setup
 
 `blackbox doctor --json` is the contract: `ok: true` means every enabled
-source's path exists, everything on disk has landed events in the store, and
-pricing isn't stale. After a backfill you want, per enabled source,
+source's path exists, everything on disk has landed events in the store, the
+last scan read every file (`read_errors` is empty — each entry names a file a
+collector could not read, so its usage is missing), and pricing isn't stale. After a backfill you want, per enabled source,
 `sources.<name>.events_in_store > 0`, and `store.work_units > 0` if any
 discovered repo has commits since the backfill floor.
 

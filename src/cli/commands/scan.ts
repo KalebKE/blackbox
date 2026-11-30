@@ -18,7 +18,8 @@ export async function run(argv: string[]): Promise<number> {
   const summaries = runAll({ full, fetch });
   for (const s of summaries) {
     const extra = s.methods ? ` methods=${JSON.stringify(s.methods)}` : "";
-    console.log(`  ${s.source}: ${s.count} rows${extra}`);
+    const unread = s.read_errors ? ` — ${s.read_errors} file(s) UNREADABLE (see blackbox doctor)` : "";
+    console.log(`  ${s.source}: ${s.count} rows${extra}${unread}`);
   }
   const t = totals();
   console.log(
