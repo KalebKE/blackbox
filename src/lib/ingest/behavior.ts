@@ -1,7 +1,6 @@
-import fs from "node:fs";
 import type Database from "better-sqlite3";
 import { getOffset, putOffset, upsertSessionBehavior } from "../store";
-import { parseJson } from "./util";
+import { clearReadError, fileSize, jsonRecords, noteReadError } from "./util";
 
 /**
  * Session-level tool-sequence signals: edits-without-prior-read.
@@ -23,11 +22,12 @@ import { parseJson } from "./util";
  *    last 20 prior function_call argument strings.
  *
  * The pass re-parses the WHOLE file when its size changed (correct across
- * incremental-scan chunk boundaries) and upserts one row per FILE — Claude's
- * subagent transcripts (`agent-*.jsonl`) reuse the parent's sessionId, so
- * keying on (source, session_id, model) alone made them overwrite each
- * other. Size guard: `"behavior:" + path` cursor in ingest_offsets,
- * independent of the byte-offset usage cursors.
+ * incremental-scan chunk boundaries), streaming it line by line so size never
+ * matters, and upserts one row per FILE — Claude's subagent transcripts
+ * (`agent-*.jsonl`) reuse the parent's sessionId, so keying on (source,
+ * session_id, model) alone made them overwrite each other. Size guard:
+ * `"behavior:" + path` cursor in ingest_offsets, independent of the
+ * byte-offset usage cursors.
  *
  * `session_at` is the session's FIRST turn, not its last. Counts here are
  * whole-session cumulative, so they need a single point in time to bucket
@@ -62,30 +62,19 @@ export function runBehavior(
   db: Database.Database,
   harness: "claude" | "codex",
   file: string,
-): "ok" | "skip" {
-  let size: number;
-  try {
-    size = fs.statSync(file).size;
-  } catch {
-    return "skip";
-  }
+): "ok" | "skip" | "error" {
   const cursorKey = `behavior:${file}`;
-  if (getOffset(db, harness, cursorKey) === String(size)) return "skip";
-
-  let content: string;
+  let size: number;
+  let signals: Signals;
   try {
-    content = fs.readFileSync(file, "utf8");
-  } catch {
-    return "skip";
+    size = fileSize(file);
+    if (getOffset(db, harness, cursorKey) === String(size)) return "skip";
+    const records = jsonRecords(file, size);
+    signals = harness === "claude" ? claudeSignals(records) : codexSignals(records);
+  } catch (e) {
+    return noteReadError(db, harness, "behavior", file, e) ? "error" : "skip";
   }
-
-  const lines = content
-    .split("\n")
-    .filter((l) => l.trim() !== "")
-    .map(parseJson)
-    .filter((l): l is Record<string, unknown> => l !== null);
-
-  const signals = harness === "claude" ? claudeSignals(lines) : codexSignals(lines);
+  clearReadError(db, harness, "behavior", file);
 
   // A row is only useful if it can join per-model discipline views.
   if (typeof signals.session_id !== "string" || typeof signals.model !== "string") {
@@ -132,7 +121,7 @@ function resultText(c: unknown): string {
 }
 
 /**
- * Index every tool_result by the tool_use it answers.
+ * Index a record's tool_results by the tool_use each answers.
  *
  * These are USER-type records — the assistant states an intent, the harness
  * reports the outcome, and only the second one is a fact. Measured on real
@@ -140,30 +129,39 @@ function resultText(c: unknown): string {
  * inferring creation from "no prior read" is wrong that often; and failed or
  * user-denied calls were being counted as edits that never occurred.
  */
-function collectResults(lines: Record<string, unknown>[]): Map<string, ToolOutcome> {
-  const out = new Map<string, ToolOutcome>();
-  for (const obj of lines) {
-    if (obj.type !== "user") continue;
-    const msg = obj.message;
-    if (typeof msg !== "object" || msg === null) continue;
-    const content = (msg as Record<string, unknown>).content;
-    if (!Array.isArray(content)) continue;
-    for (const block of content) {
-      if (typeof block !== "object" || block === null) continue;
-      const b = block as Record<string, unknown>;
-      if (b.type !== "tool_result" || typeof b.tool_use_id !== "string") continue;
-      const text = resultText(b.content);
-      out.set(b.tool_use_id, {
-        ok: b.is_error !== true,
-        created: /created successfully/i.test(text),
-        overwrote: /updated successfully|has been updated/i.test(text),
-      });
-    }
+function collectResults(obj: Record<string, unknown>, out: Map<string, ToolOutcome>): void {
+  if (obj.type !== "user") return;
+  const msg = obj.message;
+  if (typeof msg !== "object" || msg === null) return;
+  const content = (msg as Record<string, unknown>).content;
+  if (!Array.isArray(content)) return;
+  for (const block of content) {
+    if (typeof block !== "object" || block === null) continue;
+    const b = block as Record<string, unknown>;
+    if (b.type !== "tool_result" || typeof b.tool_use_id !== "string") continue;
+    const text = resultText(b.content);
+    out.set(b.tool_use_id, {
+      ok: b.is_error !== true,
+      created: /created successfully/i.test(text),
+      overwrote: /updated successfully|has been updated/i.test(text),
+    });
   }
-  return out;
 }
 
-function claudeSignals(lines: Record<string, unknown>[]): Signals {
+/** A tool call that named a file, in transcript order. */
+interface PathCall {
+  name: string;
+  path: string;
+  id: string | null;
+}
+
+/**
+ * One streaming pass: session facts and tool calls as they come, and every
+ * tool_result indexed. A result can follow its call by any distance, so the
+ * file-level verdicts fold the recorded calls only once the results are all
+ * in — the calls are a few short strings each, never the transcript.
+ */
+function claudeSignals(records: Iterable<Record<string, unknown>>): Signals {
   const s: Signals = {
     session_id: null,
     model: null,
@@ -174,11 +172,11 @@ function claudeSignals(lines: Record<string, unknown>[]): Signals {
     edits_wo_read: 0,
     writes_new: 0,
   };
-  const recentReads: string[] = [];
-  const authored = new Set<string>();
-  const results = collectResults(lines);
+  const results = new Map<string, ToolOutcome>();
+  const calls: PathCall[] = [];
 
-  for (const obj of lines) {
+  for (const obj of records) {
+    collectResults(obj, results);
     if (obj.type !== "assistant") continue;
     const msg = obj.message;
     if (typeof msg !== "object" || msg === null) continue;
@@ -205,35 +203,43 @@ function claudeSignals(lines: Record<string, unknown>[]): Signals {
       if (b.type !== "tool_use") continue;
       s.tool_calls += 1;
 
-      const name = typeof b.name === "string" ? b.name.toLowerCase() : "";
       const path = claudePath(b.input);
       if (path === null) continue;
+      calls.push({
+        name: typeof b.name === "string" ? b.name.toLowerCase() : "",
+        path,
+        id: typeof b.id === "string" ? b.id : null,
+      });
+    }
+  }
 
-      // A call the harness rejected or that errored out did not happen: it
-      // read nothing and edited nothing. It still counts as a tool CALL.
-      const res = typeof b.id === "string" ? results.get(b.id) : undefined;
-      if (res && !res.ok) continue;
+  const recentReads: string[] = [];
+  const authored = new Set<string>();
+  for (const { name, path, id } of calls) {
+    // A call the harness rejected or that errored out did not happen: it
+    // read nothing and edited nothing. It still counts as a tool CALL.
+    const res = id !== null ? results.get(id) : undefined;
+    if (res && !res.ok) continue;
 
-      if (CLAUDE_READ_TOOLS.has(name)) {
-        pushWindow(recentReads, path);
-      } else if (CLAUDE_EDIT_TOOLS.has(name)) {
-        const known = recentReads.includes(path) || authored.has(path);
-        // The result text is ground truth: "created successfully" means the
-        // file did not exist, "has been updated" means it did. The
-        // never-read inference is only a FALLBACK for calls whose result the
-        // transcript doesn't carry (a session still in flight, an older
-        // format), and it is wrong ~2.7% of the time.
-        const creation =
-          res?.created === true || (res?.overwrote !== true && name === "write" && !known);
-        if (creation) {
-          s.writes_new += 1;
-          authored.add(path);
-          continue;
-        }
-        s.edits_total += 1;
-        if (!known) s.edits_wo_read += 1;
-        if (name === "write") authored.add(path);
+    if (CLAUDE_READ_TOOLS.has(name)) {
+      pushWindow(recentReads, path);
+    } else if (CLAUDE_EDIT_TOOLS.has(name)) {
+      const known = recentReads.includes(path) || authored.has(path);
+      // The result text is ground truth: "created successfully" means the
+      // file did not exist, "has been updated" means it did. The
+      // never-read inference is only a FALLBACK for calls whose result the
+      // transcript doesn't carry (a session still in flight, an older
+      // format), and it is wrong ~2.7% of the time.
+      const creation =
+        res?.created === true || (res?.overwrote !== true && name === "write" && !known);
+      if (creation) {
+        s.writes_new += 1;
+        authored.add(path);
+        continue;
       }
+      s.edits_total += 1;
+      if (!known) s.edits_wo_read += 1;
+      if (name === "write") authored.add(path);
     }
   }
   return s;
@@ -250,7 +256,7 @@ function claudePath(input: unknown): string | null {
 // Codex rollouts (function_call response items)
 // -------------------------------------------------------------------
 
-function codexSignals(lines: Record<string, unknown>[]): Signals {
+function codexSignals(records: Iterable<Record<string, unknown>>): Signals {
   const s: Signals = {
     session_id: null,
     model: null,
@@ -263,7 +269,7 @@ function codexSignals(lines: Record<string, unknown>[]): Signals {
   };
   const recentArgs: string[] = [];
 
-  for (const rec of lines) {
+  for (const rec of records) {
     s.session_at = minTs(s.session_at, rec.timestamp);
     const payload = rec.payload as Record<string, unknown> | undefined;
 

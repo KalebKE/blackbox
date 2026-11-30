@@ -1,9 +1,7 @@
-import fs from "node:fs";
 import crypto from "node:crypto";
-import type Database from "better-sqlite3";
 import { paths } from "../config";
-import { insertAgentEvents, putOffset, withStore, type AgentEventRow } from "../store";
-import { completeLines, parseJson, readFrom, savedOffset, stampScan, type ScanSummary } from "./util";
+import { insertAgentEvents, withStore, type AgentEventRow } from "../store";
+import { parseJson, scanAppendOnly, stampScan, type ScanSummary } from "./util";
 
 /**
  * Ingest agent lifecycle events dropped by the harness hooks
@@ -14,7 +12,7 @@ import { completeLines, parseJson, readFrom, savedOffset, stampScan, type ScanSu
  * makes rescans cheap. Unparseable or unversioned lines are skipped rather
  * than failing the pass — a half-written line at the tail is normal (the
  * emitter writes atomically, but the file may be read mid-append) and
- * `completeLines` already refuses to consume a trailing partial.
+ * `scanAppendOnly` already refuses to consume a trailing partial.
  */
 
 export const SOURCE = "agent-events";
@@ -28,34 +26,17 @@ export interface AgentEventsOpts {
 export function scan(opts: AgentEventsOpts = {}): ScanSummary {
   const path = opts.path ?? paths.agentEvents();
   return withStore((db) => {
-    const count = scanFile(db, path, opts.full ?? false);
+    const r = scanAppendOnly(db, SOURCE, path, opts.full ?? false, (lines) => {
+      const rows: AgentEventRow[] = [];
+      for (const line of lines) {
+        const row = toRow(line);
+        if (row !== null) rows.push(row);
+      }
+      return insertAgentEvents(db, rows);
+    });
     stampScan(db, SOURCE);
-    return { source: SOURCE, count };
+    return { source: SOURCE, count: r.count, read_errors: r.failed ? 1 : 0 };
   }, opts.storePath);
-}
-
-function scanFile(db: Database.Database, path: string, full: boolean): number {
-  let size: number;
-  try {
-    size = fs.statSync(path).size;
-  } catch {
-    return 0; // no hooks installed — the normal state for a fresh setup
-  }
-  const offset = full ? 0 : savedOffset(db, SOURCE, path);
-  if (offset >= size) return 0;
-
-  const chunk = readFrom(path, offset, size - offset);
-  if (chunk === null) return 0;
-  const { consumed, lines } = completeLines(chunk);
-
-  const rows: AgentEventRow[] = [];
-  for (const line of lines) {
-    const row = toRow(line);
-    if (row !== null) rows.push(row);
-  }
-  const inserted = insertAgentEvents(db, rows);
-  putOffset(db, SOURCE, path, offset + consumed);
-  return inserted;
 }
 
 function str(v: unknown): string | null {

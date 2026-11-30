@@ -5,13 +5,19 @@ import { config } from "../db";
 import {
   getSessionTags,
   insertUsageEvents,
-  putOffset,
   withStore,
   type UsageEventRow,
 } from "../store";
 import { resolve as resolveTags } from "../tags";
 import { classify } from "./attribution";
-import { lineBatches, parseJson, savedOffset, stampScan, type ScanSummary } from "./util";
+import {
+  parseJson,
+  pruneReadErrors,
+  scanAppendOnly,
+  stampScan,
+  type FileScan,
+  type ScanSummary,
+} from "./util";
 import { runBehavior } from "./behavior";
 
 /**
@@ -21,7 +27,7 @@ import { runBehavior } from "./behavior";
  * (a message reappears across resumed/forked transcripts). Thinking blocks
  * are transcript ground truth — thinking_chars/thinking_turns stamp the depth
  * signal (the API folds thinking into output_tokens). Byte-offset incremental
- * per file; transcripts are append-only.
+ * per file, streamed in bounded chunks; transcripts are append-only.
  */
 
 export const SOURCE = "claude";
@@ -39,17 +45,24 @@ export function scan(opts: ClaudeOpts = {}): ScanSummary {
   return withStore((db) => {
     let count = 0;
     let scannedFiles = 0;
+    let readErrors = 0;
     for (const file of files) {
       // Independent size-guarded behavior pass; cheap no-op on unchanged files.
-      runBehavior(db, "claude", file);
-      const n = scanFile(db, file, opts.full ?? false);
-      if (n !== null) {
-        scannedFiles += 1;
-        count += n;
-      }
+      if (runBehavior(db, "claude", file) === "error") readErrors += 1;
+      const r = scanFile(db, file, opts.full ?? false);
+      if (r.failed) readErrors += 1;
+      if (r.advanced && !r.failed) scannedFiles += 1;
+      count += r.count;
     }
+    pruneReadErrors(db, SOURCE, files);
     stampScan(db, SOURCE);
-    return { source: SOURCE, count, files: files.length, scanned_files: scannedFiles };
+    return {
+      source: SOURCE,
+      count,
+      files: files.length,
+      scanned_files: scannedFiles,
+      read_errors: readErrors,
+    };
   }, opts.storePath);
 }
 
@@ -72,24 +85,18 @@ export function listTranscripts(root: string): string[] {
   return out;
 }
 
-function scanFile(db: Database.Database, file: string, full: boolean): number | null {
-  let size: number;
-  try {
-    size = fs.statSync(file).size;
-  } catch {
-    return null;
-  }
-  const offset = full ? 0 : savedOffset(db, SOURCE, file);
-  if (offset >= size) return null;
-
-  let count=0;
-  for(const batch of lineBatches(file,offset,size)){
-    const rows:UsageEventRow[]=[];
-    for(const line of batch.lines){const row=parseLine(line);if(row){row.tags=tagsFor(db,row);rows.push(row);}}
-    count+=insertUsageEvents(db,rows);
-    putOffset(db,SOURCE,file,batch.offset);
-  }
-  return count;
+function scanFile(db: Database.Database, file: string, full: boolean): FileScan {
+  return scanAppendOnly(db, SOURCE, file, full, (lines) => {
+    const rows: UsageEventRow[] = [];
+    for (const line of lines) {
+      const row = parseLine(line);
+      if (row) {
+        row.tags = tagsFor(db, row);
+        rows.push(row);
+      }
+    }
+    return insertUsageEvents(db, rows);
+  });
 }
 
 export function parseLine(line: string): UsageEventRow | null {
