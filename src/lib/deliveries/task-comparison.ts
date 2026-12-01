@@ -29,6 +29,8 @@ export interface ComparisonCell {
   known_cost: number;
   missing_cost: number;
   cost_per_success: number | null;
+  /** Ranking metric: cost / work units delivered by successful PRs in the bucket. */
+  cost_per_work_unit: number | null;
   success_rate: number | null;
   interval: [number, number] | null;
   mean_work_units: number;
@@ -86,10 +88,8 @@ export function qualification(
   if (cell.unknown) reasons.push("unknown_outcome");
   if (!cell.successes) reasons.push("no_successes");
   if (cell.outcomes < controls.min_outcomes) reasons.push("small_sample");
-  if (
-    cell.success_rate !== null &&
-    cell.success_rate * 100 < controls.success_target
-  )
+  // The interval's lower bound, so a small lucky sample cannot clear the target.
+  if (cell.interval !== null && cell.interval[0] * 100 < controls.success_target)
     reasons.push("below_target");
   return reasons;
 }
@@ -109,8 +109,8 @@ export function rankCandidates(
     .sort(
       (a, b) =>
         Number(b.qualified) - Number(a.qualified) ||
-        (a.cell.cost_per_success ?? Infinity) -
-          (b.cell.cost_per_success ?? Infinity) ||
+        (a.cell.cost_per_work_unit ?? Infinity) -
+          (b.cell.cost_per_work_unit ?? Infinity) ||
         b.cell.outcomes - a.cell.outcomes ||
         a.key.localeCompare(b.key),
     );
@@ -285,6 +285,9 @@ function summarizeSamples(
             0,
           );
           const successes = rs.filter((r) => r.outcome === "success").length;
+          const delivered = rs
+            .filter((r) => r.outcome === "success")
+            .reduce((sum, r) => sum + r.units!, 0);
           const outcomes = rs.filter((r) => r.outcome !== "unknown").length;
           const unknown = rs.length - outcomes;
           const priced = rs.filter(
@@ -303,6 +306,8 @@ function summarizeSamples(
               missing_cost: missing,
               cost_per_success:
                 !missing && !unknown && successes ? known / successes : null,
+              cost_per_work_unit:
+                !missing && !unknown && delivered > 0 ? known / delivered : null,
               success_rate: outcomes ? successes / outcomes : null,
               interval: interval(successes, outcomes),
               mean_work_units:

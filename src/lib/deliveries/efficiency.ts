@@ -16,7 +16,7 @@ import {
 } from "./economics";
 import { hash } from "./ledger";
 import { compareTasks, filterTaskComparison, comparisonRankings, interval } from "./task-comparison";
-import { factCosts, spendByMerge } from "./insights";
+import { factCosts, spendByMerge, taskOutcome } from "./insights";
 export { interval } from "./task-comparison";
 
 export const scoreProfileSchema = z
@@ -239,7 +239,7 @@ export const efficiencyQuery = z.preprocess(
     compare_model: z.string().optional(),
     compare_effort: z.string().optional(),
     compare_billing: z.enum(billingModes).optional(),
-    success_target: z.coerce.number().min(0).max(100).default(90),
+    success_target: z.coerce.number().min(0).max(100).default(80),
     min_outcomes: z.coerce.number().int().min(1).max(100000).default(10),
   }),
 );
@@ -289,10 +289,7 @@ function prepareAnalysis(
   const sized = (f: Fact) => f.points !== null && f.hours !== null;
   const units = (f: Fact, h = f.hours) =>
     sized(f) ? workUnits(f.points!, h!, profile) : null;
-  const isSuccess = (f: Fact) =>
-    filters.success === "merged"
-      ? f.merged === true
-      : f.tier === "verified-clean";
+  const isSuccess = (f: Fact) => taskOutcome(f, filters.success) === "success";
   const matching = snapshot.facts.filter(
     (f) =>
       (!filters.repo || f.repo === filters.repo) &&
