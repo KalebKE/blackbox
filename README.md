@@ -4,7 +4,7 @@
 
 # Blackbox
 
-Blackbox is a flight recorder for coding agents. It weighs the tokens and money your agents spend against the work they actually deliver.
+Blackbox is a flight recorder for coding agents. It weighs the tokens and money your agents spend against the work they deliver.
 
 Cost per token says little on its own. Cheap tokens are worthless if they don't ship work, and expensive tokens can cost less than cheap ones if they ship enough for what they use. Public benchmarks don't settle it either: models can be trained to score well on them, and they measure someone else's tasks instead of yours.
 
