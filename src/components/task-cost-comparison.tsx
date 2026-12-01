@@ -618,7 +618,7 @@ export function TaskCostComparison({
                 y={yTop - 8}
                 width={band}
                 height={h - yTop - bottom + 8}
-                fill="#16161d"
+                fill="var(--surface-band)"
               />
               {[0, 1, 2, 3, 4].map((i) => (
                 <g key={i}>
@@ -627,13 +627,13 @@ export function TaskCostComparison({
                     x2={w - right}
                     y1={y((top * i) / 4)}
                     y2={y((top * i) / 4)}
-                    stroke="#25252c"
+                    stroke="var(--chart-grid-strong)"
                   />
                   <text
                     x={left - 12}
                     y={y((top * i) / 4) + 5}
                     textAnchor="end"
-                    fill="#92929e"
+                    fill="var(--text-secondary)"
                     fontSize="13"
                   >
                     {money((top * i) / 4)}
@@ -646,7 +646,7 @@ export function TaskCostComparison({
                     x={x(i)}
                     y={h - 21}
                     textAnchor="middle"
-                    fill={size === b ? "#f4f4f5" : "#92929e"}
+                    fill={size === b ? "var(--text-axis-active)" : "var(--text-secondary)"}
                     fontSize="14"
                   >
                     {b}
@@ -656,7 +656,7 @@ export function TaskCostComparison({
                       x={x(i)}
                       y={y(0) - 16}
                       textAnchor="middle"
-                      fill="#71717a"
+                      fill="var(--text-label)"
                       fontSize="12"
                     >
                       No qualifier
@@ -749,7 +749,7 @@ export function TaskCostComparison({
                             cy={y(cell.cost_per_success!)}
                             r={data.buckets[i] === size ? 6 : 4}
                             fill={candidateColor(candidate.key)}
-                            stroke="#0a0a0b"
+                            stroke="var(--bg-page)"
                             strokeWidth="2"
                           />
                         </g>

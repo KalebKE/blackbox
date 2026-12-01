@@ -32,17 +32,17 @@ const money = (n: number) =>
 const number = (n: number) =>
   n.toLocaleString("en-US", { maximumFractionDigits: 1 });
 const sizeColors = [
-  "#60a5fa",
-  "#22d3ee",
-  "#34d399",
-  "#a3e635",
-  "#fbbf24",
-  "#fb923c",
-  "#c084fc",
+  "var(--size-1)",
+  "var(--size-2)",
+  "var(--size-3)",
+  "var(--size-4)",
+  "var(--size-5)",
+  "var(--size-6)",
+  "var(--size-7)",
 ];
-const mergedColor = "#3b82f6",
-  unmergedColor = "#f59e0b",
-  workColor = "#34d399";
+const mergedColor = "var(--series-merged)",
+  unmergedColor = "var(--series-unmerged)",
+  workColor = "var(--series-work)";
 function periodLink(href: string, view: TimelineView) {
   const url = new URL(href, "http://blackbox.local");
   url.searchParams.set("timeline", view);
@@ -146,7 +146,7 @@ function StackedTimeline({
             >
               <path
                 d="M-1 1l2-2M0 6l6-6M5 7l2-2"
-                stroke="#f8fafc"
+                stroke="var(--hatch)"
                 strokeOpacity=".55"
               />
             </pattern>
@@ -158,12 +158,12 @@ function StackedTimeline({
                 x2={w - right}
                 y1={y(ceiling * f)}
                 y2={y(ceiling * f)}
-                stroke="#25252c"
+                stroke="var(--chart-grid-strong)"
               />
               <text
                 x={left - 9}
                 y={y(ceiling * f) + 4}
-                fill="#92929e"
+                fill="var(--text-secondary)"
                 textAnchor="end"
                 fontSize="12"
               >
@@ -232,14 +232,14 @@ function StackedTimeline({
                       x={x(i)}
                       y={y(p.unavailable ? 0 : accumulated) - 7}
                       textAnchor="middle"
-                      fill={p.missing ? "#fbbf24" : "#71717a"}
+                      fill={p.missing ? "var(--accent-amber)" : "var(--text-label)"}
                       fontSize="13"
                     >
                       {p.unavailable ? "?" : "≥"}
                     </text>
                   )}
                   {!p.unavailable && !p.missing && accumulated === 0 && (
-                    <circle cx={x(i)} cy={y(0)} r="2" fill="#92929e" />
+                    <circle cx={x(i)} cy={y(0)} r="2" fill="var(--text-secondary)" />
                   )}
                 </a>
                 {tick(i) && (
@@ -247,7 +247,7 @@ function StackedTimeline({
                     x={x(i)}
                     y={h - 18}
                     textAnchor="middle"
-                    fill="#92929e"
+                    fill="var(--text-secondary)"
                     fontSize="12"
                   >
                     {i === live ? current!.label : fmtDay(p.week)}
