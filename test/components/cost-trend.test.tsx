@@ -43,4 +43,19 @@ describe("CostTrendChart", () => {
     expect(svg).toContain(">Today</text>");
     expect(svg).not.toContain(">11/16</text>");
   });
+  it("keeps the coverage strip clear of its label", () => {
+    const weeks = Array.from({ length: 25 }, (_, i) => ({
+      week: new Date(Date.UTC(2026, 5, 15 + 7 * i)).toISOString().slice(0, 10),
+      costPerClean: 2,
+      coverage: "1/1 PRs compared",
+      coverageCount: 1,
+      totalCount: 1,
+    }));
+    const svg = render(weeks);
+    // "Coverage" ends at x=54 (padL 62 minus 8); no coverage bar may start left of the plot.
+    const strip = svg.slice(svg.indexOf('aria-label="PR coverage"'));
+    const xs = [...strip.matchAll(/<rect x="([\d.-]+)"/g)].map((m) => Number(m[1]));
+    expect(xs.length).toBe(50);
+    expect(Math.min(...xs)).toBeGreaterThanOrEqual(62);
+  });
 });

@@ -90,11 +90,18 @@ function StackedTimeline({
   const ceiling = niceCeil(
     Math.max(...periods.map((p) => p.values.reduce((s, n) => s + n, 0)), 0),
   );
+  const barWidth = Math.min(
+    30,
+    (plotWidth / Math.max(periods.length, 1)) * 0.72,
+  );
+  // Centre the outer bars half a bar inside the plot so they don't cover the axis labels.
+  const inset = barWidth / 2;
   const x = (i: number) =>
     left +
+    inset +
     (periods.length === 1
-      ? plotWidth / 2
-      : (i * plotWidth) / (periods.length - 1));
+      ? plotWidth / 2 - inset
+      : (i * (plotWidth - 2 * inset)) / (periods.length - 1));
   const y = (n: number) => top + plotHeight * (1 - n / ceiling);
   const overlayCeiling = overlay
     ? niceCeil(Math.max(0, ...overlay.values.map((v) => v ?? 0)))
@@ -109,10 +116,6 @@ function StackedTimeline({
       overlayRuns.at(-1)!.push({ i, v });
     }
   });
-  const barWidth = Math.min(
-    30,
-    (plotWidth / Math.max(periods.length, 1)) * 0.72,
-  );
   const tickEvery = Math.max(1, Math.ceil(periods.length / 11));
   const live = periods.findIndex((p) => p.week === current?.week);
   const tick = (i: number) =>
