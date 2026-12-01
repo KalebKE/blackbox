@@ -6,9 +6,9 @@
 
 Blackbox is a flight recorder for coding agents. It weighs the tokens and money your agents spend against the work they deliver.
 
-Cost per token says little on its own. Cheap tokens are worthless if they don't ship work, and expensive tokens can cost less than cheap ones if they ship enough for what they use. Public benchmarks don't settle it either: models can be trained to score well on them, and they measure someone else's tasks instead of yours.
+Cost per token can't tell you whether the spend produced anything: cheap tokens are worthless if they don't ship work, and a more expensive model can cost less overall if it ships enough for the tokens it uses. Public benchmarks don't answer the question either, because models can be trained to score well on them and they measure someone else's tasks rather than yours.
 
-Blackbox takes the classic agile approach instead. It points what was delivered: an independent assessor sizes each pull request in work units, and Blackbox sets that against the models, tokens and cost that went into it, failed attempts included. The result is what a successful work unit costs, tracked over time and compared across models and model combinations on tasks of the same size.
+To measure delivered work, Blackbox borrows the classic agile practice of pointing it. An independent assessor sizes each pull request in work units, and Blackbox compares that with the models, tokens and cost that went into it, failed attempts included. From that it reports what a successful work unit costs, over time and across models and model combinations working on tasks of the same size.
 
 The dashboard runs at [localhost:4002](http://localhost:4002). You can use it on your own machine or collect telemetry from a team on a shared server.
 
