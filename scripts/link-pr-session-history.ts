@@ -21,7 +21,8 @@ export function evidenceTargets(output:string,command:string,urls:Map<string,str
  if(/(?:^|__)(?:create_commit|push_files|create_or_update_file)$/.test(toolName))for(const node of structuredResults(output))if(typeof node.sha==='string')for(const id of shas.get(node.sha)??[])targets.add(id);
  return targets;
 }
-async function main(){
+/** PR URL, commit-prefix and creation-time lookups shared by the transcript evidence passes. */
+export function evidenceIndex(){
  const urls=new Map<string,string>(),shas=new Map<string,Set<string>>(),created=new Map<string,number>();
  const prs=withStore(db=>db.prepare('SELECT snapshot_json FROM deliveries').all() as {snapshot_json:string}[]);
  function sha(s:string,id:string){if(!/^[a-f0-9]{7,40}$/.test(s))return;for(let i=7;i<=s.length;i++){const key=s.slice(0,i),set=shas.get(key)??new Set<string>();set.add(id);shas.set(key,set);}}
@@ -29,6 +30,10 @@ async function main(){
  withStore(db=>{for(const l of db.prepare("SELECT source_key,delivery_id FROM delivery_links WHERE kind='work-ref'").all() as {source_key:string;delivery_id:string}[])sha(l.source_key.split('@').at(-1)!,l.delivery_id);});
  const historicalIndex=path.join(os.homedir(),'.blackbox/backfills/pr-commit-history/index.json');
  if(fs.existsSync(historicalIndex))for(const r of JSON.parse(fs.readFileSync(historicalIndex,'utf8')).entries as {sha:string;delivery_ids:string[]}[])for(const id of r.delivery_ids)sha(r.sha,id);
+ return {urls,shas,created};
+}
+async function main(){
+ const {urls,shas,created}=evidenceIndex();
  const sessions=withStore(db=>db.prepare('SELECT DISTINCT session_id,source FROM usage_events WHERE session_id IS NOT NULL').all() as {session_id:string;source:string}[]);
  const sources=new Map<string,Set<string>>();for(const r of sessions){const set=sources.get(r.session_id)??new Set<string>();set.add(r.source);sources.set(r.session_id,set);}
  let files=0,linked=0,ambiguous=0;
