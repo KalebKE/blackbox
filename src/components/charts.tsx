@@ -57,7 +57,7 @@ export function CostTrendChart({
   if (measured.length === 0) {
     return (
       <svg viewBox={`0 0 ${w} 60`} style={svgStyle}>
-        <text x={0} y={30} fontSize={13} fill="#5c5c64">
+        <text x={0} y={30} fontSize={13} fill="var(--text-faint)">
           no comparable deliveries in this window
         </text>
       </svg>
@@ -69,7 +69,11 @@ export function CostTrendChart({
   const maxT = Math.max(...times);
   const span = Math.max(maxT - minT, WEEK_MS);
   const maxY = niceCeil(Math.max(...measured.map((k) => k.costPerClean)));
-  const sx = (t: number) => padL + ((w - padL - padR) * (t - minT)) / span;
+  // Coverage bars are centred on each period; inset the first and last by half a bar so they clear the axis labels.
+  const coverageWidth = Math.max(2, Math.min(36, (w - padL - padR) / Math.max(weeks.length, 1) - 2));
+  const inset = hasCoverage ? coverageWidth / 2 : 0;
+  const plotW = w - padL - padR - 2 * inset;
+  const sx = (t: number) => padL + inset + (plotW * (t - minT)) / span;
   const sy = (v: number) => padT + (h - padT - padB) * (1 - v / maxY);
 
   // Missing measurements break the line.
@@ -94,10 +98,10 @@ export function CostTrendChart({
             x2={w - padR}
             y1={sy(maxY * g)}
             y2={sy(maxY * g)}
-            stroke="#17171b"
+            stroke="var(--chart-grid)"
             strokeWidth={1}
           />
-          <text x={padL - 8} y={sy(maxY * g) + 4} textAnchor="end" fontSize={12} fill="#5c5c64">
+          <text x={padL - 8} y={sy(maxY * g) + 4} textAnchor="end" fontSize={12} fill="var(--text-faint)">
             ${axisLabel(maxY * g, maxY / 4)}
           </text>
         </g>
@@ -105,7 +109,7 @@ export function CostTrendChart({
       {(() => {
         const live = current && weeks.some((k) => k.week === current.week) ? current : undefined;
         const at = (d: string) => sx(Date.parse(d + "T00:00:00Z"));
-        const ticks = weekTicks(minT, maxT, (w - padL - padR) / span)
+        const ticks = weekTicks(minT, maxT, plotW / span)
           .filter((d) => !live || Math.abs(at(d) - at(live.week)) >= CURRENT_LABEL_CLEARANCE)
           .map((d) => ({ key: d, x: at(d), text: fmtDay(d) }));
         if (live) ticks.push({ key: `current:${live.week}`, x: at(live.week), text: live.label });
@@ -116,13 +120,13 @@ export function CostTrendChart({
             y={h - padB + 17}
             textAnchor="middle"
             fontSize={12}
-            fill="#5c5c64"
+            fill="var(--text-faint)"
           >
             {t.text}
           </text>
         ));
       })()}
-      {weeks.filter(k=>k.costPerClean===null&&k.coverage).map(k=><a key={`gap:${k.week}`} href={k.href} data-missing-period={k.week}><title>{k.coverage}</title><text x={sx(Date.parse(k.week+'T00:00:00Z'))} y={h-padB-7} textAnchor="middle" fontSize={14} fill="#71717a">?</text></a>)}
+      {weeks.filter(k=>k.costPerClean===null&&k.coverage).map(k=><a key={`gap:${k.week}`} href={k.href} data-missing-period={k.week}><title>{k.coverage}</title><text x={sx(Date.parse(k.week+'T00:00:00Z'))} y={h-padB-7} textAnchor="middle" fontSize={14} fill="var(--text-label)">?</text></a>)}
       {runs.map((r, i) =>
         r.length > 1 ? (
           <polyline
@@ -131,7 +135,7 @@ export function CostTrendChart({
               .map((k) => `${sx(Date.parse(k.week + "T00:00:00Z")).toFixed(1)},${sy(k.costPerClean).toFixed(1)}`)
               .join(" ")}
             fill="none"
-            stroke="#3b82f6"
+            stroke="var(--series-trend)"
             strokeWidth={2}
           />
         ) : null,
@@ -139,20 +143,20 @@ export function CostTrendChart({
       {measured.map((k) => (
         <a key={k.week} href={k.href}><circle
           cx={sx(Date.parse(k.week + "T00:00:00Z"))}
-          cy={sy(k.costPerClean)} r={4} fill="#3b82f6">
+          cy={sy(k.costPerClean)} r={4} fill="var(--series-trend)">
           <title>{`${k.week}: ${valueLabel?valueLabel(k.costPerClean):'$'+k.costPerClean.toFixed(2)}${k.coverage?' · '+k.coverage:''}`}</title>
         </circle></a>
       ))}
-      {hasCoverage&&<g aria-label="PR coverage"><text x={padL-8} y={h-8} textAnchor="end" fontSize={9} fill="#71717a">Coverage</text>{weeks.map(k=>{const x=sx(Date.parse(k.week+'T00:00:00Z')),width=Math.max(2,Math.min(36,(w-padL-padR)/Math.max(weeks.length,1)-2)),fraction=k.totalCount?Math.min(1,(k.coverageCount??0)/k.totalCount):0;return <a key={`coverage:${k.week}`} href={k.href}><g><title>{k.coverage}</title><rect x={x-width/2} y={h-15} width={width} height={7} fill="#242429"/><rect x={x-width/2} y={h-15} width={width*fraction} height={7} fill="#3b82f6"/></g></a>;})}</g>}
+      {hasCoverage&&<g aria-label="PR coverage"><text x={padL-8} y={h-8} textAnchor="end" fontSize={9} fill="var(--text-label)">Coverage</text>{weeks.map(k=>{const x=sx(Date.parse(k.week+'T00:00:00Z')),width=coverageWidth,fraction=k.totalCount?Math.min(1,(k.coverageCount??0)/k.totalCount):0;return <a key={`coverage:${k.week}`} href={k.href}><g><title>{k.coverage}</title><rect x={x-width/2} y={h-15} width={width} height={7} fill="var(--chart-track)"/><rect x={x-width/2} y={h-15} width={width*fraction} height={7} fill="var(--accent-blue)"/></g></a>;})}</g>}
       <text
         x={w - padR + 10}
         y={sy(measured[measured.length - 1].costPerClean) + 4}
         fontSize={13}
-        fill="#3b82f6"
+        fill="var(--series-trend)"
       >
         {valueLabel ? valueLabel(measured[measured.length - 1].costPerClean) : '$'+Math.round(measured[measured.length - 1].costPerClean)}
       </text>
-      <text x={padL + 6} y={padT + 4} fontSize={13} fill="#8a8a92">
+      <text x={padL + 6} y={padT + 4} fontSize={13} fill="var(--text-muted)">
         {label ?? "↓ lower is better"}
       </text>
     </svg>

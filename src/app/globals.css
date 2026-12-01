@@ -27,6 +27,81 @@
   --accent-green: #34d399;
   --accent-orange: #f59e0b;
   --accent-red: #f87171;
+
+  /* Dashboard tokens. Names and usage notes: docs/design/system/tokens.json */
+  --text-brand: #f2f2f4;
+
+  --surface-strip: #0d0d10;
+  --surface-panel: #0e0e11;
+  --surface-input: #09090c;
+  --surface-track: #121217;
+  --surface-hover: #141419;
+  --surface-band: #16161d;
+  --surface-tooltip: #18181e;
+  --surface-selected: #1f1f2b;
+  --surface-pressed: #292933;
+  --surface-badge: #363647;
+
+  --border-kpi: #27272b;
+  --border-panel: #222228;
+  --border-filter: #29292e;
+  --border-control: #29292f;
+  --border-tabs: #303038;
+  --border-input: #35353e;
+  --border-dialog: #3a3a43;
+  --border-tooltip: #41414d;
+  --border-selected: #8282a4;
+
+  --chart-grid: #17171b;
+  --chart-grid-strong: #25252c;
+  --chart-track: #242429;
+  --spread-track: #292932;
+
+  --text-label: #71717a;
+  --text-secondary: #92929e;
+  --text-control: #a1a1aa;
+  --text-legend: #b4b4c0;
+  --text-field-label: #b8b8c2;
+  --text-control-strong: #c4c4cf;
+  --text-unqualified: #aaaab5;
+  --text-emphasis: #d4d4dc;
+  --text-value: #e4e4e7;
+  --text-picker: #ececf1;
+  --text-input: #eeeef2;
+  --text-active: #fafafa;
+  --text-axis-active: #f4f4f5;
+  --text-key-missing: #9999a4;
+  --text-empty: #777777;
+
+  --accent-violet: #a78bfa;
+  --focus-ring: #a5b4fc;
+  --accent-amber: #fbbf24;
+  --action-primary: #7c4dce;
+  --action-primary-border: #9566e7;
+  --on-action-primary: #ffffff;
+  --action-team: #8355ed;
+  --status-ok: #86c9a0;
+  --error-text: #f5b2ac;
+  --error-bg: #2b171b;
+  --error-border: #6a343c;
+  --hatch: #f8fafc;
+  --scrim: #00000099;
+
+  /* Data series: each hue has one meaning */
+  --series-merged: var(--accent-blue);
+  --series-unmerged: var(--accent-orange);
+  --series-work: var(--accent-green);
+  --series-trend: var(--accent-blue);
+  --size-1: #60a5fa;
+  --size-2: #22d3ee;
+  --size-3: #34d399;
+  --size-4: #a3e635;
+  --size-5: #fbbf24;
+  --size-6: #fb923c;
+  --size-7: #c084fc;
+
+  --shadow-tooltip: 0 4px 16px #00000088;
+  --shadow-dialog: 0 20px 90px #00000088;
 }
 
 * { box-sizing: border-box; }
@@ -56,7 +131,7 @@ svg text { font-family: var(--font-mono), "JetBrains Mono", ui-monospace, monosp
   border-bottom: 1px solid var(--border-hair);
 }
 .brand { display: flex; align-items: baseline; gap: 8px; }
-.brand-name { font-weight: 700; color: #f2f2f4; font-size: 1.2rem; }
+.brand-name { font-weight: 700; color: var(--text-brand); font-size: 1.2rem; }
 .brand-sub { font-size: 0.9rem; color: var(--text-faint); }
 .home-link { font-size: 1.05rem; color: var(--text-primary); padding-bottom: 3px; text-decoration: none; border-bottom: 1px solid var(--accent-purple); }
 .refresh-button { border: 1px solid var(--border-strong); background: var(--bg-pill); color: var(--text-cell); padding: 4px 10px; border-radius: 3px; font-size: 0.96rem; font-family: inherit; cursor: pointer; }

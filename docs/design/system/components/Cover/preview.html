@@ -1,0 +1,53 @@
+<!-- @dsCard height=288 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>blackbox</title>
+<style>
+  html, body { margin: 0; height: 100%; }
+  body { background: var(--bg-page); color: var(--text-primary); font-family: var(--font-mono); overflow: hidden; }
+  .cover { position: relative; width: 960px; height: 288px; overflow: hidden; }
+  .art { position: absolute; top: 0; left: 480px; width: 480px; height: 288px; }
+  .art svg { display: block; width: 480px; height: 288px; }
+  .rule { stroke: var(--border-kpi); stroke-width: 1; }
+  .base { stroke: var(--border-tabs); stroke-width: 1; }
+  .bar { fill: var(--bb-bar); }
+  .merged { fill: var(--series-merged); }
+  .unmerged { fill: var(--series-unmerged); }
+  .peak { fill: var(--accent-purple); }
+  .blk { rx: var(--radius-2); }
+  .words { position: absolute; left: var(--space-28); bottom: var(--space-28); max-width: 440px; }
+  .name { margin: 0; font-size: 88px; line-height: .9; font-weight: 700; letter-spacing: -0.02em; color: var(--text-primary); }
+  .tag { margin: var(--space-12) 0 0 4px; font-size: 14px; line-height: 20px; color: var(--text-secondary); }
+</style>
+</head>
+<body>
+<div class="cover">
+<div class="art" aria-hidden="true">
+<svg viewBox="0 0 480 288" width="480" height="288">
+<!--
+  blocks      bb-bar 70×98 and 70×70 (the mark's neutral bars) · series-merged 70×154 and 70×126 with a series-unmerged cap 70×42 on the first · accent-purple 70×288 bled off the top (the lit outlier, the brand's one hue) — about 30% of 960×288
+  arrangement five bars on one baseline, short-tall-short-tall-tallest, as in the mark and the spend chart: the outlier is last and lit
+  pattern     hairline rules, from "every boundary is a 1px hairline": three border-kpi gridlines behind the bars and a border-tabs baseline, the dashboard's chart grid
+  scales      bar width space-14×5, gutters space-14, heights in space-14 steps, rule pitch space-28×2 + space-6; corners radius-2; baseline space-28 above the bottom edge
+-->
+<line class="rule" x1="0" x2="480" y1="68.5" y2="68.5"/>
+<line class="rule" x1="0" x2="480" y1="130.5" y2="130.5"/>
+<line class="rule" x1="0" x2="480" y1="192.5" y2="192.5"/>
+<rect class="bar blk" x="28" y="162" width="70" height="98" rx="2"/>
+<rect class="merged blk" x="112" y="106" width="70" height="154" rx="2"/>
+<rect class="unmerged blk" x="112" y="64" width="70" height="42" rx="2"/>
+<rect class="bar blk" x="196" y="190" width="70" height="70" rx="2"/>
+<rect class="merged blk" x="280" y="134" width="70" height="126" rx="2"/>
+<rect class="peak blk" x="364" y="-28" width="70" height="288" rx="2"/>
+<line class="base" x1="0" x2="480" y1="260.5" y2="260.5"/>
+</svg>
+</div>
+<div class="words">
+<h1 class="name">blackbox</h1>
+<p class="tag">A flight recorder for coding agents.</p>
+</div>
+</div>
+</body>
+</html>

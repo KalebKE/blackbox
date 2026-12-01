@@ -29,7 +29,7 @@ export function CostSpread({
         role="img"
         aria-label={`Median ${money(d.median)}, 90th percentile ${money(d.p90)}; ${d.unsuccessful_costs.length} priced unsuccessful PRs`}
       >
-        <line x1="8" x2="392" y1="12" y2="12" stroke="#292932" />
+        <line x1="8" x2="392" y1="12" y2="12" stroke="var(--spread-track)" />
         <line
           x1={x(d.median)}
           x2={x(d.p90)}
@@ -42,7 +42,7 @@ export function CostSpread({
           <path
             key={`failed:${i}`}
             d={`M${x(cost) - 3} 19l6 6m-6 0l6-6`}
-            stroke="#f59e0b"
+            stroke="var(--series-unmerged)"
             strokeWidth="1.5"
             data-unsuccessful-cost={cost}
           >
@@ -54,7 +54,7 @@ export function CostSpread({
             key={`unknown:${i}`}
             d={`M${x(cost)} 18l4 4-4 4-4-4Z`}
             fill="none"
-            stroke="#92929e"
+            stroke="var(--text-secondary)"
             data-unknown-cost={cost}
           >
             <title>{`Unknown outcome: ${money(cost)}`}</title>
@@ -67,7 +67,7 @@ export function CostSpread({
           cx={x(d.p90)}
           cy="12"
           r="4"
-          fill="#0a0a0b"
+          fill="var(--bg-page)"
           stroke={color}
           strokeWidth="2"
         >

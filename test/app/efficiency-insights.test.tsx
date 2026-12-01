@@ -49,4 +49,13 @@ describe('delivery insight charts',()=>{
   expect(chart).toContain('4 work units delivered');
   expect(chart).toContain('≥ 10 work units delivered');
  });
+ it('keeps the first bar clear of the left-axis labels',()=>{
+  const weeks:TimelinePoint[]=Array.from({length:25},(_,i)=>({...series[0],week:new Date(Date.UTC(2026,5,15+7*i)).toISOString().slice(0,10),href:`/?period=${i}`}));
+  const html=renderToStaticMarkup(<EfficiencyTimeline series={weeks} spend={spend} buckets={['1–<2']} initialView="work" success="merged"/>);
+  const chart=html.slice(html.indexOf('aria-label="Spend by merge outcome"'));
+  // Axis labels end at x=53 (left 62 minus 9); every bar must start at or right of the plot's left edge.
+  const bars=[...chart.matchAll(/<rect x="([\d.]+)"[^>]*data-series=/g)].map(m=>Number(m[1]));
+  expect(bars.length).toBeGreaterThan(0);
+  expect(Math.min(...bars)).toBeGreaterThanOrEqual(62);
+ });
 });

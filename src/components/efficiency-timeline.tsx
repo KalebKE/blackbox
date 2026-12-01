@@ -32,17 +32,17 @@ const money = (n: number) =>
 const number = (n: number) =>
   n.toLocaleString("en-US", { maximumFractionDigits: 1 });
 const sizeColors = [
-  "#60a5fa",
-  "#22d3ee",
-  "#34d399",
-  "#a3e635",
-  "#fbbf24",
-  "#fb923c",
-  "#c084fc",
+  "var(--size-1)",
+  "var(--size-2)",
+  "var(--size-3)",
+  "var(--size-4)",
+  "var(--size-5)",
+  "var(--size-6)",
+  "var(--size-7)",
 ];
-const mergedColor = "#3b82f6",
-  unmergedColor = "#f59e0b",
-  workColor = "#34d399";
+const mergedColor = "var(--series-merged)",
+  unmergedColor = "var(--series-unmerged)",
+  workColor = "var(--series-work)";
 function periodLink(href: string, view: TimelineView) {
   const url = new URL(href, "http://blackbox.local");
   url.searchParams.set("timeline", view);
@@ -90,11 +90,18 @@ function StackedTimeline({
   const ceiling = niceCeil(
     Math.max(...periods.map((p) => p.values.reduce((s, n) => s + n, 0)), 0),
   );
+  const barWidth = Math.min(
+    30,
+    (plotWidth / Math.max(periods.length, 1)) * 0.72,
+  );
+  // Centre the outer bars half a bar inside the plot so they don't cover the axis labels.
+  const inset = barWidth / 2;
   const x = (i: number) =>
     left +
+    inset +
     (periods.length === 1
-      ? plotWidth / 2
-      : (i * plotWidth) / (periods.length - 1));
+      ? plotWidth / 2 - inset
+      : (i * (plotWidth - 2 * inset)) / (periods.length - 1));
   const y = (n: number) => top + plotHeight * (1 - n / ceiling);
   const overlayCeiling = overlay
     ? niceCeil(Math.max(0, ...overlay.values.map((v) => v ?? 0)))
@@ -109,10 +116,6 @@ function StackedTimeline({
       overlayRuns.at(-1)!.push({ i, v });
     }
   });
-  const barWidth = Math.min(
-    30,
-    (plotWidth / Math.max(periods.length, 1)) * 0.72,
-  );
   const tickEvery = Math.max(1, Math.ceil(periods.length / 11));
   const live = periods.findIndex((p) => p.week === current?.week);
   const tick = (i: number) =>
@@ -146,7 +149,7 @@ function StackedTimeline({
             >
               <path
                 d="M-1 1l2-2M0 6l6-6M5 7l2-2"
-                stroke="#f8fafc"
+                stroke="var(--hatch)"
                 strokeOpacity=".55"
               />
             </pattern>
@@ -158,12 +161,12 @@ function StackedTimeline({
                 x2={w - right}
                 y1={y(ceiling * f)}
                 y2={y(ceiling * f)}
-                stroke="#25252c"
+                stroke="var(--chart-grid-strong)"
               />
               <text
                 x={left - 9}
                 y={y(ceiling * f) + 4}
-                fill="#92929e"
+                fill="var(--text-secondary)"
                 textAnchor="end"
                 fontSize="12"
               >
@@ -232,14 +235,14 @@ function StackedTimeline({
                       x={x(i)}
                       y={y(p.unavailable ? 0 : accumulated) - 7}
                       textAnchor="middle"
-                      fill={p.missing ? "#fbbf24" : "#71717a"}
+                      fill={p.missing ? "var(--accent-amber)" : "var(--text-label)"}
                       fontSize="13"
                     >
                       {p.unavailable ? "?" : "≥"}
                     </text>
                   )}
                   {!p.unavailable && !p.missing && accumulated === 0 && (
-                    <circle cx={x(i)} cy={y(0)} r="2" fill="#92929e" />
+                    <circle cx={x(i)} cy={y(0)} r="2" fill="var(--text-secondary)" />
                   )}
                 </a>
                 {tick(i) && (
@@ -247,7 +250,7 @@ function StackedTimeline({
                     x={x(i)}
                     y={h - 18}
                     textAnchor="middle"
-                    fill="#92929e"
+                    fill="var(--text-secondary)"
                     fontSize="12"
                   >
                     {i === live ? current!.label : fmtDay(p.week)}

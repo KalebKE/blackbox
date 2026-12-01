@@ -1,0 +1,14 @@
+<!-- @dsCard group="Forms" height=760 subtitle="Static rendition of src/components/assessor-settings.tsx (form and error states)" -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AssessorSettings — preview</title>
+<style>.assessor-dialog{position:static;margin:0;display:block;max-height:none}</style>
+</head>
+<body>
+<div class="ds-pad">
+<div class="ds-row" style="align-items:flex-start;gap:24px"><dialog aria-labelledby="assessor-title" class="assessor-dialog" open=""><div class="assessor-dialog-heading"><div><h2 id="assessor-title">Work-unit assessor</h2><p>Estimates PR complexity and expert effort.</p></div><button aria-label="Close settings" type="button">×</button></div><form><fieldset><label class="settings-toggle"><input type="checkbox"/>Automatically assess new PRs</label><label class="settings-field">Provider<select><option value="openai">OpenAI</option><option value="anthropic">Anthropic</option><option value="openrouter">OpenRouter</option><option value="deepinfra">DeepInfra</option><option value="compatible">OpenAI-compatible endpoint</option></select></label><label class="settings-field">Model<input autocomplete="off" maxlength="250" placeholder="Model ID from your provider" required="" value=""/></label><label class="settings-field">API key <span class="key-missing">Not configured</span><input autocomplete="new-password" placeholder="Optional for local endpoints" spellcheck="false" type="password" value=""/></label><details class="assessor-advanced" open=""><summary>Advanced</summary><label class="settings-field">API endpoint<input placeholder="http://localhost:1234/v1/chat/completions" required="" type="url" value=""/></label><div class="settings-prices"><label class="settings-field">Input $ / 1M tokens<input min="0" placeholder="Not set" step="any" type="number" value=""/></label><label class="settings-field">Output $ / 1M tokens<input min="0" placeholder="Not set" step="any" type="number" value=""/></label></div><p class="settings-note">Rates are used to budget assessment runs.</p></details></fieldset><p class="settings-note settings-scope">Applies to future assessments. Existing results keep their assessor version.</p><div class="settings-actions"><span role="status"></span><button type="button">Close</button><button class="settings-save" type="submit">Save settings</button></div></form></dialog><dialog class="assessor-dialog" open=""><div class="assessor-dialog-heading"><div><h2>Work-unit assessor</h2><p>Estimates PR complexity and expert effort.</p></div><button aria-label="Close settings" type="button">×</button></div><div class="settings-error" role="alert">Open settings from the localhost dashboard.<button type="button">Reload settings</button></div></dialog></div>
+</div>
+</body>
+</html>
