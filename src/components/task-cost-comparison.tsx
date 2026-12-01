@@ -53,7 +53,7 @@ const reasonText = (
     unknown_outcome: "Unknown outcomes",
     no_successes: "No successes",
     small_sample: `Fewer than ${controls.min_outcomes} PRs`,
-    below_target: `Below ${controls.success_target}% success`,
+    below_target: `Success lower bound below ${controls.success_target}%`,
   })[reason];
 const evidence = (cell: ComparisonCell) =>
   `${cell.successes} succeeded · ${cell.failures} failed${cell.unknown ? ` · ${cell.unknown} unknown` : ""} · ${money(cell.known_cost)}${cell.missing_cost ? " known" : ""} total spend · ${cell.mean_work_units.toFixed(2)} mean work units · 95% success interval ${cell.interval ? cell.interval.map(percent).join("–") : "—"}`;
@@ -62,7 +62,7 @@ export function TaskCostComparison({
   data,
   initialView = "models",
   initialBucket,
-  initialTarget = 90,
+  initialTarget = 80,
   initialMinimum = 10,
   initialMetric = "efficiency",
   initialSelection = {},
@@ -134,7 +134,7 @@ export function TaskCostComparison({
       selection.compare_effort,
       selection.compare_billing,
     ].filter(Boolean).length +
-    Number(target !== 90) +
+    Number(target !== 80) +
     Number(minimum !== 10);
   const filtered = useMemo(
     () => filterTaskComparison(data, selection),
@@ -190,7 +190,7 @@ export function TaskCostComparison({
   const maxRankCost = Math.max(
     ...ranked
       .filter((r) => r.qualified || !qualified)
-      .map((r) => r.cell.cost_per_success ?? 0),
+      .map((r) => r.cell.cost_per_work_unit ?? 0),
     1,
   );
 
@@ -251,8 +251,8 @@ export function TaskCostComparison({
   }
   function resetFilters() {
     setSelection({});
-    setTarget(90);
-    setTargetInput("90");
+    setTarget(80);
+    setTargetInput("80");
     setMinimum(10);
     setMinimumInput("10");
     setExpanded(null);
@@ -333,11 +333,11 @@ export function TaskCostComparison({
               <span className="candidate-cost">
                 <i
                   style={{
-                    width: `${Math.min(100, (100 * (r.cell.cost_per_success ?? 0)) / maxRankCost)}%`,
+                    width: `${Math.min(100, (100 * (r.cell.cost_per_work_unit ?? 0)) / maxRankCost)}%`,
                     background: candidateColor(r.key),
                   }}
                 />
-                <strong>{money(r.cell.cost_per_success)}</strong>
+                <strong>{money(r.cell.cost_per_work_unit)}</strong>
               </span>
             )}
             <span className="candidate-success">
@@ -505,7 +505,7 @@ export function TaskCostComparison({
         </div>
         <div className="comparison-controls">
           <label>
-            Minimum success{" "}
+            Minimum success (lower bound){" "}
             <span>
               <input
                 form="efficiency-filters"
@@ -794,7 +794,7 @@ export function TaskCostComparison({
         <h3>
           {size} work units{" "}
           <span>
-            {qualified} qualifying {viewLabel} · ranked by cost per success
+            {qualified} qualifying {viewLabel} · ranked by cost per work unit
           </span>
         </h3>
         <div className="ranking-view-controls">
@@ -809,7 +809,7 @@ export function TaskCostComparison({
                   remember({ comparison_metric: m });
                 }}
               >
-                {m === "efficiency" ? "Cost / success" : "Cost predictability"}
+                {m === "efficiency" ? "Cost / work unit" : "Cost predictability"}
               </button>
             ))}
           </div>
@@ -828,7 +828,7 @@ export function TaskCostComparison({
         {metric === "predictability" && (
           <p className="spread-scale">
             Per-PR cost · shared scale $0–{money(spreadMaximum)} · ordered by
-            cost per success
+            cost per work unit
           </p>
         )}
         {!qualified && (
@@ -849,7 +849,7 @@ export function TaskCostComparison({
               <span>
                 {metric === "predictability"
                   ? "PR cost · median → P90"
-                  : "$ / success ↓"}
+                  : "$ / work unit ↓"}
               </span>
               <span>Success</span>
               <span>PRs</span>

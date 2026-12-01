@@ -59,7 +59,9 @@ export function taskOutcome(
   success: Filters["success"],
 ): "success" | "failure" | "unknown" {
   if (!f.closed) return "unknown";
-  if (success === "merged") return f.merged ? "success" : "failure";
+  // A merged PR later reverted, or failed by a trusted gate, is not a delivery.
+  if (success === "merged")
+    return f.merged && f.tier !== "failed" ? "success" : "failure";
   if (f.tier === "verified-clean") return "success";
   return ["assisted-code", "assisted-prompt", "failed"].includes(f.tier)
     ? "failure"

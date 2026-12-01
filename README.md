@@ -36,7 +36,7 @@ The cost-by-size chart plots every model that meets your filters. Hover over a p
 
 ![Models ranked by cost within a task-size bucket, with a model and effort hover tooltip, using example data](assets/screenshots/models-by-task-size.png)
 
-Rankings start at a minimum 90% observed success rate and 10 known PR outcomes. Open the comparison's Filters to change those thresholds or select a provider, model, reasoning effort or billing mode. Comparison filters apply immediately and leave the cards and timeline unchanged.
+Rankings order qualifying candidates by cost per successful work unit, so a model that delivers larger PRs within a bucket is not penalised for it. A candidate qualifies once the lower bound of its 95% success interval reaches 80% and it has 10 known PR outcomes, so a lucky 9/10 (lower bound about 60%) does not qualify. Open the comparison's Filters to change those thresholds or select a provider, model, reasoning effort or billing mode. Comparison filters apply immediately and leave the cards and timeline unchanged.
 
 Cost predictability shows median and 90th-percentile PR costs, with unsuccessful and unknown outcomes marked separately.
 
@@ -93,9 +93,9 @@ Changing the formula needs no new assessments. Each profile is fingerprinted (`w
 | View | Calculation |
 | --- | --- |
 | Efficiency cards and timeline | Total compared PR cost / successful work units |
-| Model rankings within a size bucket | Total attributed PR cost / successful PRs |
+| Model rankings within a size bucket | Total attributed PR cost / work units of successful PRs |
 
-Both include the recorded cost of failed attempts and retries. Merged is the default success criterion. Verified clean requires trusted evidence about CI, testing, intervention and post-merge survival; its requirements are in [delivery economics](docs/delivery-economics.md).
+Both include the recorded cost of failed attempts and retries. Merged is the default success criterion; a merged PR that was later reverted, or linked to a regression, counts as unsuccessful. Verified clean requires trusted evidence about CI, testing, intervention and post-merge survival; its requirements are in [delivery economics](docs/delivery-economics.md).
 
 Missing prices or unknown outcomes keep a candidate out of the qualifying rankings, and you can inspect those candidates below the list. Historical comparisons reflect the work assigned to each model and the telemetry available for those PRs; they are not randomized trials.
 

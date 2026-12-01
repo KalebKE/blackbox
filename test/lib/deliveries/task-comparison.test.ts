@@ -18,19 +18,20 @@ const rank = (s: Snapshot, query = q) => rankCandidates(analyze(s, query).task_c
 
 describe('cost per successful task recommendations', () => {
   it('ranks all qualifying candidates by cost per success, charging failures and retries', () => {
-    const s = snapshot([...cohort('cheap-attempt', 10, 4, 2), ...cohort('reliable', 10, 10, 4), ...cohort('premium', 10, 10, 8)]);
+    const s = snapshot([...cohort('cheap-attempt', 40, 16, 2), ...cohort('reliable', 40, 40, 4), ...cohort('premium', 40, 40, 8)]);
     const rows = rank(s, { ...q, success_target: 0 });
     expect(rows.map(r => [r.key, r.cell.cost_per_success])).toEqual([['reliable', 4], ['cheap-attempt', 5], ['premium', 8]]);
-    expect(rows[1].cell).toMatchObject({ known_cost: 20, successes: 4, failures: 6 });
+    expect(rows[1].cell).toMatchObject({ known_cost: 80, successes: 16, failures: 24 });
     const defaults = rank(s);
     expect(defaults.map(r => [r.key, r.qualified])).toEqual([['reliable', true], ['premium', true], ['cheap-attempt', false]]);
   });
   it('does not recommend a lucky 1/1; controls change rankings without changing cards or timeline', () => {
-    const s = snapshot([...cohort('reliable', 10, 9, 4), ...cohort('lucky', 1, 1, .01)]);
+    const s = snapshot([...cohort('reliable', 40, 40, 4), ...cohort('lucky', 1, 1, .01)]);
     const before = analyze(s, q), after = analyze(s, { ...q, success_target: 100, min_outcomes: 1, compare_bucket: '<0.5', view: 'workflows' });
     expect(rank(s)[0].key).toBe('reliable');
     expect(rank(s)[1].reasons).toContain('small_sample');
-    expect(rank(s, { ...q, min_outcomes: 1 })[0].key).toBe('lucky');
+    expect(rank(s, { ...q, min_outcomes: 1 })[1].reasons).toEqual(['below_target']);
+    expect(rank(s, { ...q, min_outcomes: 1, success_target: 0 })[0].key).toBe('lucky');
     expect(rank(s, { ...q, success_target: 100 }).every(r => !r.qualified)).toBe(true);
     expect(after.totals).toEqual(before.totals); expect(after.trend).toEqual(before.trend);
   });
@@ -75,6 +76,31 @@ describe('cost per successful task recommendations', () => {
     const d = analyze(snapshot(rows), q).task_comparison;
     expect(d.workflows).toHaveLength(4); expect(d.workflows.filter(w => w.observed)).toHaveLength(0);
     expect(d.workflows.every(w => w.cells[0].known_cost === 2)).toBe(true);
+  });
+  it('ranks within a size bucket by cost per successful work unit, not per PR', () => {
+    // Both land in 1–<2: a 3-point/4-hour PR is 1.00 unit, a 5-point/8-hour PR is 1.83.
+    const small = Array.from({ length: 40 }, (_, i) => fact(`small-${i}`, 'small-prs', 4));
+    const large = Array.from({ length: 40 }, (_, i) => fact(`large-${i}`, 'large-prs', 6, { points: 5, hours: 8, low: 6, high: 10 }));
+    const rows = rank(snapshot([...small, ...large]));
+    expect(rows.map(r => r.key)).toEqual(['large-prs', 'small-prs']);
+    expect(rows[0].cell.cost_per_work_unit).toBeCloseTo(6 / (0.5 * 5 / 3 + 0.5 * 8 / 4), 6);
+    expect(rows[1].cell.cost_per_work_unit).toBeCloseTo(4, 6);
+    expect(rows[0].cell.cost_per_success).toBe(6);
+  });
+  it('qualifies on the lower bound of the success interval, not the observed rate', () => {
+    const rows = rank(snapshot([...cohort('nine-of-ten', 10, 9, 4), ...cohort('forty-of-forty', 40, 40, 5)]));
+    expect(rows.map(r => [r.key, r.qualified])).toEqual([['forty-of-forty', true], ['nine-of-ten', false]]);
+    expect(rows[1].reasons).toEqual(['below_target']);
+    expect(rows[1].cell.success_rate).toBe(0.9);
+    expect(rows[1].cell.interval![0]).toBeLessThan(0.9);
+  });
+  it('counts a merged PR that was later reverted as a failure under the merged criterion', () => {
+    const delivered = cohort('a', 10, 10, 4);
+    const reverted = fact('reverted', 'a', 4, { tier: 'failed' });
+    const d = analyze(snapshot([...delivered, reverted]), q);
+    expect(d.totals).toMatchObject({ successes: 10, outcomes: 11, work_units: 10, known_cost: 44 });
+    expect(d.totals.efficiency).toBeCloseTo(4.4, 6);
+    expect(d.task_comparison.models[0].cells[0]).toMatchObject({ successes: 10, failures: 1 });
   });
   it('applies repository, scope, type, size, dates and closure gates before ranking', () => {
     const s = snapshot([fact('good', 'a', 2), fact('open', 'a', 2, { closed: false }), fact('branch', 'a', 2, { eligible: false }), fact('old', 'a', 2, { date: '2026-08-01T00:00:00Z' }), fact('repo', 'a', 2, { repo: 'other/app' }), fact('scope', 'a', 2, { scope: 'multiple-systems' }), fact('type', 'a', 2, { type: 'bugfix' })]);
