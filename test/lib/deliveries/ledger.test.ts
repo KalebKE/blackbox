@@ -45,6 +45,17 @@ describe("delivery ledger", () => {
     rebuildDeliveries(store);
     expect(withStore(snapshots, store)[0].regression_refs).toEqual([regression]);
   });
+  it("records a re-poll of an unchanged PR as a sync time, not another full snapshot", () => {
+    const big = pr(626, { state: "closed", merged_at: null, merge_sha: null, files: [{ filename: "src/huge.ts", status: "modified", additions: 9000, deletions: 0, patch: "+x\n".repeat(9000) }] });
+    saveSnapshot(big, store);
+    saveSnapshot({ ...big, synced_at: "2026-12-02T20:07:53.602Z" }, store);
+    saveSnapshot({ ...big, synced_at: "2026-12-02T20:12:25.420Z" }, store);
+    withStore(db => expect(db.prepare("SELECT COUNT(*) AS n FROM delivery_events WHERE kind='snapshot'").get()).toEqual({ n: 1 }), store);
+    expect(withStore(snapshots, store)[0].synced_at).toBe("2026-12-02T20:12:25.420Z");
+    saveSnapshot({ ...big, synced_at: "2026-12-02T21:00:00.000Z", title: "Renamed after close" }, store);
+    withStore(db => expect(db.prepare("SELECT COUNT(*) AS n FROM delivery_events WHERE kind='snapshot'").get()).toEqual({ n: 2 }), store);
+    expect(withStore(snapshots, store)[0].title).toBe("Renamed after close");
+  });
   it("retains immutable evidence and rejects future attestations", () => {
     saveSnapshot(pr(), store); recordVerification(evidence(), store); recordVerification(evidence(), store);
     expect(() => recordVerification(evidence(pr(), { ci: "fail" }), store)).toThrow("collision");
