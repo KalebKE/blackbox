@@ -24,16 +24,22 @@ function append(db: Database.Database, id: string, kind: string, payload: unknow
   return true;
 }
 
-function projectSnapshot(db: Database.Database, s: PullRequestSnapshot): void {
-  const prior = db.prepare("SELECT snapshot_json FROM deliveries WHERE id=?").get(s.id) as { snapshot_json: string } | undefined;
-  if (prior) {
-    const previous = JSON.parse(prior.snapshot_json) as PullRequestSnapshot;
+function merged(previous: PullRequestSnapshot | undefined, s: PullRequestSnapshot): PullRequestSnapshot {
+  if (previous) {
     if (s.merge_sha && s.merge_sha === previous.merge_sha) s = { ...s, regression_refs: [...new Set([...previous.regression_refs, ...s.regression_refs])] };
     // Survival is observed once, by the git pass; a later GitHub sync of the same merge keeps it.
     if (s.merge_sha && s.merge_sha === previous.merge_sha && previous.survival_observed_through && !s.survival_observed_through)
       s = { ...s, audit_complete: true, survival_observed_through: previous.survival_observed_through };
     if(!s.supporting_files&&s.base_sha===previous.base_sha&&s.head_sha===previous.head_sha&&s.merge_sha===previous.merge_sha)s={...s,supporting_files:previous.supporting_files};
   }
+  return s;
+}
+function prior(db: Database.Database, id: string): PullRequestSnapshot | undefined {
+  const row = db.prepare("SELECT snapshot_json FROM deliveries WHERE id=?").get(id) as { snapshot_json: string } | undefined;
+  return row && JSON.parse(row.snapshot_json) as PullRequestSnapshot;
+}
+function projectSnapshot(db: Database.Database, s: PullRequestSnapshot, previous = prior(db, s.id)): void {
+  s = merged(previous, s);
   db.prepare(`INSERT INTO deliveries VALUES (?,?,?,?,?,?,?)
     ON CONFLICT(id) DO UPDATE SET repo=excluded.repo, updated_at=excluded.updated_at,
     synced_at=excluded.synced_at, snapshot_json=excluded.snapshot_json
@@ -43,7 +49,14 @@ function projectSnapshot(db: Database.Database, s: PullRequestSnapshot): void {
 }
 export function saveSnapshot(snapshot: PullRequestSnapshot, storePath?: string): void {
   withStore(db => db.transaction(() => {
-    if (append(db, `snapshot:${hash(snapshot)}`, "snapshot", snapshot)) projectSnapshot(db, snapshot);
+    const previous = prior(db, snapshot.id);
+    // A poll that changes nothing but the sync time would otherwise append a full copy of the PR (diffs can be tens of MB).
+    if (previous && canonical({ ...merged(previous, snapshot), synced_at: "" }) === canonical({ ...previous, synced_at: "" })) {
+      if (snapshot.synced_at > previous.synced_at)
+        db.prepare("UPDATE deliveries SET synced_at=?, snapshot_json=? WHERE id=?").run(snapshot.synced_at, JSON.stringify({ ...previous, synced_at: snapshot.synced_at }), snapshot.id);
+      return;
+    }
+    if (append(db, `snapshot:${hash(snapshot)}`, "snapshot", snapshot)) projectSnapshot(db, snapshot, previous);
   }).immediate(), storePath);
 }
 export function snapshots(db: Database.Database): PullRequestSnapshot[] {
