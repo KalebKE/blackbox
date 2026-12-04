@@ -9,6 +9,8 @@ import { receiveWebhook, saveSnapshot, snapshots } from "./ledger";
 import { deliveryId, type PullRequestSnapshot } from "./types";
 
 export type Fetcher = typeof fetch;
+/** GitHub cannot serve the evidence at all (diff too large to generate); retrying will not help. */
+export class GitHubLimitError extends Error {}
 const prSchema = z.object({
   number: z.number().int(), html_url: z.string().url(), title: z.string(), body: z.string().nullable(),
   state: z.enum(["open", "closed"]), created_at: z.string().datetime({ offset: true }),
@@ -48,8 +50,16 @@ export class GitHubClient {
     const response = await this.fetcher(`https://api.github.com${path}`, {
       headers: { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
         ...(teamToken ? { Authorization: `Bearer ${teamToken}` } : {}) },
-      signal: AbortSignal.timeout(30000), redirect: "error",
+      // Never follow: a 3xx here is a renamed or transferred repository, which needs a config change.
+      signal: AbortSignal.timeout(30000), redirect: "manual",
     });
+    if (response.status >= 300 && response.status < 400) {
+      throw new Error(`GitHub HTTP ${response.status}: ${repo ?? path} was renamed or transferred (moved to ${response.headers.get("location") ?? "an unknown location"}); update deliveries.repos to its new name`);
+    }
+    if (response.status === 422) {
+      const body = await response.json().catch(() => null) as { errors?: { code?: string; field?: string }[] } | null;
+      if (body?.errors?.some(e => e.code === "not_available")) throw new GitHubLimitError("GitHub cannot generate this PR's diff (not_available)");
+    }
     if (!response.ok) throw new Error(`GitHub HTTP ${response.status}${response.status === 403 || response.status === 429 ? " (check permissions or rate limit)" : ""}`);
     return response.json() as Promise<T>;
   }
@@ -69,11 +79,13 @@ export class GitHubClient {
     const [repoRaw, prRaw] = await Promise.all([this.get(root), this.get(`${root}/pulls/${number}`)]);
     const r = repoSchema.parse(repoRaw), p = prSchema.parse(prRaw);
     const syncErrors: string[] = [];
+    // Context GitHub will never serve. It leaves the PR incomplete but is not a sync failure to retry.
+    const contextLimits: string[] = [];
     let contextComplete = true;
     async function optional<T>(label: string, read: Promise<T>, fallback: T, context = false): Promise<T> {
       try { return await read; }
       catch (e) {
-        syncErrors.push(`${label}: ${e instanceof Error ? e.message : "unavailable"}`);
+        (e instanceof GitHubLimitError ? contextLimits : syncErrors).push(`${label}: ${e instanceof Error ? e.message : "unavailable"}`);
         if (context) contextComplete = false;
         return fallback;
       }
@@ -86,11 +98,11 @@ export class GitHubClient {
     // GitHub caps PR files at 3000 and commits at 250. Do not claim complete context at either cap.
     if (files.length >= 3000 || commits.length >= 250) {
       contextComplete = false;
-      syncErrors.push("PR exceeds GitHub's files/commits completeness limit");
+      contextLimits.push("PR exceeds GitHub's files/commits completeness limit");
     }
     const issues: PullRequestSnapshot["linked_issues"] = [];
     const issueNumbers = new Set([...((p.body ?? "").matchAll(/\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)/gi))].map(m => Number(m[1])));
-    if (issueNumbers.size > 20) { contextComplete = false; syncErrors.push("Linked issue context exceeds the 20-issue limit"); }
+    if (issueNumbers.size > 20) { contextComplete = false; contextLimits.push("Linked issue context exceeds the 20-issue limit"); }
     for (const issue of [...issueNumbers].slice(0, 20)) {
       const data = await optional(`issue #${issue}`, this.get<{ title: string; body: string | null }>(`${root}/issues/${issue}`), null, true);
       if (data) issues.push({ number: issue, title: data.title, body: data.body ?? "" });
@@ -114,7 +126,7 @@ export class GitHubClient {
       merged_at: p.merged_at, merge_sha: p.merged_at ? p.merge_commit_sha : null,
       base_sha: p.base.sha, head_sha: p.head.sha, base_branch: p.base.ref, delivery_branch: branch,
       synced_at: new Date().toISOString(), commits: commits.map(c => c.sha),
-      context_complete: contextComplete, sync_errors: syncErrors,
+      context_complete: contextComplete, sync_errors: syncErrors, context_limits: contextLimits,
       checks: checks.map(c => ({ name: c.name, app_id: c.app?.id ?? null, sha: c.head_sha, conclusion: c.conclusion, url: c.html_url })),
       files: files.map(f => ({ filename: f.filename, status: f.status, additions: f.additions, deletions: f.deletions, ...(f.patch ? { patch: f.patch } : {}) })),
       linked_issues: issues, audit_complete: auditComplete, regression_refs: regressionRefs, integrity_findings: integrityFindings,
@@ -177,7 +189,7 @@ export async function syncRepository(repo: string, opts: { cfg?: DeliveryConfig;
   for (const pr of withStore(snapshots, opts.storePath)) {
     const inScope = !floor || [pr.updated_at, pr.closed_at, pr.merged_at].some(t => t && Date.parse(t) >= Date.parse(floor));
     // Survival is not a reason to re-read: ./survival.ts reads it once, from git, after the window.
-    if (pr.repo.toLowerCase() === repo.toLowerCase() && (pr.state === "open" || (inScope && (pr.context_complete === false || pr.sync_errors?.length)))) numbers.add(pr.number);
+    if (pr.repo.toLowerCase() === repo.toLowerCase() && (pr.state === "open" || (inScope && (pr.sync_errors?.length || (pr.context_complete === false && !pr.context_limits?.length))))) numbers.add(pr.number);
   }
   const results: PullRequestSnapshot[] = [];
   for (const number of numbers) {

@@ -18,6 +18,8 @@ export interface PullRequestSnapshot {
   synced_at: string;
   context_complete?: boolean;
   sync_errors?: string[];
+  /** Context GitHub cannot serve (size caps, diff not_available): permanent, so never retried. */
+  context_limits?: string[];
   commits: string[];
   checks: { name: string; app_id: number | null; sha: string; conclusion: string | null; url: string }[];
   integrity_findings: string[];

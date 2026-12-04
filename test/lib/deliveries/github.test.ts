@@ -120,6 +120,42 @@ describe("GitHub integration", () => {
     }
     expect(read.mock.calls.map(c => c[1])).not.toContain(1);
   });
+  it("records GitHub's diff limits as permanent, so the repository keeps syncing and does not re-read the PR", async () => {
+    // patient-zero#626 (14,701 files) and MxT#141 (422 "diff is taking too long to generate", code
+    // not_available) failed every hourly poll: the cursor never advanced and auto-assessment never ran.
+    const tooBig: Fetcher = async (url, init) => {
+      const u = new URL(String(url));
+      if (u.pathname.endsWith("/pulls/1/files")) return Number(u.searchParams.get("page")) === 2
+        ? Response.json({ message: "Server Error: Sorry, this diff is taking too long to generate.", errors: [{ resource: "PullRequest", field: "diff", code: "not_available" }] }, { status: 422 })
+        : Response.json(Array.from({ length: 100 }, (_, i) => ({ ...pr().files[0], filename: `f${i}.ts` })));
+      return github()(url, init);
+    };
+    const client = new GitHubClient(undefined, tooBig);
+    await expect(syncRepository("acme/app", { cfg, client, storePath: store })).resolves.toHaveLength(1);
+    expect(withStore(db => getOffset(db, "delivery-github", "acme/app"), store)).toBe("2026-11-10T12:00:00.000Z");
+    expect(withStore(snapshots, store)[0]).toMatchObject({ context_complete: false, sync_errors: [], context_limits: [expect.stringContaining("diff")] });
+    const read = vi.spyOn(client, "snapshot");
+    vi.setSystemTime(new Date("2026-11-10T14:00:00Z"));
+    await syncRepository("acme/app", { cfg, client: new GitHubClient(undefined, async () => Response.json([])), storePath: store });
+    expect(read).not.toHaveBeenCalled();
+    const capped: Fetcher = async (url, init) => {
+      const u = new URL(String(url));
+      if (u.pathname.endsWith("/pulls/1/files")) return Response.json(Number(u.searchParams.get("page")) <= 30
+        ? Array.from({ length: 100 }, (_, i) => ({ ...pr().files[0], filename: `f${u.searchParams.get("page")}-${i}.ts` })) : []);
+      return github()(url, init);
+    };
+    const s = await new GitHubClient(undefined, capped).snapshot("acme/app", 1, cfg);
+    expect(s).toMatchObject({ context_complete: false, sync_errors: [], context_limits: [expect.stringContaining("files/commits")] });
+  });
+  it("names a renamed or transferred repository instead of failing with a bare fetch error", async () => {
+    // Like undici: with redirect "error" a 3xx never reaches the caller, only "fetch failed".
+    const moved: Fetcher = async (_, init) => {
+      if (init?.redirect !== "manual") throw new TypeError("fetch failed");
+      return new Response(JSON.stringify({ message: "Moved Permanently", url: "https://api.github.com/repositories/9" }),
+      { status: 301, headers: { location: "https://api.github.com/repositories/9" } });
+    };
+    await expect(new GitHubClient(undefined, moved).get("/repos/acme/app")).rejects.toThrow(/acme\/app.*(moved|renamed|transferred)/i);
+  });
   it("does not follow arbitrary URLs or read paths outside the selected repository", async () => {
     const client = new GitHubClient("token", github());
     await expect(client.get("https://evil.example/steal")).rejects.toThrow("unsupported");
