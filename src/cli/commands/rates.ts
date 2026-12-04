@@ -5,6 +5,7 @@ import {
   fetchOpenRouterDb,
   fetchPriceDb,
   firstSeenDates,
+  newModelDrift,
   type RateDrift,
   type SyncReport,
   type Unpriced,
@@ -20,6 +21,9 @@ import { hasFlag, printJson } from "../args";
  *   blackbox rates                          local-model SHADOW rate audit
  *   blackbox rates --check [--json]         live hosted drift + unpriced report
  *   blackbox rates --apply                  write drifted rates as dated rows
+ *   blackbox rates --apply-new              write only first rates for models
+ *                                           with none (from their first use);
+ *                                           the daily agent runs this
  *   blackbox rates --apply --backfill-initial
  *                                           one-time: backdate each correction
  *                                           to the model's first appearance
@@ -116,7 +120,8 @@ function printDrift(drift: RateDrift[], unpriced: Unpriced[]): void {
 
 async function runSync(argv: string[]): Promise<number> {
   const json = hasFlag(argv, "--json");
-  const apply = hasFlag(argv, "--apply");
+  const newOnly = hasFlag(argv, "--apply-new");
+  const apply = hasFlag(argv, "--apply") || newOnly;
   const backfill = hasFlag(argv, "--backfill-initial");
   const asOf = today();
 
@@ -165,7 +170,7 @@ async function runSync(argv: string[]): Promise<number> {
     if (apply && fetched) {
       applied = applyRates(
         store,
-        drift,
+        newOnly ? newModelDrift(store, drift) : drift,
         asOf,
         backfill ? firstSeenDates(store) : undefined,
       );
@@ -197,6 +202,8 @@ async function runSync(argv: string[]): Promise<number> {
     // operator to ignore the job. They still print. `--apply` resolves the
     // drift it just wrote, so it only fails if something remains.
     const actionable = drift.length + unpriced.filter((u) => u.liveKey).length;
+    // --apply-new leaves changes to already-priced models for review.
+    if (newOnly) return actionable - applied > 0 ? 1 : 0;
     return actionable > 0 && !apply ? 1 : 0;
   });
 }

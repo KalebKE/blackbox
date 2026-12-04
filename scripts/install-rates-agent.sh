@@ -8,11 +8,12 @@
 #
 #   ./scripts/install-rates-agent.sh            # write the plist, print next steps
 #   ./scripts/install-rates-agent.sh --load     # write it AND load it now
-#   ./scripts/install-rates-agent.sh --apply    # check AND auto-write dated rates
+#   ./scripts/install-rates-agent.sh --apply    # check AND write first rates for new models
 #   ./scripts/install-rates-agent.sh --uninstall
 #
-# --check only reports (exit 1 on findings). --apply also writes dated rate
-# rows; history is preserved because each write carries an effective_date.
+# --check only reports (exit 1 on findings). --apply also writes a first rate
+# for each model that has none, effective from its first use; changes to
+# models already priced stay in the report for a human to apply.
 set -euo pipefail
 
 LABEL="com.tracqi.blackbox.rates"
@@ -28,7 +29,7 @@ MODE="--check"
 LOAD=0
 for arg in "$@"; do
   case "$arg" in
-    --apply) MODE="--check --apply" ;;
+    --apply) MODE="--check --apply-new" ;;
     --load) LOAD=1 ;;
     --uninstall)
       launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true

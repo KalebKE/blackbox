@@ -4,6 +4,7 @@ import path from "node:path";
 import { tmpDir } from "../helpers/tmp";
 import {
   applyRates,
+  newModelDrift,
   candidateKeys,
   convertOpenRouter,
   diffRates,
@@ -312,6 +313,39 @@ describe("applyRates", () => {
       const book = allModelRates(db);
       // usage from the day it first appeared now prices correctly
       expect(matchAt(book, "claude-fable-5", "2026-06-15").input_per_m).toBe(10);
+    }, dbPath);
+  });
+
+  it("starts a new model's first exact rate at its first use, and a price change on the day it is seen", () => {
+    // A model released between checks was billed at a borrowed rate (or not at all) from its first day.
+    seedEvents([["claude-fable-5", "2026-06-15T00:00:00Z"], ["claude-opus-5", "2026-07-01T00:00:00Z"]]);
+    withStore((db) => {
+      upsertModelRate(db, {
+        model: "claude-opus-5", input_per_m: 4, output_per_m: 20, cache_read_per_m: 0.4,
+        cache_write_per_m: 5, effective_date: "2026-06-01", source: "litellm",
+      });
+      const { drift } = diffRates(db, PRICE_DB, "2026-08-04");
+      applyRates(db, drift, "2026-08-04");
+      const book = allModelRates(db);
+      expect(book.get("claude-fable-5")?.map((r) => r.effective_date)).toEqual(["2026-06-15"]);
+      expect(matchAt(book, "claude-fable-5", "2026-06-15").input_per_m).toBe(10);
+      expect(matchAt(book, "claude-opus-5", "2026-07-01").input_per_m).toBe(4);
+      expect(matchAt(book, "claude-opus-5", "2026-08-04").input_per_m).toBe(5);
+    }, dbPath);
+  });
+
+  it("selects only first rates for unpriced models for unattended apply, never a free upstream entry", () => {
+    seedEvents([["claude-fable-5", "2026-06-15T00:00:00Z"], ["claude-opus-5", "2026-07-01T00:00:00Z"]]);
+    withStore((db) => {
+      upsertModelRate(db, {
+        model: "claude-opus-5", input_per_m: 4, output_per_m: 20, cache_read_per_m: 0.4,
+        cache_write_per_m: 5, effective_date: "2026-06-01", source: "official",
+      });
+      const { drift } = diffRates(db, PRICE_DB, "2026-08-04");
+      expect(drift.map((d) => d.model).sort()).toEqual(["claude-fable-5", "claude-opus-5"]);
+      expect(newModelDrift(db, drift).map((d) => d.model)).toEqual(["claude-fable-5"]);
+      const free = { ...drift.find((d) => d.model === "claude-fable-5")!, live: { input_per_m: 0, output_per_m: 0, cache_read_per_m: 0, cache_write_per_m: 0 } };
+      expect(newModelDrift(db, [free as never])).toEqual([]);
     }, dbPath);
   });
 });

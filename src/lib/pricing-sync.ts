@@ -512,7 +512,9 @@ function resolutionKind(book: RateBook, model: string, current: Rate): Unpriced[
  * `effectiveDates` lets the one-time correction backdate each model to its
  * first appearance in the store — today's rates were never right, they were a
  * resolution bug, so stamping them "effective today" would freeze the wrong
- * numbers into history. Routine daily runs pass nothing and get `asOf`.
+ * numbers into history. Routine daily runs pass nothing: a model's FIRST exact
+ * row starts at its first use (it was billed at a borrowed rate until now), and
+ * a change to a model that already had one starts on `asOf`.
  */
 export function applyRates(
   db: Database.Database,
@@ -521,6 +523,8 @@ export function applyRates(
   effectiveDates?: Map<string, string>,
 ): number {
   let n = 0;
+  const priced = new Set(allModelRates(db).keys());
+  const firstSeen = drift.some((d) => !priced.has(d.model)) ? firstSeenDates(db) : new Map<string, string>();
   for (const d of drift) {
     const row: ModelRate = {
       model: d.model,
@@ -529,13 +533,28 @@ export function applyRates(
       cache_read_per_m: d.live.cache_read_per_m,
       cache_write_per_m: d.live.cache_write_per_m,
       cache_write_1h_per_m: d.live.cache_write_1h_per_m ?? null,
-      effective_date: effectiveDates?.get(d.model) ?? asOf,
+      effective_date:
+        effectiveDates?.get(d.model) ?? (priced.has(d.model) ? undefined : firstSeen.get(d.model)) ?? asOf,
       source: d.origin,
     };
     upsertModelRate(db, row);
     n += 1;
   }
   return n;
+}
+
+/**
+ * The drift an unattended run may write: a first rate for a model with no
+ * exact row yet. A change to a model that already has one stays a report —
+ * the feeds lag official prices, drop cache tiers and list free-tier entries,
+ * so overwriting a verified row needs a human. A live rate of $0 in and out
+ * is a free-tier listing, never a model's price.
+ */
+export function newModelDrift(db: Database.Database, drift: RateDrift[]): RateDrift[] {
+  const priced = new Set(allModelRates(db).keys());
+  return drift.filter(
+    (d) => !priced.has(d.model) && (d.live.input_per_m > 0 || d.live.output_per_m > 0),
+  );
 }
 
 /** First timestamp each model appears in the store, as YYYY-MM-DD. */
